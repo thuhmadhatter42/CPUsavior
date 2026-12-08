@@ -1,0 +1,109 @@
+import XCTest
+@testable import CPUGuard
+
+/// The app's own tests: the status contract decodes, each control turns into the right CLI command,
+/// and a real round trip through the fake CLI (Tests/fake-cpu-guard) records exactly that command.
+final class GuardTests: XCTestCase {
+    static var fakeDir: URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("fake-cpu-guard")
+    }
+
+    func sample() throws -> Data { try Data(contentsOf: Self.fakeDir.appendingPathComponent("status-sample.json")) }
+
+    func testSampleDecodes() throws {
+        let s = try GuardStatus.decode(sample())
+        XCTAssertEqual(s.pool, 8)
+        XCTAssertEqual(s.coresInUse, 6)
+        XCTAssertEqual(s.load, [5.1, 6.0, 7.2])
+        XCTAssertEqual(s.lanes.map(\.name), ["Jtools", "cpu-guard", "beat-key"])
+        XCTAssertFalse(s.lanes[2].doorOpen)
+        XCTAssertEqual(s.running.first?.pids, [12345])
+        XCTAssertEqual(s.queue.map(\.why), ["lane busy", "lane busy", "door closed"])
+    }
+
+    func testThePlansOwnExampleDecodes() throws {
+        let plan = #"{"version":"0.1.0","host":"js-macbook-pro","pool":8,"cores_in_use":4,"load":[5.1,6.0,7.2],"lanes":[{"name":"Jtools","cores":4,"priority":"normal","door":"open","running":1,"waiting":2}],"running":[{"ticket":"t-17","lane":"Jtools","who":"54a32719","label":"waf build","cores":4,"pids":[12345],"since":"2026-12-08T15:01:02-08:00"}],"queue":[{"ticket":"t-18","lane":"Jtools","who":"54a32719","label":"waf build","position":1,"blocked_by":"cores","since":"2026-12-08T15:01:10-08:00"}]}"#
+        let s = try GuardStatus.decode(Data(plan.utf8))
+        XCTAssertEqual(s.queue.first?.why, "needs cores")
+        XCTAssertEqual(s.running.first?.cores, 4)
+    }
+
+    func testANewerCLIsExtraFieldsAndMissingOnesDoNotBreakIt() throws {
+        let s = try GuardStatus.decode(Data(#"{"pool":6,"extra":{"x":1},"lanes":[{"name":"a","new":true}]}"#.utf8))
+        XCTAssertEqual(s.pool, 6)
+        XCTAssertEqual(s.lanes.first?.cores, 4)
+        XCTAssertTrue(s.running.isEmpty)
+    }
+
+    func testSomethingElseIsADecodeError() {
+        XCTAssertThrowsError(try GuardStatus.decode(Data(#"{"hello":1}"#.utf8)))
+        XCTAssertThrowsError(try GuardStatus.decode(Data("cpu-guard: waiting".utf8)))
+    }
+
+    func testEachControlIsTheRightCommand() {
+        XCTAssertEqual(GuardCommand.status.arguments, ["status", "--json"])
+        XCTAssertEqual(GuardCommand.laneCores("Jtools", 3).arguments, ["lane", "set", "Jtools", "--cores", "3"])
+        XCTAssertEqual(GuardCommand.lanePriority("Jtools", .high).arguments, ["lane", "set", "Jtools", "--priority", "high"])
+        XCTAssertEqual(GuardCommand.laneDoor("beat-key", open: false).arguments, ["lane", "set", "beat-key", "--door", "closed"])
+        XCTAssertEqual(GuardCommand.laneDoor("beat-key", open: true).arguments, ["lane", "set", "beat-key", "--door", "open"])
+        XCTAssertEqual(GuardCommand.pool(6).arguments, ["pool", "set", "6"])
+    }
+
+    func testElapsed() {
+        XCTAssertEqual(Elapsed.text(seconds: 42), "42s")
+        XCTAssertEqual(Elapsed.text(seconds: 252), "4m 12s")
+        XCTAssertEqual(Elapsed.text(seconds: 7260), "2h 1m")
+        let now = Elapsed.date("2026-12-08T15:05:02-08:00")!
+        XCTAssertEqual(Elapsed.text(since: "2026-12-08T15:01:02-08:00", now: now), "4m 0s")
+        XCTAssertEqual(Elapsed.text(since: "not a time", now: now), "–")
+    }
+
+    func testCLIPathOrder() {
+        let d = UserDefaults(suiteName: "cpu-guard-test-\(UUID().uuidString)")!
+        XCTAssertEqual(GuardCLI.resolvedPath(env: [:], defaults: d), NSHomeDirectory() + "/.claude/scripts/cpu-guard")
+        d.set("/tmp/x", forKey: "cliPath")
+        XCTAssertEqual(GuardCLI.resolvedPath(env: [:], defaults: d), "/tmp/x")
+        XCTAssertEqual(GuardCLI.resolvedPath(env: ["CPU_GUARD_CLI": "/tmp/y"], defaults: d), "/tmp/y")
+    }
+
+    // MARK: round trip through the fake CLI
+
+    private func withFake(_ body: (GuardCLI, URL) throws -> Void) rethrows {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fake-cpu-guard-\(UUID().uuidString)")
+        setenv("FAKE_CPU_GUARD_DIR", dir.path, 1)
+        defer { unsetenv("FAKE_CPU_GUARD_DIR"); unsetenv("FAKE_CPU_GUARD_FAIL"); try? FileManager.default.removeItem(at: dir) }
+        try body(GuardCLI(path: Self.fakeDir.appendingPathComponent("cpu-guard").path), dir)
+    }
+
+    func testFakeRoundTripRecordsTheLaneSetCommand() throws {
+        try withFake { cli, dir in
+            guard case let .success(before) = cli.status() else { return XCTFail("status failed") }
+            XCTAssertEqual(before.lanes.first { $0.name == "Jtools" }?.cores, 4)
+            guard case .success = cli.run(.laneCores("Jtools", 3)) else { return XCTFail("lane set failed") }
+            guard case .success = cli.run(.laneDoor("beat-key", open: true)) else { return XCTFail("door failed") }
+            guard case .success = cli.run(.pool(6)) else { return XCTFail("pool failed") }
+            let calls = try String(contentsOf: dir.appendingPathComponent("calls.log"), encoding: .utf8)
+            XCTAssertEqual(calls, "lane set Jtools --cores 3\nlane set beat-key --door open\npool set 6\n")
+            guard case let .success(after) = cli.status() else { return XCTFail("status failed") }
+            XCTAssertEqual(after.lanes.first { $0.name == "Jtools" }?.cores, 3)
+            XCTAssertEqual(after.pool, 6)
+        }
+    }
+
+    func testAFailingCLIIsAnErrorWithItsStderr() throws {
+        try withFake { cli, _ in
+            setenv("FAKE_CPU_GUARD_FAIL", "1", 1)
+            guard case let .failure(e) = cli.run(.laneCores("Jtools", 2)) else { return XCTFail("should fail") }
+            guard case let .exit(cmd, rc, err) = e else { return XCTFail("wrong error \(e)") }
+            XCTAssertEqual(rc, 1)
+            XCTAssertTrue(cmd.hasSuffix("lane set Jtools --cores 2"))
+            XCTAssertTrue(err.contains("told to fail"))
+        }
+    }
+
+    func testAMissingCLIIsNotFound() {
+        let r = GuardCLI(path: "/nonexistent/cpu-guard").status()
+        guard case .failure(.notFound) = r else { return XCTFail("expected notFound, got \(r)") }
+    }
+}

@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""fake-cpu-guard: a stand-in for the real `cpu-guard` CLI, for the CPU Guard app's own tests and screenshots.
+
+Serves status-sample.json (the frozen status --json contract) and records every change command, one argv per line,
+in $FAKE_CPU_GUARD_DIR/calls.log. Changes are applied to a copy so the app shows them on its next read.
+  status [--json]                 print the state (times rebased so the oldest 'since' is ~12 min ago)
+  lane set L [--cores N] [--priority high|normal|low] [--door open|closed]
+  pool set N
+  --version
+Env: FAKE_CPU_GUARD_DIR (default $TMPDIR/fake-cpu-guard), FAKE_CPU_GUARD_FAIL=1 (every call fails, exit 1, stderr).
+Never touches ~/.cpu-guard/. Select it in the app with CPU_GUARD_CLI=<this file>.
+"""
+import datetime, json, os, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DIR = os.environ.get("FAKE_CPU_GUARD_DIR") or os.path.join(tempfile.gettempdir(), "fake-cpu-guard")
+STATE = os.path.join(DIR, "state.json")
+CALLS = os.path.join(DIR, "calls.log")
+
+
+def load():
+    if os.path.exists(STATE):
+        with open(STATE) as f:
+            return json.load(f)
+    with open(os.path.join(HERE, "status-sample.json")) as f:
+        s = json.load(f)
+    # rebase the sample's times onto now, keeping their spacing
+    now = datetime.datetime.now().astimezone()
+    items = s["running"] + s["queue"]
+    stamps = [datetime.datetime.fromisoformat(i["since"]) for i in items]
+    shift = now - min(stamps) - datetime.timedelta(minutes=12)
+    for i, t in zip(items, stamps):
+        i["since"] = (t + shift).astimezone().isoformat(timespec="seconds")
+    save(s)
+    return s
+
+
+def save(s):
+    os.makedirs(DIR, exist_ok=True)
+    tmp = STATE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(s, f)
+    os.replace(tmp, STATE)
+
+
+def record(argv):
+    os.makedirs(DIR, exist_ok=True)
+    with open(CALLS, "a") as f:
+        f.write(" ".join(argv) + "\n")
+
+
+def die(msg, code=2):
+    sys.stderr.write("fake-cpu-guard: %s\n" % msg)
+    sys.exit(code)
+
+
+def main(argv):
+    if os.environ.get("FAKE_CPU_GUARD_FAIL") == "1":
+        record(["FAIL"] + argv)
+        die("told to fail (FAKE_CPU_GUARD_FAIL=1)", 1)
+    if argv[:1] == ["--version"]:
+        print("cpu-guard 0.1.0 (fake)"); return 0
+    if argv[:1] == ["status"]:
+        s = load()
+        if "--json" in argv:
+            print(json.dumps(s))
+        else:
+            print("pool %d, %d in use" % (s["pool"], s["cores_in_use"]))
+        return 0
+    if argv[:2] == ["pool", "set"] and len(argv) == 3:
+        record(argv)
+        s = load()
+        n = int(argv[2])
+        if n < 1:
+            die("pool must be >= 1")
+        s["pool"] = n
+        save(s); return 0
+    if argv[:2] == ["lane", "set"] and len(argv) >= 3:
+        record(argv)
+        s = load()
+        name, rest = argv[2], argv[3:]
+        lane = next((l for l in s["lanes"] if l["name"] == name), None)
+        if lane is None:
+            lane = {"name": name, "cores": 4, "priority": "normal", "door": "open", "running": 0, "waiting": 0}
+            s["lanes"].append(lane)
+        while rest:
+            flag = rest.pop(0)
+            if not rest:
+                die("%s needs a value" % flag)
+            val = rest.pop(0)
+            if flag == "--cores":
+                lane["cores"] = int(val)
+            elif flag == "--priority" and val in ("high", "normal", "low"):
+                lane["priority"] = val
+            elif flag == "--door" and val in ("open", "closed"):
+                lane["door"] = val
+            else:
+                die("bad flag %s %s" % (flag, val))
+        save(s); return 0
+    die("unknown command: %s" % " ".join(argv))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
