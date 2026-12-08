@@ -1,0 +1,69 @@
+#!/bin/sh
+# CPU Guard install. Copies the CLI + door hook into ~/.claude and registers the hook in settings.json.
+# Idempotent. Backs settings.json up into <claude dir>/archive/ before changing it. Never touches ~/.cpu-guard data.
+# After this, run ~/.claude/scripts/sync-claude-setup.sh to carry it to account #2 and Sofia.
+# Env (tests): CPU_GUARD_CLAUDE_DIR (default ~/.claude), CPU_GUARD_SETTINGS (default <claude dir>/settings.json),
+#              CPU_GUARD_HOME (default ~/.cpu-guard).
+# Usage: sh install.sh [--help] [--version]
+set -eu
+REPO=$(cd "$(dirname "$0")" && pwd)
+VERSION=$(cat "$REPO/VERSION")
+case "${1:-}" in
+  --version) printf '%s\n' "$VERSION"; exit 0 ;;
+  -h|--help)
+    printf 'CPU Guard install %s\n' "$VERSION"
+    printf 'Copy the CLI and door hook into ~/.claude, register the hook.\n'
+    printf 'Env: CPU_GUARD_CLAUDE_DIR, CPU_GUARD_SETTINGS, CPU_GUARD_HOME\n'
+    exit 0 ;;
+esac
+CLAUDE_DIR=${CPU_GUARD_CLAUDE_DIR:-$HOME/.claude}
+SETTINGS=${CPU_GUARD_SETTINGS:-$CLAUDE_DIR/settings.json}
+GUARD_HOME=${CPU_GUARD_HOME:-$HOME/.cpu-guard}
+STAMP=$(date +%Y%m%d-%H%M%S)
+PY=$(command -v python3 || true)
+[ -n "$PY" ] || { echo "install: python3 not found" >&2; exit 1; }
+[ -f "$SETTINGS" ] || { echo "install: no settings file at $SETTINGS" >&2; exit 1; }
+"$PY" -c 'import json,sys; json.load(open(sys.argv[1]))' "$SETTINGS" 2>/dev/null || { echo "install: $SETTINGS is not valid JSON; nothing changed" >&2; exit 1; }
+
+mkdir -p "$CLAUDE_DIR/scripts/cpu-guard-lib" "$CLAUDE_DIR/hooks" "$CLAUDE_DIR/archive" "$GUARD_HOME/logs"
+
+put() { # src dest mode
+  if [ -f "$2" ] && ! cmp -s "$1" "$2"; then
+    cp "$2" "$CLAUDE_DIR/archive/$(basename "$2").$STAMP-before-cpu-guard-$VERSION"
+    printf 'replaced %s (old copy in %s/archive/)\n' "$2" "$CLAUDE_DIR"
+  elif [ ! -f "$2" ]; then
+    printf 'installed %s\n' "$2"
+  fi
+  cp "$1" "$2"
+  chmod "$3" "$2"
+}
+put "$REPO/bin/cpu-guard" "$CLAUDE_DIR/scripts/cpu-guard" 755
+put "$REPO/lib/houselog.py" "$CLAUDE_DIR/scripts/cpu-guard-lib/houselog.py" 644
+put "$REPO/hooks/cpu-guard-door" "$CLAUDE_DIR/hooks/cpu-guard-door" 755
+put "$REPO/hooks/cpu-guard-door.py" "$CLAUDE_DIR/hooks/cpu-guard-door.py" 644
+
+HOOK="$CLAUDE_DIR/hooks/cpu-guard-door"
+BACKUP="$CLAUDE_DIR/archive/$(basename "$SETTINGS").$STAMP-before-cpu-guard"
+"$PY" - "$SETTINGS" "$HOOK" "$BACKUP" <<'PYEOF'
+import json, os, shutil, sys
+path, hook, backup = sys.argv[1:4]
+with open(path) as f:
+    raw = f.read()
+d = json.loads(raw)
+pre = d.setdefault("hooks", {}).setdefault("PreToolUse", [])
+group = next((g for g in pre if g.get("matcher") == "Bash"), None)
+if group is None:
+    group = {"matcher": "Bash", "hooks": []}
+    pre.append(group)
+if any(str(h.get("command", "")).endswith("/cpu-guard-door") for g in pre for h in g.get("hooks", [])):
+    print("hook already registered in %s" % path)
+    sys.exit(0)
+group.setdefault("hooks", []).append({"type": "command", "command": hook, "timeout": 5})
+shutil.copy2(path, backup)
+tmp = path + ".tmp.%d" % os.getpid()
+with open(tmp, "w") as f:
+    f.write(json.dumps(d, indent=2, ensure_ascii=False) + "\n")
+os.replace(tmp, path)
+print("registered %s in %s (backup %s)" % (hook, path, backup))
+PYEOF
+printf 'CPU Guard %s installed. Next: ~/.claude/scripts/sync-claude-setup.sh\n' "$VERSION"

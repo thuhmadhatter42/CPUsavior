@@ -1,0 +1,555 @@
+#!/usr/bin/env python3
+"""CPU Guard door: PreToolUse Bash hook (PLAN-cpu-guard.md section 2).
+
+Reads the hook JSON on stdin. A heavy command (make, waf, xcodebuild, swift build, npm run build,
+build*.sh ...) is denied with the exact gated command to send instead:
+
+    eval "$(cpu-guard enter --holder $$ --lane L --who S --label D)" && <original, -j capped>
+
+Never blocks a session on its own failure: any error is logged to $CPU_GUARD_HOME/logs/door-errors.log
+and the hook exits 0 with no output, so the command goes through ungated. Python 3.9+, stdlib only.
+"""
+import fnmatch
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shlex
+import signal
+import sys
+import time
+
+sys.dont_write_bytecode = True
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+# --------------------------------------------------------------------------------------------
+# tokenizer: words with their spans in the original text. Quotes, heredoc bodies, comments never
+# yield words, so "echo make" and "git commit -m 'run make'" are not heavy.
+# --------------------------------------------------------------------------------------------
+
+
+class Tok(object):
+    __slots__ = ("start", "end", "val")
+
+    def __init__(self, start, end, val):
+        self.start, self.end, self.val = start, end, val
+
+    def __repr__(self):
+        return "Tok(%d,%d,%r)" % (self.start, self.end, self.val)
+
+
+def _balanced(s, i):
+    """s[i] == '(' (after a '$'); return the index just past the matching ')'."""
+    depth = 0
+    n = len(s)
+    j = i
+    while j < n:
+        c = s[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == "'":
+            k = s.find("'", j + 1)
+            j = (k + 1) if k != -1 else n
+            continue
+        if c == '"':
+            j += 1
+            while j < n and s[j] != '"':
+                j += 2 if s[j] == "\\" else 1
+            j += 1
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        j += 1
+    return n
+
+
+def _skip_heredocs(s, i, pending):
+    n = len(s)
+    for delim, strip in pending:
+        while i < n:
+            eol = s.find("\n", i)
+            line = s[i:eol if eol != -1 else n]
+            i = eol + 1 if eol != -1 else n
+            if (line.lstrip("\t") if strip else line) == delim:
+                break
+    return i
+
+
+def tokenize(s):
+    """-> list of segments, each a list of Tok. Segments split on ; & | ( ) backtick newline."""
+    segs, seg = [], []
+    n = len(s)
+    i = 0
+    state = {"ws": None, "buf": []}
+    pending = []
+
+    def begin(at):
+        if state["ws"] is None:
+            state["ws"] = at
+
+    def end_word(at):
+        if state["ws"] is not None:
+            seg.append(Tok(state["ws"], at, "".join(state["buf"])))
+            state["ws"] = None
+            state["buf"] = []
+
+    def end_seg():
+        if seg:
+            segs.append(list(seg))
+            del seg[:]
+
+    while i < n:
+        c = s[i]
+        if c in " \t":
+            end_word(i)
+            i += 1
+        elif c == "\n":
+            end_word(i)
+            end_seg()
+            i += 1
+            if pending:
+                i = _skip_heredocs(s, i, pending)
+                pending = []
+        elif c == "\\":
+            if i + 1 < n and s[i + 1] == "\n":
+                i += 2  # line continuation
+            else:
+                begin(i)
+                if i + 1 < n:
+                    state["buf"].append(s[i + 1])
+                i += 2
+        elif c == "'":
+            begin(i)
+            j = s.find("'", i + 1)
+            if j == -1:
+                j = n
+            state["buf"].append(s[i + 1:j])
+            i = j + 1
+        elif c == '"':
+            begin(i)
+            j = i + 1
+            while j < n and s[j] != '"':
+                j += 2 if s[j] == "\\" else 1
+            state["buf"].append(re.sub(r'\\(["\\$`])', r"\1", s[i + 1:j]))
+            i = j + 1
+        elif c == "$" and i + 1 < n and s[i + 1] == "'":
+            begin(i)
+            j = i + 2
+            while j < n and s[j] != "'":
+                j += 2 if s[j] == "\\" else 1
+            state["buf"].append(s[i + 2:j])
+            i = j + 1
+        elif c == "$" and i + 1 < n and s[i + 1] == "(":
+            flaggy = (state["ws"] is not None and "".join(state["buf"]).startswith("-")) or \
+                     (state["ws"] is None and seg and seg[-1].val in ("-j", "--jobs", "-jobs"))
+            if flaggy or s[i:i + 3] == "$((":
+                begin(i)
+                j = _balanced(s, i + 1)
+                state["buf"].append(s[i:j])
+                i = j
+            else:  # command substitution: its inside is a command of its own
+                end_word(i)
+                end_seg()
+                i += 2
+        elif c == "$" and i + 1 < n and s[i + 1] == "{":
+            begin(i)
+            j = s.find("}", i)
+            j = n - 1 if j == -1 else j
+            state["buf"].append(s[i:j + 1])
+            i = j + 1
+        elif c == "#" and state["ws"] is None:
+            j = s.find("\n", i)
+            i = n if j == -1 else j
+        elif c == "<" and s[i:i + 2] == "<<" and s[i:i + 3] != "<<<":
+            end_word(i)
+            j = i + 2
+            strip = False
+            if j < n and s[j] == "-":
+                strip = True
+                j += 1
+            while j < n and s[j] in " \t":
+                j += 1
+            if j < n and s[j] in "'\"":
+                q = s[j]
+                k = s.find(q, j + 1)
+                k = n if k == -1 else k
+                delim = s[j + 1:k]
+                j = k + 1
+            else:
+                k = j
+                while k < n and s[k] not in " \t\n;&|()<>":
+                    k += 1
+                delim = s[j:k].lstrip("\\")
+                j = k
+            pending.append((delim, strip))
+            i = j
+        elif c == "&" and ((i > 0 and s[i - 1] in "<>") or (i + 1 < n and s[i + 1] == ">")):
+            begin(i)
+            state["buf"].append(c)
+            i += 1
+        elif c in ";&|()`":
+            end_word(i)
+            end_seg()
+            i += 1
+        else:
+            begin(i)
+            state["buf"].append(c)
+            i += 1
+    end_word(n)
+    end_seg()
+    return segs
+
+
+# --------------------------------------------------------------------------------------------
+# heavy detection
+# --------------------------------------------------------------------------------------------
+
+ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
+SKIP_KW = ("{", "!", "if", "then", "do", "else", "elif", "while", "until")
+FLAG_SKIP = ("time", "command", "exec", "nohup", "builtin")
+JVAL = re.compile(r"^(\d+|\$.*|`.*)$")
+BUILD = re.compile(r"^build([:\-].*)?$")
+LIGHT = {
+    "make": ("-n", "--dry-run", "--just-print", "--recon", "-p", "--print-data-base", "-v", "--version", "-h", "--help", "-q", "--question"),
+    "ninja": ("-t", "--version", "-h", "--help"),
+    "waf": ("-h", "--help", "--version"),
+    "xcodebuild": ("-list", "-version", "-showsdks", "-showBuildSettings", "-showBuildSettingsForIndex", "-showDestinations",
+                   "-showTestPlans", "-help", "-usage", "-checkFirstLaunchStatus", "-runFirstLaunch"),
+    "ctest": ("-N", "--show-only", "--version", "-h", "--help"),
+}
+
+
+def strip_prefix(seg):
+    """Index of the first real command word, plus leading VAR=val assignments."""
+    i, n, env = 0, len(seg), {}
+    while i < n:
+        v = seg[i].val
+        m = ASSIGN.match(v)
+        if m:
+            env[m.group(1)] = m.group(2)
+            i += 1
+        elif v in SKIP_KW:
+            i += 1
+        elif v in FLAG_SKIP:
+            i += 1
+            while i < n and seg[i].val.startswith("-"):
+                i += 1
+        elif v == "nice":
+            i += 1
+            if i < n and seg[i].val == "-n":
+                i += 2
+            elif i < n and re.match(r"^-\d+$", seg[i].val):
+                i += 1
+        elif v == "env":
+            i += 1
+            while i < n and (ASSIGN.match(seg[i].val) or seg[i].val.startswith("-")):
+                m = ASSIGN.match(seg[i].val)
+                if m:
+                    env[m.group(1)] = m.group(2)
+                i += 2 if seg[i].val in ("-u", "-S", "-C", "-P") else 1
+        elif v == "caffeinate":
+            i += 1
+            while i < n and seg[i].val.startswith("-"):
+                i += 2 if seg[i].val in ("-t", "-w") else 1
+        elif v == "arch":
+            i += 1
+            while i < n and seg[i].val.startswith("-"):
+                i += 1
+        elif v == "xcrun":
+            i += 1
+            while i < n and seg[i].val.startswith("-"):
+                i += 2 if seg[i].val in ("-sdk", "--sdk", "-toolchain", "--toolchain") else 1
+        else:
+            break
+    return i, env
+
+
+def classify(seg, i):
+    """-> (kind, tool_idx, sub_idx) when seg[i:] is a heavy command, else None. Indexes are into seg."""
+    vals = [t.val for t in seg[i:]]
+    if not vals:
+        return None
+    name = os.path.basename(vals[0])
+    args = vals[1:]
+    if re.fullmatch(r"python[0-9.]*", name) and args and os.path.basename(args[0]) == "waf":
+        return ("waf", i + 1, i + 1) if not any(a in LIGHT["waf"] for a in args[1:]) else None
+    if name in ("sh", "bash", "zsh") and args and not args[0].startswith("-") and fnmatch.fnmatch(os.path.basename(args[0]), "build*.sh"):
+        return ("script", i + 1, i + 1)
+    if name in ("make", "gmake"):
+        return None if any(a in LIGHT["make"] for a in args) else ("make", i, i)
+    if name in ("ninja", "waf", "xcodebuild", "ctest"):
+        return None if any(a in LIGHT[name] for a in args) else (name, i, i)
+    if name == "swift":
+        return ("swift", i, i + 1) if args and args[0] in ("build", "test") else None
+    if name == "cargo":
+        k = 0
+        while k < len(args) and args[k].startswith("+"):
+            k += 1
+        return ("cargo", i, i + 1 + k) if k < len(args) and args[k] in ("build", "test", "run", "bench", "install") else None
+    if name == "cmake":
+        return ("cmake", i, i) if "--build" in args else None
+    if name == "go":
+        return ("go", i, i + 1) if args and args[0] in ("build", "test") else None
+    if name in ("npm", "pnpm", "yarn", "bun"):
+        for k, a in enumerate(args):
+            if a in ("run", "run-script"):
+                nxt = [b for b in args[k + 1:] if not b.startswith("-")]
+                if nxt and BUILD.match(nxt[0]):
+                    return ("node", i, i)
+                return None
+            if name != "npm" and BUILD.match(a) and a.split(":")[0].split("-")[0] == "build":
+                return ("node", i, i)
+        return None
+    if fnmatch.fnmatch(name, "build*.sh"):
+        return ("script", i, i)
+    return None
+
+
+JOBS_TXT = '"$CPU_GUARD_JOBS"'
+
+
+def build_edits(seg, hit):
+    """Text edits (start, end, new) that cap this heavy segment's parallelism. Never touches quoted text of other words."""
+    kind, tool, sub = hit
+    edits = []
+    found = False
+    k = tool + 1
+    while k < len(seg):
+        v = seg[k].val
+        nxt = seg[k + 1] if k + 1 < len(seg) else None
+        if re.match(r"^-j(\d+|\$.*|`.*)$", v):
+            edits.append((seg[k].start, seg[k].end, "-j" + JOBS_TXT))
+            found = True
+        elif v == "-j":
+            if nxt is not None and JVAL.match(nxt.val):
+                edits.append((seg[k].start, nxt.end, "-j " + JOBS_TXT))
+                k += 1
+            else:
+                edits.append((seg[k].start, seg[k].end, "-j " + JOBS_TXT))
+            found = True
+        elif v in ("--jobs", "-jobs", "--parallel") and nxt is not None and JVAL.match(nxt.val):
+            edits.append((seg[k].start, nxt.end, v + " " + JOBS_TXT))
+            found = True
+            k += 1
+        elif re.match(r"^--jobs=", v):
+            edits.append((seg[k].start, seg[k].end, "--jobs=" + JOBS_TXT))
+            found = True
+        k += 1
+    if not found:
+        if kind == "xcodebuild":
+            edits.append((seg[tool].end, seg[tool].end, " -jobs " + JOBS_TXT))
+        elif kind in ("swift", "ninja"):
+            at = seg[sub].end
+            edits.append((at, at, " -j " + JOBS_TXT))
+    return edits
+
+
+def apply_edits(cmd, edits):
+    for a, b, t in sorted(edits, key=lambda e: e[0], reverse=True):
+        cmd = cmd[:a] + t + cmd[b:]
+    return cmd
+
+
+def analyze(cmd):
+    """-> (segments, hits) where each hit is (seg_index, (kind, tool, sub), env)."""
+    segs = tokenize(cmd)
+    hits = []
+    for si, seg in enumerate(segs):
+        i, env = strip_prefix(seg)
+        if i >= len(seg):
+            continue
+        c = classify(seg, i)
+        if c:
+            hits.append((si, c, env))
+    return segs, hits
+
+
+def effective_cwd(segs, upto, cwd):
+    """Follow literal `cd X` / `pushd X` segments that come before the heavy one."""
+    for seg in segs[:upto]:
+        i, _ = strip_prefix(seg)
+        if i + 1 < len(seg) and seg[i].val in ("cd", "pushd"):
+            t = seg[i + 1].val
+            if t.startswith("-") or re.search(r"[$`*?]", t):
+                continue
+            p = os.path.expanduser(t)
+            if not os.path.isabs(p):
+                p = os.path.join(cwd, p)
+            if os.path.isdir(p):
+                cwd = os.path.normpath(p)
+    return cwd
+
+
+# --------------------------------------------------------------------------------------------
+# the CLI, logging, output
+# --------------------------------------------------------------------------------------------
+
+
+def find_cli():
+    cands = []
+    if os.environ.get("CPU_GUARD_CLI"):
+        cands.append(os.environ["CPU_GUARD_CLI"])
+    cands.append(os.path.join(HERE, "..", "scripts", "cpu-guard"))
+    cands.append(os.path.join(HERE, "..", "bin", "cpu-guard"))
+    for c in cands:
+        if os.path.isfile(c):
+            return os.path.abspath(c)
+    return None
+
+
+def load_cli(path):
+    loader = importlib.machinery.SourceFileLoader("cpu_guard_cli", path)
+    spec = importlib.util.spec_from_loader("cpu_guard_cli", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def emergency_log(msg):
+    """The last resort when the CLI itself cannot load: one plain line."""
+    try:
+        d = os.path.join(os.environ.get("CPU_GUARD_HOME") or os.path.expanduser("~/.cpu-guard"), "logs")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "door-errors.log"), "a") as f:
+            f.write("%s ERROR %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S%z"), msg))
+    except Exception:
+        pass
+
+
+def door_error(cli, msg):
+    try:
+        if cli is not None:
+            cli.get_log("door-errors").error(msg)
+            return
+    except Exception:
+        pass
+    emergency_log(msg)
+
+
+def display_path(p):
+    home = os.path.expanduser("~")
+    if p.startswith(home + os.sep):
+        rest = p[len(home):]
+        if shlex.quote(rest) == rest:
+            return "~" + rest
+    return shlex.quote(p)
+
+
+def run():
+    raw = sys.stdin.read()
+    if not raw.strip():
+        return None
+    data = json.loads(raw)
+    if data.get("tool_name") not in (None, "Bash"):
+        return None
+    ti = data.get("tool_input") or {}
+    cmd = ti.get("command")
+    if not isinstance(cmd, str) or not cmd.strip():
+        return None
+    if os.environ.get("CPU_GUARD_HELD") == "1":
+        return None
+    if "cpu-guard enter" in cmd or "cpu-guard run" in cmd:
+        return None  # already gated
+    if not re.search(r"make|ninja|waf|xcodebuild|swift|cargo|cmake|ctest|go|npm|pnpm|yarn|bun|build", cmd):
+        return None
+    segs, hits = analyze(cmd)
+    if not hits:
+        return None
+
+    cli = None
+    try:
+        cli_path = find_cli()
+        if cli_path is None:
+            raise RuntimeError("cpu-guard CLI not found beside the hook")
+        cli = load_cli(cli_path)
+
+        cwd = data.get("cwd") or os.getcwd()
+        si, hit, env = hits[0]
+        cwd = effective_cwd(segs, si, cwd)
+        lane = env.get("CPU_GUARD_LANE") or os.environ.get("CPU_GUARD_LANE") or cli.derive_lane(cwd, git_timeout=0.8)
+        lane = lane.strip() or "default"
+        who = str(data.get("session_id") or "")[:8]
+        label = (ti.get("description") or "").strip()
+        if not label:
+            seg = segs[si]
+            label = cmd[seg[0].start:seg[-1].end]
+        label = re.sub(r"\s+", " ", label)[:60]
+
+        # rewrite explicit -j, inject caps where a tool ignores the env
+        edits = []
+        for hsi, h, _ in hits:
+            edits.extend(build_edits(segs[hsi], h))
+        rewritten = apply_edits(cmd, edits)
+
+        # the line right now (read only: the door never writes state)
+        try:
+            config = cli.load_config(heal=False)
+            state = cli.load_state(heal=False)
+            cli.reap(state, quiet=True)
+            pool = cli.pool_size(config)
+            probe = {"ticket": "~new", "seq": 10 ** 12, "lane": lane}
+            ahead = cli.ahead_of(config, state, probe, pool)
+            running = len(state["running"])
+            cores = cli.lane_need(config, lane, pool)
+        except Exception as e:
+            door_error(cli, "door: could not read the line (%s: %s); command passes ungated" % (type(e).__name__, e))
+            try:  # a corrupt file would keep the door open forever: move it aside now
+                with cli.locked(timeout=1.0):
+                    cli.load_config(heal=True)
+                    cli.load_state(heal=True)
+            except Exception as e2:
+                door_error(cli, "door: could not heal state (%s: %s)" % (type(e2).__name__, e2))
+            return None
+
+        gated = 'eval "$(%s enter --holder $$ --lane %s --who %s --label %s)" && %s' % (
+            display_path(cli_path), shlex.quote(lane), shlex.quote(who), shlex.quote(label), rewritten)
+        reason = ("CPU Guard: heavy command, so it waits its turn (lane %s, %d cores, one job at a time). "
+                  "Send exactly this instead:\n%s" % (lane, cores, gated))
+        if ahead >= 1:
+            ctx = ("%d ahead now (%d running). You are not in line until you send the gated command. "
+                   "Once it is sent you are in line: do not retry it. Use run_in_background: true; "
+                   "it prints \"in\" when your turn comes." % (ahead, running))
+        else:
+            ctx = ("0 ahead now. You are not in line until you send the gated command; it starts at once. "
+                   "Do not retry it once sent.")
+        try:
+            cli.get_log().info("door: gated lane=%s who=%s ahead=%d label=%r" % (lane, who, ahead, label))
+        except Exception:
+            pass
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                       "permissionDecisionReason": reason, "additionalContext": ctx}}
+    except Exception as e:
+        door_error(cli, "door: %s: %s; command passes ungated" % (type(e).__name__, e))
+        return None
+
+
+def _alarm(signum, frame):
+    raise TimeoutError("door took more than 3 s")
+
+
+def main():
+    out = None
+    try:
+        signal.signal(signal.SIGALRM, _alarm)
+        signal.alarm(3)
+        out = run()
+        signal.alarm(0)
+    except BaseException as e:  # fail open, always
+        signal.alarm(0)
+        door_error(None, "door: %s: %s; command passes ungated" % (type(e).__name__, e))
+        out = None
+    if out is not None:
+        sys.stdout.write(json.dumps(out) + "\n")
+        sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

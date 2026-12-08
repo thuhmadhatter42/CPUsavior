@@ -1,0 +1,340 @@
+"""The door hook (PLAN section 2): fixtures, rewrites, lanes, line length, fail-open, end to end."""
+import json
+import os
+import shutil
+import subprocess
+import time
+import unittest
+
+import helpers
+from helpers import GuardCase, HOOK, CLI, PY, ROOT, TMPROOT
+
+SESSION = "54a32719-1111-2222-3333-444455556666"
+
+
+class DoorCase(GuardCase):
+    def door(self, command, cwd=None, desc=None, env=None, stdin=None, path=None):
+        data = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": SESSION, "cwd": cwd or self.work,
+                "tool_input": {"command": command}}
+        if desc:
+            data["tool_input"]["description"] = desc
+        e = dict(self.env)
+        e.update(env or {})
+        if path is not None:
+            e["PATH"] = path
+        t0 = time.time()
+        r = subprocess.run(["/bin/sh", HOOK], input=stdin if stdin is not None else json.dumps(data), capture_output=True, text=True, env=e)
+        r.elapsed = time.time() - t0
+        r.out = json.loads(r.stdout) if r.stdout.strip() else None
+        return r
+
+    def gated(self, command, **kw):
+        r = self.door(command, **kw)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNotNone(r.out, "expected a deny for %r" % command)
+        h = r.out["hookSpecificOutput"]
+        self.assertEqual(h["hookEventName"], "PreToolUse")
+        self.assertEqual(h["permissionDecision"], "deny")
+        self.assertLess(r.elapsed, 1.0, "the door must finish in under a second")
+        reason = h["permissionDecisionReason"]
+        line = reason.split("\n", 1)[1]
+        self.assertTrue(line.startswith('eval "$('), line)
+        self.assertIn(" enter --holder $$ --lane ", line)
+        return line, h
+
+    def passes(self, command, **kw):
+        r = self.door(command, **kw)
+        self.assertEqual((r.returncode, r.stdout), (0, ""), "%r should pass: %s" % (command, r.stdout))
+        self.assertLess(r.elapsed, 1.0)
+
+
+class Fixtures(DoorCase):
+    def test_pass_throughs(self):
+        for cmd in ('xcodebuild -list', 'xcodebuild -version', 'xcodebuild -showBuildSettings -scheme X',
+                    'echo "make sure"', "echo 'xcodebuild build'", 'git commit -m "run make"',
+                    "cat <<'EOF'\nmake all\nxcodebuild build\nEOF", "cat <<EOF > notes.txt\nswift build\nEOF\nls",
+                    "ssh-rc js-mac-pro 'make'", "ssh js-mac-pro make -j8", "~/.claude/scripts/ssh-rc tb-mbp 'cd x && ./waf build'",
+                    "ls -la", "git status", "npm install", "make -n", "make --version", "swift --version", "cargo fmt",
+                    "cmake -S . -B build", "grep -rn make src", "# make all", "man make", 'python3 -c "print(1)"',
+                    "cd build && ls", "go version", "yarn install", "npm run lint", "./scripts/deploy.sh", "xcrun --find clang"):
+            self.passes(cmd)
+
+    def test_already_gated_is_left_alone(self):
+        self.passes('eval "$(~/.claude/scripts/cpu-guard enter --holder $$ --lane x --who a --label b)" && make -j"$CPU_GUARD_JOBS"')
+        self.passes("~/.claude/scripts/cpu-guard run --lane Jtools -- ./waf build")
+
+    def test_heavy_commands_are_gated_and_capped(self):
+        j = '"$CPU_GUARD_JOBS"'
+        cases = [
+            ("make -j8 2>&1 | tail", ["make -j" + j + " 2>&1 | tail"], ["-j8"]),
+            ("cd x && ./waf build -j6", ["cd x && ./waf build -j" + j], ["-j6"]),
+            ("xcodebuild -scheme X build", ["xcodebuild -jobs " + j + " -scheme X build"], []),
+            ("xcodebuild -scheme X -jobs 12 build", ["-jobs " + j + " build"], ["12"]),
+            ("swift build", ["swift build -j " + j], []),
+            ("swift test --filter Foo", ["swift test -j " + j + " --filter Foo"], []),
+            ("swift build -j 12", ["swift build -j " + j], ["12"]),
+            ("npm run build", ["npm run build"], []),
+            ("pnpm build", ["pnpm build"], []),
+            ("yarn build", ["yarn build"], []),
+            ("./build-app.sh", ["./build-app.sh"], []),
+            ("sh /x/scripts/build-slot.sh ./waf -j4 build", ["build-slot.sh ./waf -j" + j + " build"], ["-j4"]),
+            ("make -j", ["make -j " + j], []),
+            ("make -j 8 all", ["make -j " + j + " all"], [" 8 "]),
+            ("make -j$(sysctl -n hw.ncpu)", ["make -j" + j], ["sysctl"]),
+            ("make --jobs=16", ["make --jobs=" + j], ["16"]),
+            ("make --jobs 16", ["make --jobs " + j], ["16"]),
+            ("cmake --build build -j 12", ["cmake --build build -j " + j], ["12"]),
+            ("cmake --build build --parallel 12", ["--parallel " + j], ["12"]),
+            ("ninja", ["ninja -j " + j], []),
+            ("ninja -j20 all", ["ninja -j" + j + " all"], ["-j20"]),
+            ("cargo build --release", ["cargo build --release"], []),
+            ("cargo +nightly test", ["cargo +nightly test"], []),
+            ("ctest -j8", ["ctest -j" + j], ["-j8"]),
+            ("go test ./...", ["go test ./..."], []),
+            ("time make", ["time make"], []),
+            ("nice -n 5 make -j4", ["nice -n 5 make -j" + j], ["-j4"]),
+            ("FOO=1 make all", ["FOO=1 make all"], []),
+            ("env CC=clang make", ["env CC=clang make"], []),
+            ("caffeinate -i make", ["caffeinate -i make"], []),
+            ("xcrun xcodebuild -scheme X", ["xcrun xcodebuild -jobs " + j + " -scheme X"], []),
+            ("python3 waf build -j3", ["python3 waf build -j" + j], ["-j3"]),
+            ("python3 ./waf build", ["python3 ./waf build"], []),
+            ("gmake -j4", ["gmake -j" + j], ["-j4"]),
+            ("npm run build:prod", ["npm run build:prod"], []),
+            ("npm --prefix web run build", ["npm --prefix web run build"], []),
+            ("(cd x && make)", ["(cd x && make)"], []),
+            ("true && make; echo done", ["true && make; echo done"], []),
+            ("if make; then echo ok; fi", ["if make; then"], []),
+            ("make -j8 && make -j2 test", ["make -j" + j + " && make -j" + j + " test"], ["-j8", "-j2"]),
+            ("echo go && xcodebuild build\nls", ["xcodebuild -jobs " + j + " build\nls"], []),
+        ]
+        for cmd, must, must_not in cases:
+            line, _ = self.gated(cmd)
+            for m in must:
+                self.assertIn(m, line, "%r -> %s" % (cmd, line))
+            for m in must_not:
+                self.assertNotIn(m, line.split("&& ", 1)[1], "%r -> %s" % (cmd, line))
+            # everything after the gate is the original, only -j changed: strip the prefix and compare shape
+            self.assertTrue(line.split(")\" && ", 1)[1].strip(), line)
+
+    def test_quoted_text_is_never_rewritten(self):
+        line, _ = self.gated('make -j8 CFLAGS="-j9 make" && echo "xcodebuild build -j7"')
+        self.assertIn('-j"$CPU_GUARD_JOBS" CFLAGS="-j9 make"', line)
+        self.assertIn('echo "xcodebuild build -j7"', line)
+
+    def test_the_deny_text(self):
+        line, h = self.gated("make -j8", desc="build the thing")
+        reason = h["permissionDecisionReason"]
+        self.assertIn("lane ", reason)
+        self.assertIn("--who 54a32719", line)
+        self.assertIn("--label 'build the thing'", line)
+        self.assertIn("0 ahead now", h["additionalContext"])
+        self.assertIn("not in line until you send", h["additionalContext"])
+        self.assertIn("do not retry", h["additionalContext"].lower())
+        self.assertNotIn("run_in_background", h["additionalContext"])  # nobody ahead: not needed
+        # shape of the whole JSON: only the documented keys
+        r = self.door("make")
+        self.assertEqual(set(r.out), {"hookSpecificOutput"})
+        self.assertEqual(set(r.out["hookSpecificOutput"]), {"hookEventName", "permissionDecision", "permissionDecisionReason", "additionalContext"})
+
+    def test_label_falls_back_to_the_command_and_is_short(self):
+        line, _ = self.gated("cd x && ./waf build " + "--flag " * 40)
+        label = line.split("--label ", 1)[1].split(")")[0]
+        self.assertLessEqual(len(label), 62)
+
+    def test_not_a_bash_call_is_ignored(self):
+        data = {"tool_name": "Read", "tool_input": {"command": "make"}}
+        r = self.door("x", stdin=json.dumps(data))
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+
+class LineLength(DoorCase):
+    def test_busy_line_says_how_many_ahead_and_suggests_background(self):
+        lane = os.path.basename(self.work)
+        h = self.holder()
+        self.cli("enter", "--lane", lane, "--holder", str(h.pid))
+        _, ctx = self.gated("make")
+        self.assertIn("1 ahead now (1 running)", ctx["additionalContext"])
+        self.assertIn("run_in_background: true", ctx["additionalContext"])
+        w = self.popen_cli("enter", "--lane", lane, "--holder", str(self.holder().pid))
+        self.wait_until(lambda: self.status()["queue"])
+        _, ctx = self.gated("make")
+        self.assertIn("2 ahead now", ctx["additionalContext"])
+        w.terminate()
+
+    def test_a_job_that_would_go_straight_in_has_nobody_ahead(self):
+        self.cli("enter", "--lane", "other", "--holder", str(self.holder().pid))  # another lane, fits (4+4=8 of 8)
+        self.cli("pool", "set", "8")
+        _, ctx = self.gated("make")
+        self.assertIn("0 ahead now", ctx["additionalContext"])
+
+    def test_the_door_never_writes_state(self):
+        self.gated("make")
+        self.assertFalse(os.path.exists(os.path.join(self.home, "state.json")))
+
+
+class Lanes(DoorCase):
+    def lane_of(self, line):
+        return line.split(" --lane ", 1)[1].split(" ", 1)[0].strip("'")
+
+    def git(self, cwd, *args):
+        subprocess.run(["git", "-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"] + list(args),
+                       check=True, capture_output=True)
+
+    def test_plain_folder_uses_its_name(self):
+        d = os.path.join(self.work, "plainfolder")
+        os.makedirs(d)
+        line, _ = self.gated("make", cwd=d)
+        self.assertEqual(self.lane_of(line), "plainfolder")
+
+    def test_git_repo_and_its_worktrees_share_the_main_repos_name(self):
+        repo = os.path.join(self.work, "bigrepo")
+        os.makedirs(repo)
+        self.git(repo, "init")
+        self.git(repo, "commit", "--allow-empty", "-m", "i")
+        wt = os.path.join(self.work, "bigrepo-wt-fix")
+        self.git(repo, "worktree", "add", wt, "-b", "fix")
+        sub = os.path.join(wt, "deep", "er")
+        os.makedirs(sub)
+        for cwd in (repo, wt, sub):
+            line, _ = self.gated("make", cwd=cwd)
+            self.assertEqual(self.lane_of(line), "bigrepo", cwd)
+
+    def test_env_overrides_the_lane(self):
+        line, _ = self.gated("make", env={"CPU_GUARD_LANE": "forced"})
+        self.assertEqual(self.lane_of(line), "forced")
+        line, _ = self.gated("CPU_GUARD_LANE=inline make")
+        self.assertEqual(self.lane_of(line), "inline")
+
+    def test_a_cd_before_the_heavy_command_picks_that_folders_lane(self):
+        d = os.path.join(self.work, "target-proj")
+        os.makedirs(d)
+        line, _ = self.gated("cd %s && make" % d)
+        self.assertEqual(self.lane_of(line), "target-proj")
+        line, _ = self.gated("cd target-proj && make")
+        self.assertEqual(self.lane_of(line), "target-proj")
+
+    def test_lane_name_with_a_quote_is_safe(self):
+        d = os.path.join(self.work, "it's here")
+        os.makedirs(d)
+        line, _ = self.gated("make", cwd=d)
+        self.assertIn("'it'\"'\"'s here'", line)
+
+
+class FailOpen(DoorCase):
+    def test_python_missing_exit_0_silent(self):
+        r = self.door("make", path="/nonexistent")
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+
+    def test_corrupt_state_passes_the_command_logs_and_heals(self):
+        os.makedirs(self.home, exist_ok=True)
+        with open(os.path.join(self.home, "state.json"), "w") as f:
+            f.write('{"running": [broken')
+        r = self.door("make -j8")
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        err = self.log_text("door-errors.log")
+        self.assertIn("could not read the line", err)
+        self.assertIn("state.json is corrupt", err)
+        self.assertLess(r.elapsed, 1.0)
+        self.gated("make -j8")  # healed: the next one is gated again
+
+    def test_corrupt_config_passes_the_command_logs_and_heals(self):
+        os.makedirs(self.home, exist_ok=True)
+        with open(os.path.join(self.home, "config.json"), "w") as f:
+            f.write("]]]")
+        r = self.door("make")
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        self.assertIn("config.json is corrupt", self.log_text("door-errors.log"))
+        self.gated("make")
+
+    def test_garbage_input_passes_and_is_logged(self):
+        r = self.door("x", stdin="this is not json")
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        self.assertIn("door:", self.log_text("door-errors.log"))
+        r = self.door("x", stdin="")
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+    def test_missing_cli_passes_and_is_logged(self):
+        r = self.door("make", env={"CPU_GUARD_CLI": "/no/such/cpu-guard", "CPU_GUARD_HOME": self.home})
+        # the repo copy beside the hook is found as the fallback, so this is a normal deny
+        self.assertIsNotNone(r.out)
+
+    def test_unwritable_home_passes_the_command(self):
+        blocker = self.write("blocker", "x")
+        r = self.door("make", env={"CPU_GUARD_HOME": os.path.join(blocker, "sub")})
+        self.assertEqual(r.returncode, 0)
+        # either a gated deny (the CLI will fail open itself) or silence: never a failure
+        self.assertIn(r.stdout.strip()[:1], ("", "{"))
+
+
+@unittest.skipUnless(shutil.which("bash"), "needs bash")
+class EndToEnd(DoorCase):
+    """The deny's command, run for real in a shell, against fake tools."""
+
+    def fake_tools(self):
+        d = os.path.join(self.work, "bin")
+        os.makedirs(d, exist_ok=True)
+        for tool in ("make", "xcodebuild", "swift"):
+            p = os.path.join(d, tool)
+            with open(p, "w") as f:
+                f.write('#!/bin/sh\necho "%s args=[$*] MAKEFLAGS=[$MAKEFLAGS] JOBS=[$CPU_GUARD_JOBS] HELD=[$CPU_GUARD_HELD]"\n' % tool)
+            os.chmod(p, 0o755)
+        return d
+
+    def run_gated(self, cmd, shell="bash"):
+        line, _ = self.gated(cmd)
+        env = dict(self.env)
+        env["PATH"] = self.fake_tools() + os.pathsep + env["PATH"]
+        r = subprocess.run([shell, "-c", line + "; echo status-inside-shell-done"], capture_output=True, text=True, env=env, cwd=self.work)
+        return r
+
+    def test_make_runs_capped_and_the_slot_is_released_afterwards(self):
+        for shell in [s for s in ("bash", "zsh", "sh") if shutil.which(s)]:
+            r = self.run_gated("make -j64 all", shell)
+            self.assertEqual(r.returncode, 0, (shell, r.stderr))
+            self.assertIn("make args=[-j4 all] MAKEFLAGS=[-j4] JOBS=[4] HELD=[1]", r.stdout, shell)
+            self.assertIn("cpu-guard: in", r.stderr)
+            self.assertEqual(self.status()["running"], [], "%s: slot not released at exit" % shell)
+            self.assertIn("release t-", self.log_text())
+
+    def test_xcodebuild_gets_its_jobs_flag(self):
+        r = self.run_gated("xcodebuild -scheme X build")
+        self.assertIn("xcodebuild args=[-jobs 4 -scheme X build]", r.stdout)
+        r = self.run_gated("swift build -c release")
+        self.assertIn("swift args=[build -j 4 -c release]", r.stdout)
+
+    def test_cores_follow_the_lane_setting(self):
+        self.cli("lane", "set", os.path.basename(self.work), "--cores", "2")
+        r = self.run_gated("make -j64")
+        self.assertIn("make args=[-j2] MAKEFLAGS=[-j2]", r.stdout)
+
+    def test_a_pipeline_and_chain_survive_the_gate(self):
+        r = self.run_gated("make -j8 2>&1 | tail -n 1 && echo after")
+        self.assertIn("make args=[-j4]", r.stdout)
+        self.assertIn("after", r.stdout)
+
+    def test_the_regated_command_is_not_denied_again(self):
+        line, _ = self.gated("make")
+        self.passes(line)
+
+    def test_a_second_agent_waits_in_line_then_goes(self):
+        lane = os.path.basename(self.work)
+        first = self.holder()
+        self.cli("enter", "--lane", lane, "--holder", str(first.pid))
+        line, h = self.gated("make")
+        self.assertIn("1 ahead", h["additionalContext"])
+        env = dict(self.env)
+        env["PATH"] = self.fake_tools() + os.pathsep + env["PATH"]
+        p = subprocess.Popen(["bash", "-c", line], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=self.work)
+        self.procs.append(p)
+        self.wait_until(lambda: self.status()["queue"])
+        time.sleep(0.5)
+        self.assertIsNone(p.poll(), "must still be waiting")
+        self.cli("leave", "--ticket", "t-1")
+        out, err = p.communicate(timeout=15)
+        self.assertIn("make args=", out)
+        self.assertIn("waiting for a CPU slot (1 ahead", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

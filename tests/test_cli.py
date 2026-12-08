@@ -1,0 +1,292 @@
+"""The CLI surface: version, help, status schema, lane/pool admin, enter/leave/run, fail-open, self-heal."""
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import time
+import unittest
+
+import helpers
+from helpers import GuardCase, ROOT, CLI, PY, VERSION, validate
+
+BANNED = ("please", "you can", "allows you to", "lets you", "simply", "easily", "in order to", "this will")
+
+
+def schema():
+    with open(os.path.join(ROOT, "docs", "status-schema.json")) as f:
+        return json.load(f)
+
+
+class Surface(GuardCase):
+    def test_version_prints_the_version_file(self):
+        r = self.cli("--version")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, VERSION))
+        with open(CLI) as f:
+            self.assertIn('__version__ = "%s"' % VERSION, f.read())
+
+    def test_help_exists_for_every_command_and_follows_board_talk(self):
+        for args in ([], ["enter"], ["leave"], ["run"], ["status"], ["lane"], ["lane", "set"], ["lane", "rm"], ["pool"], ["pool", "set"]):
+            r = self.cli(*(args + ["--help"]))
+            self.assertEqual(r.returncode, 0, "%s: %s" % (args, r.stderr))
+            low = r.stdout.lower()
+            for w in BANNED:
+                self.assertNotIn(w, low, "%s help says %r" % (args, w))
+        out = self.cli("--help").stdout
+        for sub in ("enter", "leave", "run", "status", "lane", "pool"):
+            self.assertIn(sub, out)
+        # each one-line summary in the command list is a phrase, 60 characters at most
+        sub_lines = [l for l in out.splitlines() if re.match(r"^    (enter|leave|run|status|lane|pool) ", l)]
+        self.assertEqual(len(sub_lines), 6)
+        for l in sub_lines:
+            self.assertLessEqual(len(l.split(None, 1)[1].strip()), 60, l)
+
+    def test_status_json_matches_the_frozen_schema_and_sample(self):
+        with open(os.path.join(ROOT, "docs", "status-sample.json")) as f:
+            sample = json.load(f)
+        self.assertEqual(validate(sample, schema()), [])
+        holder = self.holder()
+        self.cli("lane", "set", "Jtools", "--cores", "3", "--priority", "high")
+        r = self.cli("enter", "--lane", "Jtools", "--holder", str(holder.pid), "--who", "54a32719", "--label", "waf build")
+        self.assertIn("CPU_GUARD_TICKET=t-1", r.stdout)
+        w = self.popen_cli("enter", "--lane", "Jtools", "--holder", str(holder.pid), "--who", "54a32719", "--label", "waf test")
+        self.wait_until(lambda: self.status()["queue"])
+        s = self.status()
+        self.assertEqual(validate(s, schema()), [], s)
+        self.assertEqual(set(s), set(sample))
+        self.assertEqual(set(s["running"][0]), set(sample["running"][0]))
+        self.assertEqual(set(s["queue"][0]), set(sample["queue"][0]))
+        self.assertEqual(set(s["lanes"][0]), set(sample["lanes"][0]))
+        self.assertEqual(s["version"], VERSION)
+        self.assertEqual(s["cores_in_use"], 3)
+        self.assertEqual(s["running"][0]["pids"], [holder.pid])
+        self.assertEqual((s["queue"][0]["position"], s["queue"][0]["blocked_by"]), (1, "lane busy"))
+        self.assertEqual(s["lanes"][0], {"name": "Jtools", "cores": 3, "priority": "high", "door": "open", "running": 1, "waiting": 1})
+        w.terminate()
+        w.wait()
+
+    def test_empty_status_and_text_status_lists_log_paths(self):
+        s = self.status()
+        self.assertEqual((s["running"], s["queue"], s["lanes"]), ([], [], []))
+        t = self.cli("status").stdout
+        self.assertIn(os.path.join(self.home, "logs", "cpu-guard.log"), t)
+        self.assertIn(os.path.join(self.home, "logs", "door-errors.log"), t)
+
+    def test_lane_and_pool_admin(self):
+        self.assertEqual(self.cli("pool", "set", "6").returncode, 0)
+        self.assertEqual(self.status()["pool"], 6)
+        self.assertEqual(self.cli("lane", "set", "X", "--cores", "2", "--priority", "low", "--door", "closed").returncode, 0)
+        lane = [l for l in self.status()["lanes"] if l["name"] == "X"][0]
+        self.assertEqual((lane["cores"], lane["priority"], lane["door"]), (2, "low", "closed"))
+        self.assertEqual(self.cli("lane", "set", "X", "--door", "open").returncode, 0)  # only the named field changes
+        lane = [l for l in self.status()["lanes"] if l["name"] == "X"][0]
+        self.assertEqual((lane["cores"], lane["priority"], lane["door"]), (2, "low", "open"))
+        self.assertEqual(self.cli("lane", "rm", "X").returncode, 0)
+        self.assertEqual(self.status()["lanes"], [])
+        self.assertEqual(self.cli("pool", "set", "default").returncode, 0)
+        self.assertGreaterEqual(self.status()["pool"], 1)
+        for bad in (["pool", "set", "0"], ["pool", "set", "x"], ["lane", "set", "X", "--cores", "0"],
+                    ["lane", "set", "X", "--priority", "urgent"], ["lane", "set", "X", "--door", "ajar"], ["lane", "rm", "nope"]):
+            self.assertNotEqual(self.cli(*bad).returncode, 0, bad)
+        for line in ("pool set", "lane set X"):
+            self.assertIn(line, self.log_text())
+
+    def test_nothing_touches_the_live_home(self):
+        before = os.path.exists(helpers.LIVE_HOME) and os.path.getmtime(os.path.join(helpers.LIVE_HOME))
+        self.cli("status")
+        after = os.path.exists(helpers.LIVE_HOME) and os.path.getmtime(os.path.join(helpers.LIVE_HOME))
+        self.assertEqual(before, after)
+
+
+class EnterLeave(GuardCase):
+    def test_enter_prints_exports_and_a_trap_and_leave_frees(self):
+        h = self.holder()
+        r = self.cli("enter", "--lane", "L", "--holder", str(h.pid), "--who", "ab12cd34", "--label", "x")
+        self.assertEqual(r.returncode, 0)
+        lines = r.stdout.splitlines()
+        self.assertEqual(lines[0], "export CPU_GUARD_TICKET=t-1 CPU_GUARD_JOBS=4 MAKEFLAGS=-j4 JOBS=4 CMAKE_BUILD_PARALLEL_LEVEL=4 CARGO_BUILD_JOBS=4 CPU_GUARD_HELD=1")
+        self.assertTrue(lines[1].startswith("trap '") and lines[1].endswith(" leave --ticket t-1' EXIT"), lines[1])
+        self.assertIn("waited", r.stderr)
+        self.assertEqual(len(self.status()["running"]), 1)
+        self.assertEqual(self.cli("leave", "--ticket", "t-1").returncode, 0)
+        self.assertEqual(self.status()["running"], [])
+        self.assertEqual(self.cli("leave", "--ticket", "t-1").returncode, 0)  # idempotent
+        log = self.log_text()
+        for word in ("queued t-1", "admit t-1", "release t-1"):
+            self.assertIn(word, log)
+
+    def test_nested_held_goes_straight_through(self):
+        r = self.cli("enter", "--lane", "L", env={"CPU_GUARD_HELD": "1"})
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+        self.assertEqual(self.status()["running"], [])
+
+    def test_the_trap_in_a_real_shell_releases_on_exit_and_default_holder_is_the_shell(self):
+        for shell in ("sh", "bash", "zsh"):
+            if not shutil.which(shell):
+                continue
+            script = 'eval "$(%s %s enter --lane S)" && %s %s status --json && echo shell=$$' % (PY, CLI, PY, CLI)
+            r = subprocess.run([shell, "-c", script], capture_output=True, text=True, env=self.env)
+            self.assertEqual(r.returncode, 0, (shell, r.stderr))
+            inner = json.loads(r.stdout.splitlines()[0])
+            shell_pid = int(r.stdout.splitlines()[1].split("=")[1])
+            self.assertEqual(inner["running"][0]["pids"], [shell_pid], "%s: holder should be the shell itself" % shell)
+            env_ok = subprocess.run([shell, "-c", 'eval "$(%s %s enter --lane S)" && echo "$MAKEFLAGS $CPU_GUARD_JOBS $JOBS"' % (PY, CLI)],
+                                    capture_output=True, text=True, env=self.env)
+            self.assertEqual(env_ok.stdout.strip(), "-j4 4 4", shell)
+            self.assertEqual(self.status()["running"], [], "%s: the EXIT trap should have released" % shell)
+
+    def test_enter_waits_in_order_then_announces(self):
+        h = self.holder()
+        a = self.cli("enter", "--lane", "L", "--holder", str(h.pid))
+        self.assertIn("t-1", a.stdout)
+        h2 = self.holder()
+        w = self.popen_cli("enter", "--lane", "L", "--holder", str(h2.pid))
+        self.wait_until(lambda: self.status()["queue"])
+        time.sleep(0.7)  # several polls: the message must not repeat while n stays the same
+        self.cli("leave", "--ticket", "t-1")
+        out, err = w.communicate(timeout=10)
+        self.assertIn("CPU_GUARD_TICKET=t-2", out)
+        self.assertEqual(err.count("waiting for a CPU slot"), 1, err)
+        self.assertIn("(1 ahead, lane L, 4 cores). You're in line; don't retry.", err)
+        self.assertIn("in — lane L, 4 cores, waited", err)
+
+    def test_position_message_repeats_only_when_n_changes(self):
+        h = self.holder()
+        self.cli("enter", "--lane", "L", "--holder", str(h.pid))
+        h2, h3 = self.holder(), self.holder()
+        w2 = self.popen_cli("enter", "--lane", "L", "--holder", str(h2.pid))
+        self.wait_until(lambda: len(self.status()["queue"]) == 1)
+        w3 = self.popen_cli("enter", "--lane", "L", "--holder", str(h3.pid))
+        self.wait_until(lambda: len(self.status()["queue"]) == 2)
+        self.cli("leave", "--ticket", "t-1")
+        o2, e2 = w2.communicate(timeout=10)
+        self.assertIn("t-2", o2)
+        time.sleep(0.8)  # let the third waiter poll at least once while t-2 is running
+        self.cli("leave", "--ticket", "t-2")
+        o3, e3 = w3.communicate(timeout=10)
+        self.assertIn("(2 ahead", e3)
+        self.assertIn("(1 ahead", e3)  # moved up when t-1 left (t-2 was running)
+        self.assertEqual(e3.count("waiting for a CPU slot"), 2, e3)
+
+    def test_interrupted_waiter_leaves_the_line_and_cancels_the_job(self):
+        h = self.holder()
+        self.cli("enter", "--lane", "L", "--holder", str(h.pid))
+        h2 = self.holder()
+        w = self.popen_cli("enter", "--lane", "L", "--holder", str(h2.pid))
+        self.wait_until(lambda: self.status()["queue"])
+        w.send_signal(signal.SIGTERM)  # the waiter is our own process
+        out, err = w.communicate(timeout=10)
+        self.assertEqual(w.returncode, 143)
+        self.assertEqual(out.strip(), "exit 143")  # eval'd by the shell: the job does not run ungated
+        self.assertEqual(self.status()["queue"], [])
+        self.assertEqual(len(self.status()["running"]), 1)  # the holder's slot is untouched
+
+
+class FailOpen(GuardCase):
+    def test_enter_prints_nothing_and_exits_0_when_the_home_is_unusable(self):
+        blocker = self.write("not-a-dir", "x")
+        r = self.cli("enter", "--lane", "L", "--holder", str(os.getpid()), env={"CPU_GUARD_HOME": os.path.join(blocker, "sub")})
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+    def test_corrupt_state_is_moved_aside_and_the_door_keeps_working(self):
+        os.makedirs(self.home, exist_ok=True)
+        with open(os.path.join(self.home, "state.json"), "w") as f:
+            f.write('{"queue": [oops')
+        h = self.holder()
+        r = self.cli("enter", "--lane", "L", "--holder", str(h.pid))
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("CPU_GUARD_TICKET=t-1", r.stdout)
+        aside = [n for n in os.listdir(self.home) if n.startswith("state.json.corrupt-")]
+        self.assertEqual(len(aside), 1)
+        self.assertIn("state.json is corrupt", self.log_text())
+
+    def test_corrupt_config_is_moved_aside_too(self):
+        os.makedirs(self.home, exist_ok=True)
+        with open(os.path.join(self.home, "config.json"), "w") as f:
+            f.write("not json")
+        self.assertEqual(self.status()["lanes"], [])
+        self.assertTrue([n for n in os.listdir(self.home) if n.startswith("config.json.corrupt-")])
+
+    def test_wrong_shape_counts_as_corrupt(self):
+        os.makedirs(self.home, exist_ok=True)
+        with open(os.path.join(self.home, "state.json"), "w") as f:
+            json.dump({"running": "nope", "queue": []}, f)
+        self.assertEqual(self.status()["running"], [])
+        self.assertTrue([n for n in os.listdir(self.home) if n.startswith("state.json.corrupt-")])
+
+    def test_admin_commands_fail_loudly_with_the_log_path(self):
+        blocker = self.write("not-a-dir2", "x")
+        r = self.cli("pool", "set", "3", env={"CPU_GUARD_HOME": os.path.join(blocker, "sub")})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("cpu-guard.log", r.stderr)
+
+
+class Run(GuardCase):
+    def test_exit_code_passes_through(self):
+        for code in (0, 7, 42):
+            r = self.cli("run", "--lane", "R", "--", "sh", "-c", "exit %d" % code)
+            self.assertEqual(r.returncode, code)
+        self.assertEqual(self.status()["running"], [])
+        self.assertEqual(self.cli("run", "--lane", "R", "--", "/no/such/tool").returncode, 127)
+        self.assertEqual(self.status()["running"], [])
+
+    def test_run_needs_a_command(self):
+        self.assertEqual(self.cli("run", "--lane", "R").returncode, 2)
+
+    def test_caps_reach_the_child_and_numeric_j_is_rewritten(self):
+        self.cli("lane", "set", "R", "--cores", "3")
+        r = self.cli("run", "--lane", "R", "--", "sh", "-c", 'echo "$MAKEFLAGS $JOBS $CPU_GUARD_HELD $CARGO_BUILD_JOBS"')
+        self.assertEqual(r.stdout.strip(), "-j3 3 1 3")
+        r = self.cli("run", "--lane", "R", "--", "echo", "-j8", "--jobs", "12", "-j", "5", "--jobs=9", "-jobs", "7", "-jq", "x")
+        self.assertEqual(r.stdout.strip(), "-j3 --jobs 3 -j 3 --jobs=3 -jobs 3 -jq x")
+
+    def test_the_slot_is_held_while_the_child_runs_and_pids_are_recorded(self):
+        p = self.popen_cli("run", "--lane", "R", "--label", "nap", "--", "sleep", "2")
+        s = self.wait_until(lambda: self.status()["running"] and self.status())
+        self.assertEqual(s["running"][0]["label"], "nap")
+        self.assertIn(p.pid, s["running"][0]["pids"])
+        self.assertEqual(len(s["running"][0]["pids"]), 2)  # run + its child
+        p.communicate(timeout=10)
+        self.assertEqual(self.status()["running"], [])
+
+    def test_sigterm_goes_to_the_child_only_and_its_exit_code_comes_back(self):
+        script = 'trap "echo child-got-TERM; exit 42" TERM; echo ready; while :; do sleep 0.1; done'
+        p = self.popen_cli("run", "--lane", "R", "--", "sh", "-c", script)
+        self.assertEqual(p.stdout.readline().strip(), "ready")
+        p.send_signal(signal.SIGTERM)
+        out, err = p.communicate(timeout=10)
+        self.assertEqual(p.returncode, 42)
+        self.assertIn("child-got-TERM", out)
+        self.assertEqual(self.status()["running"], [])
+
+    def test_run_fails_open_when_the_guard_is_broken(self):
+        blocker = self.write("not-a-dir3", "x")
+        r = self.cli("run", "--lane", "R", "--", "sh", "-c", "echo ran; exit 5", env={"CPU_GUARD_HOME": os.path.join(blocker, "sub")})
+        self.assertEqual((r.returncode, r.stdout.strip()), (5, "ran"))
+
+    def test_nested_run_takes_no_second_slot(self):
+        r = self.cli("run", "--lane", "R", "--", PY, CLI, "run", "--lane", "R", "--", "sh", "-c", "echo inner-ok")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "inner-ok"))
+
+
+class IdleWaiter(GuardCase):
+    poll = "2"  # the real default
+
+    def test_a_waiter_uses_no_cpu_with_the_default_two_second_poll(self):
+        h = self.holder()
+        self.cli("enter", "--lane", "L", "--holder", str(h.pid))
+        w = self.popen_cli("enter", "--lane", "L", "--holder", str(self.holder().pid))
+        self.wait_until(lambda: self.status()["queue"])
+        time.sleep(1.0)
+        c1 = helpers.cpu_seconds(w.pid)
+        time.sleep(4.0)
+        c2 = helpers.cpu_seconds(w.pid)
+        self.assertIsNotNone(c1)
+        self.assertLessEqual(c2 - c1, 0.05, "waiter burned %.2fs of CPU in 4 s" % (c2 - c1))
+        self.cli("leave", "--ticket", "t-1")
+        w.communicate(timeout=10)
+
+
+if __name__ == "__main__":
+    unittest.main()

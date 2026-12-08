@@ -1,0 +1,62 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "cpu-guard status --json",
+  "description": "Machine view of CPU Guard. Frozen for 0.1.x: keys may be added, never renamed or removed. since = local time with its offset (ISO 8601).",
+  "type": "object",
+  "required": ["version", "host", "pool", "cores_in_use", "load", "lanes", "running", "queue"],
+  "properties": {
+    "version": {"type": "string"},
+    "host": {"type": "string"},
+    "pool": {"type": "integer", "minimum": 1, "description": "Cores the guard hands out."},
+    "cores_in_use": {"type": "integer", "minimum": 0},
+    "load": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "1, 5, 15 minute load average."},
+    "lanes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "cores", "priority", "door", "running", "waiting"],
+        "properties": {
+          "name": {"type": "string"},
+          "cores": {"type": "integer", "minimum": 1, "description": "Cores per job, as set. A job gets min(cores, pool)."},
+          "priority": {"type": "string", "enum": ["high", "normal", "low"]},
+          "door": {"type": "string", "enum": ["open", "closed"]},
+          "running": {"type": "integer", "minimum": 0},
+          "waiting": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
+    "running": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["ticket", "lane", "who", "label", "cores", "pids", "since"],
+        "properties": {
+          "ticket": {"type": "string"},
+          "lane": {"type": "string"},
+          "who": {"type": "string"},
+          "label": {"type": "string"},
+          "cores": {"type": "integer", "minimum": 0},
+          "pids": {"type": "array", "items": {"type": "integer"}},
+          "since": {"type": "string"}
+        }
+      }
+    },
+    "queue": {
+      "type": "array",
+      "description": "The line, in service order: priority first, then arrival. position starts at 1.",
+      "items": {
+        "type": "object",
+        "required": ["ticket", "lane", "who", "label", "position", "blocked_by", "since"],
+        "properties": {
+          "ticket": {"type": "string"},
+          "lane": {"type": "string"},
+          "who": {"type": "string"},
+          "label": {"type": "string"},
+          "position": {"type": "integer", "minimum": 1},
+          "blocked_by": {"type": "string", "enum": ["lane busy", "cores", "door closed"]},
+          "since": {"type": "string"}
+        }
+      }
+    }
+  }
+}
