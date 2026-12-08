@@ -22,15 +22,17 @@ LIVE_HOME = os.path.expanduser("~/.cpu-guard")
 os.makedirs(TMPROOT, exist_ok=True)
 
 
+_PYBIN = []
+
+
 def py_bin_dir():
-    """A dir whose `python3` is the interpreter under test, so the sh hook launcher uses it too."""
-    d = os.path.join(TMPROOT, "pybin")
-    os.makedirs(d, exist_ok=True)
-    link = os.path.join(d, "python3")
-    if os.path.islink(link) or os.path.exists(link):
-        os.remove(link)
-    os.symlink(PY, link)
-    return d
+    """A dir whose `python3` is the interpreter under test, so the sh hook launcher uses it too.
+    One per test process, so parallel runs never share a symlink."""
+    if not _PYBIN:
+        d = tempfile.mkdtemp(prefix="pybin-", dir=TMPROOT)
+        os.symlink(PY, os.path.join(d, "python3"))
+        _PYBIN.append(d)
+    return _PYBIN[0]
 
 
 def load_cli_module():
