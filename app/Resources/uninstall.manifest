@@ -1,0 +1,9 @@
+# uninstall.manifest: everything CPU Guard.app puts on a Mac, and nothing else.
+# The cpu-guard CLI, its hook and ~/.cpu-guard/ belong to the repo's install.sh / uninstall.sh, not to the app.
+name     CPU Guard
+data     Library/Preferences/com.jshriver.cpuguard.plist
+user     Library/Logs/CPU Guard
+user     Library/Caches/com.jshriver.cpuguard
+user     Library/HTTPStorages/com.jshriver.cpuguard
+user     Library/Saved Application State/com.jshriver.cpuguard.savedState
+app      /Applications/CPU Guard.app

@@ -1,0 +1,151 @@
+import Foundation
+
+// THE CONTRACT: `cpu-guard status --json` (frozen in the plan §1 and the repo's docs/status-schema.json).
+// The app is a view: it decodes this and never reads or writes ~/.cpu-guard/ itself.
+// Decoding is lenient on purpose: a field the CLI adds later is ignored, a field it drops falls back to a default,
+// so a newer CLI never blanks the popover. A body that is not this shape at all is a logged decode failure.
+
+struct GuardStatus: Decodable, Equatable {
+    var version: String = ""
+    var host: String = ""
+    var pool: Int = 0
+    var coresInUse: Int = 0
+    var load: [Double] = []
+    var lanes: [Lane] = []
+    var running: [RunningJob] = []
+    var queue: [WaitingJob] = []
+
+    enum Priority: String, CaseIterable, Identifiable {
+        case high, normal, low
+        var id: String { rawValue }
+        var title: String { rawValue.capitalized }
+    }
+
+    struct Lane: Decodable, Equatable, Identifiable {
+        var name: String
+        var cores: Int = 4
+        var priority: String = "normal"
+        var door: String = "open"
+        var running: Int = 0
+        var waiting: Int = 0
+        var id: String { name }
+        var doorOpen: Bool { door != "closed" }
+
+        enum CodingKeys: String, CodingKey { case name, cores, priority, door, running, waiting }
+        init(name: String, cores: Int = 4, priority: String = "normal", door: String = "open", running: Int = 0, waiting: Int = 0) {
+            self.name = name; self.cores = cores; self.priority = priority; self.door = door; self.running = running; self.waiting = waiting
+        }
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            name = try c.decode(String.self, forKey: .name)
+            cores = (try? c.decodeIfPresent(Int.self, forKey: .cores)) ?? 4
+            priority = (try? c.decodeIfPresent(String.self, forKey: .priority)) ?? "normal"
+            door = (try? c.decodeIfPresent(String.self, forKey: .door)) ?? "open"
+            running = (try? c.decodeIfPresent(Int.self, forKey: .running)) ?? 0
+            waiting = (try? c.decodeIfPresent(Int.self, forKey: .waiting)) ?? 0
+        }
+    }
+
+    struct RunningJob: Decodable, Equatable, Identifiable {
+        var ticket: String
+        var lane: String = ""
+        var who: String = ""
+        var label: String = ""
+        var cores: Int = 0
+        var pids: [Int] = []
+        var since: String = ""
+        var id: String { ticket }
+
+        enum CodingKeys: String, CodingKey { case ticket, lane, who, label, cores, pids, since }
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            ticket = try c.decode(String.self, forKey: .ticket)
+            lane = (try? c.decodeIfPresent(String.self, forKey: .lane)) ?? ""
+            who = (try? c.decodeIfPresent(String.self, forKey: .who)) ?? ""
+            label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
+            cores = (try? c.decodeIfPresent(Int.self, forKey: .cores)) ?? 0
+            pids = (try? c.decodeIfPresent([Int].self, forKey: .pids)) ?? []
+            since = (try? c.decodeIfPresent(String.self, forKey: .since)) ?? ""
+        }
+    }
+
+    struct WaitingJob: Decodable, Equatable, Identifiable {
+        var ticket: String
+        var lane: String = ""
+        var who: String = ""
+        var label: String = ""
+        var position: Int = 0
+        var blockedBy: String = ""
+        var since: String = ""
+        var id: String { ticket }
+
+        enum CodingKeys: String, CodingKey { case ticket, lane, who, label, position, since; case blockedBy = "blocked_by" }
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            ticket = try c.decode(String.self, forKey: .ticket)
+            lane = (try? c.decodeIfPresent(String.self, forKey: .lane)) ?? ""
+            who = (try? c.decodeIfPresent(String.self, forKey: .who)) ?? ""
+            label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
+            position = (try? c.decodeIfPresent(Int.self, forKey: .position)) ?? 0
+            blockedBy = (try? c.decodeIfPresent(String.self, forKey: .blockedBy)) ?? ""
+            since = (try? c.decodeIfPresent(String.self, forKey: .since)) ?? ""
+        }
+
+        /// Why it waits, in J's words.
+        var why: String {
+            switch blockedBy {
+            case "lane busy": return "lane busy"
+            case "cores": return "needs cores"
+            case "door closed": return "door closed"
+            case "": return "in line"
+            default: return blockedBy
+            }
+        }
+    }
+
+    enum CodingKeys: String, CodingKey { case version, host, pool, load, lanes, running, queue; case coresInUse = "cores_in_use" }
+
+    init() {}
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        version = (try? c.decodeIfPresent(String.self, forKey: .version)) ?? ""
+        host = (try? c.decodeIfPresent(String.self, forKey: .host)) ?? ""
+        pool = try c.decode(Int.self, forKey: .pool)            // no pool = not the status document
+        coresInUse = (try? c.decodeIfPresent(Int.self, forKey: .coresInUse)) ?? 0
+        load = (try? c.decodeIfPresent([Double].self, forKey: .load)) ?? []
+        lanes = try c.decodeIfPresent([Lane].self, forKey: .lanes) ?? []
+        running = try c.decodeIfPresent([RunningJob].self, forKey: .running) ?? []
+        queue = try c.decodeIfPresent([WaitingJob].self, forKey: .queue) ?? []
+    }
+
+    static func decode(_ data: Data) throws -> GuardStatus {
+        try JSONDecoder().decode(GuardStatus.self, from: data)
+    }
+
+    var loadText: String {
+        load.isEmpty ? "–" : load.prefix(3).map { String(format: "%.1f", $0) }.joined(separator: "  ")
+    }
+}
+
+/// "since" (ISO-8601 with offset) → "4m 12s". Local time, never UTC (J's rule) — the duration does not care.
+enum Elapsed {
+    static func date(_ iso: String) -> Date? {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        if let d = f.date(from: iso) { return d }
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f.date(from: iso)
+    }
+
+    static func text(since iso: String, now: Date = Date()) -> String {
+        guard let d = date(iso) else { return "–" }
+        return text(seconds: max(0, Int(now.timeIntervalSince(d))))
+    }
+
+    static func text(seconds s: Int) -> String {
+        if s < 60 { return "\(s)s" }
+        if s < 3600 { return "\(s / 60)m \(s % 60)s" }
+        if s < 86400 { return "\(s / 3600)h \((s % 3600) / 60)m" }
+        return "\(s / 86400)d \((s % 86400) / 3600)h"
+    }
+}
