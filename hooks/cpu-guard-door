@@ -1,0 +1,8 @@
+#!/bin/sh
+# CPU Guard door: PreToolUse Bash hook. Heavy commands get a deny that hands the agent the gated
+# command to send instead. Never blocks on its own failure: python3 missing or any error = exit 0.
+# Spec: PLAN-cpu-guard.md section 2. Logic: cpu-guard-door.py beside this file.
+case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac
+command -v python3 >/dev/null 2>&1 || exit 0
+[ -f "$here/cpu-guard-door.py" ] || exit 0
+exec python3 "$here/cpu-guard-door.py"

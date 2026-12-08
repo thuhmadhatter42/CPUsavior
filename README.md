@@ -1,0 +1,115 @@
+# CPU Guard
+
+One door every heavy job waits at. Agents queue instead of blasting the Mac.
+
+A security guard at the door, not a bouncer: it decides who goes in next. It never pauses
+(SIGSTOP), stops or kills anything that is already running. Spec: `PLAN-cpu-guard.md` in the vault
+folder `06-ai/claude-code/cpu-guard/`.
+
+## What it gates
+
+A PreToolUse hook on Bash (`hooks/cpu-guard-door`) spots heavy commands, by the first word of each
+command segment (so `cd x && make` counts, `echo "make sure"` and `git commit -m "run make"` do not):
+
+`make` `gmake` `ninja` `waf` (also `python3 waf`) `xcodebuild` (not `-list`, `-version`, `-showsdks`,
+`-showBuildSettings`) `xcrun xcodebuild` `swift build|test` `cargo build|test|run|bench|install`
+`cmake --build` `ctest` `go build|test` `npm|pnpm|yarn|bun run build` `pnpm|yarn build`
+`build*.sh` scripts (incl. J Tools `build-slot.sh`).
+
+Not gated: `ssh` / `ssh-rc` (the work runs on the other Mac), anything inside quotes or heredoc
+text, commands that already carry `cpu-guard enter` / `cpu-guard run`.
+
+The hook does not rewrite the command (a rewrite needs an auto-approve, which is a permission
+bypass). It denies it and hands the agent the exact command to send instead:
+
+```
+eval "$(~/.claude/scripts/cpu-guard enter --holder $$ --lane Jtools --who 54a32719 --label 'waf build')" && ./waf build -j"$CPU_GUARD_JOBS"
+```
+
+`enter` waits in line, then prints `export` lines and an `EXIT` trap that gives the slot back when
+the agent's shell ends. The deny text also says how many are ahead; with one or more ahead the agent
+is told to use `run_in_background: true`. Once the gated command is sent the agent is in line and
+must not retry.
+
+## Lanes, cores, priority
+
+- **Pool** = cores the guard hands out. Default = physical cores minus 2 (MBP 8, Sofia 10).
+  `cpu-guard pool set N` (or `pool set default`).
+- **Lane** = one project or agent. Name = git repo name (a worktree gives its main repo's name),
+  else the folder name. Override with env `CPU_GUARD_LANE` or `CPU_GUARD_LANE=x make`.
+  A lane is created with its first job: 4 cores, `normal`, door `open`.
+- **Cores** per lane = what each of its jobs gets (`-j<cores>`, capped at the pool).
+- **Priority** `high` / `normal` / `low`. **Door** `open` / `closed` (closed: its jobs wait, the
+  running one is untouched).
+- **Rule:** one job per lane at a time. Order of service = priority, then arrival. The first waiting
+  job whose lane is free is the head; it goes in when free cores >= its lane's cores. If it does
+  not fit, nobody behind it jumps ahead. Dead holders and waiters (`kill -0`) are cleared on every
+  pass. Setting changes apply to the next admission only.
+- Parallelism is held to the lane's cores: env (`MAKEFLAGS`, `JOBS`, `CMAKE_BUILD_PARALLEL_LEVEL`,
+  `CARGO_BUILD_JOBS`, `CPU_GUARD_JOBS`), explicit `-jN` / `--jobs N` rewritten, and
+  `xcodebuild -jobs`, `swift build|test -j`, `ninja -j` added where the tool ignores the env. Tools
+  with no knob (npm build, test runners) still count the lane's cores.
+
+## CLI
+
+```
+cpu-guard enter [--lane L] [--who S] [--label T] [--holder PID]   wait, then print exports + trap
+cpu-guard leave [--ticket T]                                      give the slot back
+cpu-guard run [--lane L] -- CMD ...                               wait, run, give back, pass the exit code on
+cpu-guard status [--json]                                         pool, lanes, running, line, log paths
+cpu-guard lane set L [--cores N] [--priority high|normal|low] [--door open|closed]
+cpu-guard lane rm L
+cpu-guard pool set N|default
+cpu-guard --help | --version
+```
+
+- `status --json` is frozen in `docs/status-schema.json` (sample: `docs/status-sample.json`).
+  The menu-bar app only reads it and calls `lane set` / `pool set`.
+- Nested call with `CPU_GUARD_HELD=1` goes straight through (no second slot).
+- `enter` fails open: any internal error prints nothing to stdout, logs it, exits 0, and the job runs
+  ungated. If a waiting `enter` is interrupted it prints `exit 130`/`143` so the shell cancels the
+  job instead of running it ungated.
+- `--holder` defaults to the calling shell (the parent, or the grandparent inside `$(...)`).
+- `run` forwards SIGINT/SIGTERM/SIGHUP it receives to the child, nothing else. The guard sends no
+  other signal, ever; the only `kill` calls are `kill -0` liveness probes.
+- Waiters poll every 2 s (env `CPU_GUARD_POLL` for tests) and use no CPU between polls.
+
+## Data and logs
+
+All under `~/.cpu-guard/` (env `CPU_GUARD_HOME`): `config.json` (pool + lanes), `state.json`
+(running + line), `lock`. Only the CLI writes them, under `flock`, atomically. A corrupt file is
+moved aside as `<name>.corrupt-<time>` and the guard starts fresh.
+
+Logs (house-kit `houselog.py`, local time, rotated at 5 MB x 3), `cpu-guard status` prints both paths:
+
+- `~/.cpu-guard/logs/cpu-guard.log`: CLI errors plus one line per event: `queued`, `admit`
+  (waited, free cores before), `release` (held for), `cleanup` (dead holder or waiter), `lane set`,
+  `pool set`, `door: gated`.
+- `~/.cpu-guard/logs/door-errors.log`: anything the hook could not do (it then lets the command
+  through ungated).
+
+Read them: `tail -n 50 ~/.cpu-guard/logs/cpu-guard.log`; entry order is the `admit` lines;
+`grep -c cleanup` shows how often a holder died without leaving.
+
+## Install
+
+```
+sh install.sh      # copies CLI + hook into ~/.claude, registers the hook (backup in ~/.claude/archive/)
+sh uninstall.sh    # removes the entry, Trashes the files, keeps ~/.cpu-guard (--all Trashes that too)
+~/.claude/scripts/sync-claude-setup.sh   # carries it to account #2 and Sofia
+```
+
+Installed layout: `~/.claude/scripts/cpu-guard`, `~/.claude/scripts/cpu-guard-lib/houselog.py`,
+`~/.claude/hooks/cpu-guard-door` (sh launcher) + `cpu-guard-door.py`. Edit in this repo, never the
+installed copies. Env for tests: `CPU_GUARD_CLAUDE_DIR`, `CPU_GUARD_SETTINGS`, `CPU_GUARD_HOME`,
+`CPU_GUARD_TRASH`.
+
+## Tests
+
+`sh tests/run-all.sh` runs everything under each Python it finds (3.9 and the newest), prints
+PASS / FAIL per test, exits non-zero on any failure. Scratch in `tests/tmp`, never the live
+`~/.cpu-guard`. Includes J's acceptance test: three fake builds in one lane and across lanes with
+different cores and priorities; entry order, one per lane, no jump-ahead, waiters at ~0 % CPU, no
+build ever signalled or stopped, every build finishing with its own exit code and full duration.
+
+Python 3.9+, stdlib only. Version: `VERSION`; tag `cpu-guard-<version>`.

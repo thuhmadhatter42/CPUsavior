@@ -1,0 +1,907 @@
+#!/usr/bin/env python3
+"""cpu-guard: one door every heavy job waits at.
+
+The one writer of ~/.cpu-guard/ (override: $CPU_GUARD_HOME). Stdlib only, Python 3.9+.
+Nothing here ever pauses, stops or kills a process. The guard only decides who goes in next.
+
+    cpu-guard enter --lane L      wait in line, then print export lines for the shell
+    cpu-guard leave [--ticket T]  give the slot back
+    cpu-guard run -- CMD ...      wait, run CMD, give the slot back, pass its exit code on
+    cpu-guard status [--json]     pool, lanes, running jobs, the line
+    cpu-guard lane set|rm ...     lane cores, priority, door
+    cpu-guard pool set N          cores the guard hands out
+
+Spec: PLAN-cpu-guard.md section 1 in the vault folder 06-ai/claude-code/cpu-guard/.
+"""
+import argparse
+import contextlib
+import datetime
+import errno
+import fcntl
+import json
+import logging
+import os
+import re
+import shlex
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True  # never leave __pycache__ in ~/.claude/scripts
+
+__version__ = "0.1.0"  # keep equal to VERSION (a test checks)
+
+PRIORITIES = ("high", "normal", "low")
+PRIO_RANK = {"high": 0, "normal": 1, "low": 2}
+DOORS = ("open", "closed")
+DEFAULT_CORES = 4
+POOL_RESERVE = 2
+SELF_PATH = os.path.realpath(__file__)
+
+# --------------------------------------------------------------------------------------------
+# paths
+# --------------------------------------------------------------------------------------------
+
+
+def guard_home():
+    return os.environ.get("CPU_GUARD_HOME") or os.path.expanduser("~/.cpu-guard")
+
+
+def path_of(name):
+    return os.path.join(guard_home(), name)
+
+
+def log_paths():
+    d = os.path.join(guard_home(), "logs")
+    return os.path.join(d, "cpu-guard.log"), os.path.join(d, "door-errors.log")
+
+
+# --------------------------------------------------------------------------------------------
+# logging (house-kit logging module, lib/houselog.py copied in)
+# --------------------------------------------------------------------------------------------
+
+
+class _NullLog(object):
+    def info(self, *a, **k):
+        pass
+
+    warning = error = info
+
+
+_LOGS = {}
+
+
+def _import_houselog():
+    here = os.path.dirname(SELF_PATH)
+    for d in (os.path.join(here, "cpu-guard-lib"), os.path.join(here, "..", "lib"), here):
+        if os.path.isfile(os.path.join(d, "houselog.py")):
+            if d not in sys.path:
+                sys.path.insert(0, d)
+            import houselog  # noqa
+            return houselog
+    return None
+
+
+def get_log(name="cpu-guard"):
+    """name: 'cpu-guard' -> logs/cpu-guard.log, 'door-errors' -> logs/door-errors.log."""
+    directory = os.path.join(guard_home(), "logs")
+    key = (name, directory)
+    if key in _LOGS:
+        return _LOGS[key]
+    lg = _NullLog()
+    try:
+        hl = _import_houselog()
+        if hl is not None:
+            lgr = logging.getLogger("house." + name)
+            if lgr.handlers and getattr(lgr, "_cg_dir", None) != directory:
+                for h in list(lgr.handlers):
+                    lgr.removeHandler(h)
+                    try:
+                        h.close()
+                    except Exception:
+                        pass
+            lg = hl.setup(name, directory=directory, also_stderr=False)
+            lg._cg_dir = directory
+    except Exception:
+        lg = _NullLog()
+    _LOGS[key] = lg
+    return lg
+
+
+def reset_logs():
+    """Tests: forget cached loggers (CPU_GUARD_HOME changed)."""
+    _LOGS.clear()
+
+
+def info(msg):
+    get_log().info(msg)
+
+
+def error(msg):
+    get_log().error(msg)
+
+
+# --------------------------------------------------------------------------------------------
+# files: lock, atomic write, load with self-heal
+# --------------------------------------------------------------------------------------------
+
+
+class GuardError(Exception):
+    pass
+
+
+class Corrupt(GuardError):
+    pass
+
+
+class Interrupted(Exception):
+    def __init__(self, signum):
+        Exception.__init__(self, "signal %d" % signum)
+        self.signum = signum
+
+
+@contextlib.contextmanager
+def locked(timeout=10.0):
+    os.makedirs(guard_home(), exist_ok=True)
+    fd = os.open(path_of("lock"), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        deadline = time.time() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except (IOError, OSError) as e:
+                if e.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                    raise
+                if time.time() > deadline:
+                    raise GuardError("lock busy for %.0fs" % timeout)
+                time.sleep(0.02)
+        yield
+    finally:
+        os.close(fd)  # closing the descriptor releases the flock
+
+
+def atomic_write(path, obj):
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        json.dump(obj, f, indent=1)
+        f.write("\n")
+        f.flush()
+    os.replace(tmp, path)
+
+
+def default_config():
+    return {"version": 1, "pool": None, "lanes": {}}
+
+
+def default_state():
+    return {"version": 1, "seq": 0, "running": [], "queue": []}
+
+
+def _check_config(c):
+    if not isinstance(c, dict) or not isinstance(c.get("lanes", {}), dict):
+        raise ValueError("config shape")
+    for k, v in c.get("lanes", {}).items():
+        if not isinstance(v, dict):
+            raise ValueError("lane %r not an object" % k)
+    return c
+
+
+def _check_state(s):
+    if not isinstance(s, dict) or not isinstance(s.get("running", []), list) or not isinstance(s.get("queue", []), list):
+        raise ValueError("state shape")
+    for e in s.get("running", []) + s.get("queue", []):
+        if not isinstance(e, dict) or "ticket" not in e or "lane" not in e:
+            raise ValueError("entry shape")
+    if not isinstance(s.get("seq", 0), int):
+        raise ValueError("seq")
+    return s
+
+
+def _load(name, default, check, heal):
+    path = path_of(name)
+    try:
+        with open(path) as f:
+            txt = f.read()
+    except FileNotFoundError:
+        return default()
+    if not txt.strip():
+        return default()
+    try:
+        data = check(json.loads(txt))
+    except ValueError as e:  # JSONDecodeError is a ValueError
+        if not heal:
+            raise Corrupt("%s is corrupt: %s" % (path, e))
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        aside = "%s.corrupt-%s" % (path, stamp)
+        try:
+            os.replace(path, aside)
+        except OSError:
+            aside = "(could not move aside)"
+        error("%s is corrupt (%s); moved to %s, starting fresh" % (name, e, aside))
+        return default()
+    base = default()
+    for k, v in base.items():
+        data.setdefault(k, v)
+    return data
+
+
+def load_config(heal=True):
+    return _load("config.json", default_config, _check_config, heal)
+
+
+def load_state(heal=True):
+    return _load("state.json", default_state, _check_state, heal)
+
+
+# --------------------------------------------------------------------------------------------
+# pool, lanes, admission (pure functions; tested)
+# --------------------------------------------------------------------------------------------
+
+_POOL_DEFAULT = []
+
+
+def default_pool():
+    if not _POOL_DEFAULT:
+        n = None
+        try:
+            out = subprocess.run(["sysctl", "-n", "hw.physicalcpu"], capture_output=True, text=True, timeout=2)
+            n = int(out.stdout.strip())
+        except Exception:
+            n = None
+        if not n:
+            n = max(1, (os.cpu_count() or 4) // 2)
+        _POOL_DEFAULT.append(max(1, n - POOL_RESERVE))
+    return _POOL_DEFAULT[0]
+
+
+def pool_size(config):
+    v = config.get("pool")
+    if isinstance(v, int) and not isinstance(v, bool) and v >= 1:
+        return v
+    return default_pool()
+
+
+def lane_cfg(config, name):
+    d = config.get("lanes", {}).get(name, {})
+    cores = d.get("cores", DEFAULT_CORES)
+    if not isinstance(cores, int) or isinstance(cores, bool) or cores < 1:
+        cores = DEFAULT_CORES
+    prio = d.get("priority", "normal")
+    if prio not in PRIORITIES:
+        prio = "normal"
+    door = d.get("door", "open")
+    if door not in DOORS:
+        door = "open"
+    return {"cores": cores, "priority": prio, "door": door}
+
+
+def lane_need(config, lane, pool):
+    """Cores a job of this lane takes: the lane's cores, capped at the pool."""
+    return max(1, min(lane_cfg(config, lane)["cores"], pool))
+
+
+def service_order(config, queue):
+    """Priority first (high, normal, low), then arrival (ticket sequence)."""
+    return sorted(queue, key=lambda e: (PRIO_RANK[lane_cfg(config, e["lane"])["priority"]], e.get("seq", 0)))
+
+
+def free_cores(state, pool):
+    return pool - sum(int(r.get("cores", 0)) for r in state["running"])
+
+
+def blocked_by(config, state, entry, pool):
+    """Why this job alone could not go in right now (ignores the line ahead of it), or None."""
+    lc = lane_cfg(config, entry["lane"])
+    if lc["door"] == "closed":
+        return "door closed"
+    if any(r["lane"] == entry["lane"] for r in state["running"]):
+        return "lane busy"
+    if lane_need(config, entry["lane"], pool) > free_cores(state, pool):
+        return "cores"
+    return None
+
+
+def pick_head(config, state, pool):
+    """The one job allowed in next, or None.
+
+    Walk the line in service order, skipping only jobs whose lane already runs one (or whose door
+    is closed). The first one left is the head. It goes in if its cores fit; if not, nobody behind
+    it jumps ahead."""
+    busy = set(r["lane"] for r in state["running"])
+    free = free_cores(state, pool)
+    for e in service_order(config, state["queue"]):
+        if e["lane"] in busy or lane_cfg(config, e["lane"])["door"] == "closed":
+            continue
+        return e if lane_need(config, e["lane"], pool) <= free else None
+    return None
+
+
+def ahead_of(config, state, entry, pool):
+    """Jobs in front of this one: the waiting ones ahead, plus one if a running job (or a closed door) holds it."""
+    order = service_order(config, state["queue"] + ([entry] if entry["ticket"] not in [q["ticket"] for q in state["queue"]] else []))
+    idx = [e["ticket"] for e in order].index(entry["ticket"])
+    return idx + (1 if blocked_by(config, state, entry, pool) else 0)
+
+
+def pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+    return True
+
+
+def reap(state, quiet=False):
+    """Drop dead holders and dead waiters. Returns True if anything changed. Logged, one line each
+    (quiet: read-only callers like the door hook, which never write the state)."""
+    changed = False
+    keep = []
+    for r in state["running"]:
+        pids = [p for p in r.get("pids", []) if isinstance(p, int)]
+        if any(pid_alive(p) for p in pids):
+            keep.append(r)
+        else:
+            changed = True
+            if not quiet:
+                info("cleanup running %s lane=%s: holder gone (pids %s)" % (r["ticket"], r["lane"], pids))
+    state["running"] = keep
+    keep = []
+    for q in state["queue"]:
+        if pid_alive(q.get("holder", 0)) and pid_alive(q.get("waiter", 0)):
+            keep.append(q)
+        else:
+            changed = True
+            if not quiet:
+                info("cleanup waiting %s lane=%s: holder %s or waiter %s gone" % (q["ticket"], q["lane"], q.get("holder"), q.get("waiter")))
+    state["queue"] = keep
+    return changed
+
+
+def now_iso():
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def fmt_dur(sec):
+    sec = int(max(0, sec))
+    if sec < 60:
+        return "%ds" % sec
+    if sec < 3600:
+        return "%dm%02ds" % (sec // 60, sec % 60)
+    return "%dh%02dm" % (sec // 3600, (sec % 3600) // 60)
+
+
+# --------------------------------------------------------------------------------------------
+# lane name from where the command runs
+# --------------------------------------------------------------------------------------------
+
+
+def derive_lane(cwd=None, git_timeout=1.5):
+    """Git repo name (a worktree gives its main repo's name), else the folder name."""
+    cwd = os.path.abspath(cwd or os.getcwd())
+    try:
+        out = subprocess.run(["git", "-C", cwd, "rev-parse", "--git-common-dir"],
+                             capture_output=True, text=True, timeout=git_timeout)
+        common = out.stdout.strip()
+        if out.returncode == 0 and common:
+            if not os.path.isabs(common):
+                common = os.path.join(cwd, common)
+            common = os.path.normpath(common)
+            base = os.path.basename(common)
+            if base == ".git":
+                name = os.path.basename(os.path.dirname(common))
+            elif base.endswith(".git"):
+                name = base[:-4]
+            else:
+                name = base
+            if name:
+                return name
+    except Exception:
+        pass
+    return os.path.basename(cwd.rstrip("/")) or "default"
+
+
+def resolve_lane(explicit=None, cwd=None):
+    return (explicit or os.environ.get("CPU_GUARD_LANE") or derive_lane(cwd)).strip() or "default"
+
+
+# --------------------------------------------------------------------------------------------
+# enter / leave
+# --------------------------------------------------------------------------------------------
+
+_SHELLS = ("sh", "bash", "zsh", "dash", "ksh")
+
+
+def _ps_parent(pid):
+    out = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True, text=True, timeout=2).stdout.strip()
+    parts = out.split(None, 1)
+    return int(parts[0]), (parts[1] if len(parts) > 1 else "")
+
+
+def default_holder():
+    """The shell that called us. Inside $(...) that is the grandparent (the subshell is the parent);
+    when the shell runs us directly it is the parent. Climb while the chain stays shells, at most 3."""
+    pid = os.getppid()
+    best = pid
+    cur = pid
+    try:
+        for _ in range(3):
+            ppid, comm = _ps_parent(cur)
+            if os.path.basename(comm).lstrip("-") not in _SHELLS:
+                break
+            best = cur
+            cur = ppid
+            if cur <= 1:
+                break
+    except Exception:
+        pass
+    return best
+
+
+def acquire(lane, who, label, holder, pids=None, announce=True):
+    """Get in line, wait for the turn, return the running entry. Never signals anyone."""
+    poll = float(os.environ.get("CPU_GUARD_POLL", "2"))
+    t0 = time.time()
+    me = os.getpid()
+    with locked():
+        config = load_config()
+        state = load_state()
+        reap(state)
+        if lane not in config["lanes"]:
+            config["lanes"][lane] = {"cores": DEFAULT_CORES, "priority": "normal", "door": "open"}
+            atomic_write(path_of("config.json"), config)
+            info("lane created %s (defaults: %d cores, normal, open)" % (lane, DEFAULT_CORES))
+        state["seq"] += 1
+        ticket = "t-%d" % state["seq"]
+        entry = {"ticket": ticket, "seq": state["seq"], "lane": lane, "who": who or "", "label": label or "",
+                 "holder": int(holder), "waiter": me, "since": now_iso(), "since_ts": t0}
+        state["queue"].append(entry)
+        atomic_write(path_of("state.json"), state)
+        info("queued %s lane=%s who=%s label=%r holder=%s" % (ticket, lane, who, label, holder))
+    last_ahead = None
+    try:
+        while True:
+            with locked():
+                config = load_config()
+                state = load_state()
+                changed = reap(state)
+                mine = [q for q in state["queue"] if q["ticket"] == ticket]
+                if not mine:
+                    raise GuardError("ticket %s vanished from the line" % ticket)
+                pool = pool_size(config)
+                head = pick_head(config, state, pool)
+                if head is not None and head["ticket"] == ticket:
+                    need = lane_need(config, lane, pool)
+                    free_before = free_cores(state, pool)
+                    state["queue"] = [q for q in state["queue"] if q["ticket"] != ticket]
+                    run = {"ticket": ticket, "seq": mine[0]["seq"], "lane": lane, "who": who or "", "label": label or "",
+                           "cores": need, "pids": pids if pids else [int(holder)],
+                           "since": now_iso(), "since_ts": time.time(), "waited": round(time.time() - t0, 2)}
+                    state["running"].append(run)
+                    atomic_write(path_of("state.json"), state)
+                    info("admit %s lane=%s cores=%d waited=%.1fs free_before=%d/%d" % (ticket, lane, need, time.time() - t0, free_before, pool))
+                    if announce:
+                        sys.stderr.write("cpu-guard: in — lane %s, %d cores, waited %s\n" % (lane, need, fmt_dur(time.time() - t0)))
+                        sys.stderr.flush()
+                    return run
+                ahead = ahead_of(config, state, mine[0], pool)
+                need = lane_need(config, lane, pool)
+                if changed:
+                    atomic_write(path_of("state.json"), state)
+            if announce and ahead != last_ahead:
+                sys.stderr.write("cpu-guard: waiting for a CPU slot (%d ahead, lane %s, %d cores). You're in line; don't retry.\n" % (ahead, lane, need))
+                sys.stderr.flush()
+                last_ahead = ahead
+            time.sleep(poll)
+    except BaseException:
+        drop_ticket(ticket)
+        raise
+
+
+def drop_ticket(ticket):
+    """Take a ticket out of the line and out of the running list. Quiet, best effort."""
+    try:
+        with locked(timeout=3.0):
+            state = load_state()
+            was_running = [r for r in state["running"] if r["ticket"] == ticket]
+            was_waiting = [q for q in state["queue"] if q["ticket"] == ticket]
+            if not (was_running or was_waiting):
+                return False
+            state["running"] = [r for r in state["running"] if r["ticket"] != ticket]
+            state["queue"] = [q for q in state["queue"] if q["ticket"] != ticket]
+            atomic_write(path_of("state.json"), state)
+            for r in was_running:
+                info("release %s lane=%s held=%.1fs" % (ticket, r["lane"], time.time() - r.get("since_ts", time.time())))
+            for q in was_waiting:
+                info("left line %s lane=%s (never ran)" % (ticket, q["lane"]))
+            return True
+    except Exception as e:
+        error("release %s failed: %s" % (ticket, e))
+        return False
+
+
+def caps_env(cores):
+    n = str(int(cores))
+    return [("CPU_GUARD_JOBS", n), ("MAKEFLAGS", "-j" + n), ("JOBS", n), ("CMAKE_BUILD_PARALLEL_LEVEL", n),
+            ("CARGO_BUILD_JOBS", n), ("CPU_GUARD_HELD", "1")]
+
+
+def _install_signal_raiser():
+    def raiser(signum, frame):
+        raise Interrupted(signum)
+    old = {}
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        old[s] = signal.signal(s, raiser)
+    return old
+
+
+def cmd_enter(args):
+    try:
+        if os.environ.get("CPU_GUARD_HELD") == "1":
+            return 0  # nested: already inside a slot
+        lane = resolve_lane(args.lane)
+        holder = args.holder or default_holder()
+        who = args.who if args.who is not None else os.environ.get("CPU_GUARD_WHO", "")
+        _install_signal_raiser()
+        run = acquire(lane, who, args.label or "", holder)
+        exports = "export CPU_GUARD_TICKET=%s " % run["ticket"] + " ".join("%s=%s" % kv for kv in caps_env(run["cores"]))
+        prefix = ""
+        if os.environ.get("CPU_GUARD_HOME"):
+            prefix = "CPU_GUARD_HOME=%s " % shlex.quote(os.environ["CPU_GUARD_HOME"])
+        trap = "trap %s EXIT" % shlex.quote("%s%s leave --ticket %s" % (prefix, shlex.quote(SELF_PATH), run["ticket"]))
+        sys.stdout.write(exports + "\n" + trap + "\n")
+        sys.stdout.flush()
+        return 0
+    except Interrupted as e:
+        # the job was cancelled while waiting: tell the shell to stop instead of running ungated
+        code = 128 + e.signum
+        sys.stdout.write("exit %d\n" % code)
+        sys.stdout.flush()
+        return code
+    except BaseException as e:  # fail open: print nothing, the job runs ungated
+        try:
+            error("enter failed, letting the job through ungated: %s: %s" % (type(e).__name__, e))
+        except Exception:
+            pass
+        return 0
+
+
+def cmd_leave(args):
+    ticket = args.ticket or os.environ.get("CPU_GUARD_TICKET")
+    if not ticket:
+        return 0
+    drop_ticket(ticket)
+    return 0
+
+
+# --------------------------------------------------------------------------------------------
+# run
+# --------------------------------------------------------------------------------------------
+
+_JVAL = re.compile(r"^\d+$")
+
+
+def rewrite_argv(argv, jobs):
+    """Numeric -jN / -j N / --jobs N / --jobs=N / -jobs N become the lane's cores."""
+    out = []
+    i = 0
+    j = str(jobs)
+    while i < len(argv):
+        a = argv[i]
+        if re.match(r"^-j\d+$", a):
+            out.append("-j" + j)
+        elif a in ("-j", "--jobs", "-jobs") and i + 1 < len(argv) and _JVAL.match(argv[i + 1]):
+            out.extend([a, j])
+            i += 1
+        elif re.match(r"^--jobs=\d+$", a):
+            out.append("--jobs=" + j)
+        else:
+            out.append(a)
+        i += 1
+    return out
+
+
+def cmd_run(args, argv):
+    if not argv:
+        sys.stderr.write("cpu-guard run: nothing to run. Usage: cpu-guard run [--lane L] -- CMD ...\n")
+        return 2
+    held = os.environ.get("CPU_GUARD_HELD") == "1"
+    run = None
+    if not held:
+        try:
+            lane = resolve_lane(args.lane)
+            who = args.who if args.who is not None else os.environ.get("CPU_GUARD_WHO", "")
+            label = args.label or " ".join(argv)[:60]
+            _install_signal_raiser()
+            run = acquire(lane, who, label, os.getpid())
+        except Interrupted as e:
+            return 128 + e.signum
+        except BaseException as e:  # fail open
+            try:
+                error("run: guard failed, running ungated: %s: %s" % (type(e).__name__, e))
+            except Exception:
+                pass
+            run = None
+    env = os.environ.copy()
+    cmd = list(argv)
+    if run is not None:
+        for k, v in caps_env(run["cores"]):
+            env[k] = v
+        env["CPU_GUARD_TICKET"] = run["ticket"]
+        cmd = rewrite_argv(cmd, run["cores"])
+    child = None
+    rc = 0
+    try:
+        try:
+            child = subprocess.Popen(cmd, env=env)
+        except FileNotFoundError:
+            sys.stderr.write("cpu-guard run: %s: command not found\n" % cmd[0])
+            return 127
+        except PermissionError:
+            sys.stderr.write("cpu-guard run: %s: permission denied\n" % cmd[0])
+            return 126
+        if run is not None:
+            try:
+                with locked(timeout=3.0):
+                    state = load_state()
+                    for r in state["running"]:
+                        if r["ticket"] == run["ticket"] and child.pid not in r["pids"]:
+                            r["pids"].append(child.pid)
+                    atomic_write(path_of("state.json"), state)
+            except Exception as e:
+                error("run: could not record child pid %s: %s" % (child.pid, e))
+
+        def forward(signum, frame):  # pass on what we receive, to the child only
+            try:
+                child.send_signal(signum)
+            except Exception:
+                pass
+        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(s, forward)
+        while True:
+            try:
+                rc = child.wait()
+                break
+            except InterruptedError:
+                continue
+    finally:
+        if run is not None:
+            drop_ticket(run["ticket"])
+    return rc if rc >= 0 else 128 + (-rc)
+
+
+# --------------------------------------------------------------------------------------------
+# status
+# --------------------------------------------------------------------------------------------
+
+
+def host_name():
+    return socket.gethostname().split(".")[0].lower()
+
+
+def snapshot():
+    """Everything the views need. Cleans dead entries first (one writer)."""
+    with locked():
+        config = load_config()
+        state = load_state()
+        if reap(state):
+            atomic_write(path_of("state.json"), state)
+    pool = pool_size(config)
+    names = []
+    for n in list(config["lanes"].keys()) + [r["lane"] for r in state["running"]] + [q["lane"] for q in state["queue"]]:
+        if n not in names:
+            names.append(n)
+    lanes = []
+    for n in sorted(names, key=lambda x: x.lower()):
+        lc = lane_cfg(config, n)
+        lanes.append({"name": n, "cores": lc["cores"], "priority": lc["priority"], "door": lc["door"],
+                      "running": len([r for r in state["running"] if r["lane"] == n]),
+                      "waiting": len([q for q in state["queue"] if q["lane"] == n])})
+    running = [{"ticket": r["ticket"], "lane": r["lane"], "who": r.get("who", ""), "label": r.get("label", ""),
+                "cores": int(r.get("cores", 0)), "pids": [p for p in r.get("pids", []) if isinstance(p, int)],
+                "since": r.get("since", "")} for r in sorted(state["running"], key=lambda r: r.get("seq", 0))]
+    queue = []
+    for pos, q in enumerate(service_order(config, state["queue"]), 1):
+        queue.append({"ticket": q["ticket"], "lane": q["lane"], "who": q.get("who", ""), "label": q.get("label", ""),
+                      "position": pos, "blocked_by": blocked_by(config, state, q, pool) or "cores",
+                      "since": q.get("since", "")})
+    try:
+        load = [round(x, 2) for x in os.getloadavg()]
+    except OSError:
+        load = [0.0, 0.0, 0.0]
+    return {"version": __version__, "host": host_name(), "pool": pool,
+            "cores_in_use": sum(r["cores"] for r in running), "load": load,
+            "lanes": lanes, "running": running, "queue": queue}
+
+
+def _age(iso):
+    try:
+        t = datetime.datetime.fromisoformat(iso)
+        return fmt_dur((datetime.datetime.now(t.tzinfo) - t).total_seconds())
+    except Exception:
+        return "?"
+
+
+def cmd_status(args):
+    s = snapshot()
+    if args.json:
+        sys.stdout.write(json.dumps(s) + "\n")
+        return 0
+    out = []
+    out.append("CPU Guard %s · %s" % (s["version"], s["host"]))
+    out.append("pool %d · in use %d · load %s" % (s["pool"], s["cores_in_use"], " ".join("%.1f" % x for x in s["load"])))
+    out.append("")
+    out.append("Lanes")
+    if not s["lanes"]:
+        out.append("  (none yet)")
+    for l in s["lanes"]:
+        out.append("  %-18s %2d cores  %-6s  door %-6s  %d running  %d waiting" % (l["name"], l["cores"], l["priority"], l["door"], l["running"], l["waiting"]))
+    out.append("")
+    out.append("Running")
+    if not s["running"]:
+        out.append("  (nothing)")
+    for r in s["running"]:
+        out.append("  %s  %-14s %d cores  %s  %s  for %s" % (r["ticket"], r["lane"], r["cores"], r["who"] or "-", r["label"] or "-", _age(r["since"])))
+    out.append("")
+    out.append("Line")
+    if not s["queue"]:
+        out.append("  (empty)")
+    for q in s["queue"]:
+        out.append("  %d. %s  %-14s %s  %s  waiting %s (%s)" % (q["position"], q["ticket"], q["lane"], q["who"] or "-", q["label"] or "-", _age(q["since"]), q["blocked_by"]))
+    out.append("")
+    a, b = log_paths()
+    out.append("Logs: %s" % a)
+    out.append("      %s" % b)
+    sys.stdout.write("\n".join(out) + "\n")
+    return 0
+
+
+# --------------------------------------------------------------------------------------------
+# lane / pool admin
+# --------------------------------------------------------------------------------------------
+
+
+def cmd_lane(args):
+    with locked():
+        config = load_config()
+        if args.lane_cmd == "rm":
+            if args.name in config["lanes"]:
+                del config["lanes"][args.name]
+                atomic_write(path_of("config.json"), config)
+                info("lane removed %s" % args.name)
+            else:
+                sys.stderr.write("cpu-guard: no lane %s\n" % args.name)
+                return 1
+            return 0
+        lane = config["lanes"].setdefault(args.name, {"cores": DEFAULT_CORES, "priority": "normal", "door": "open"})
+        if args.cores is not None:
+            lane["cores"] = args.cores
+        if args.priority is not None:
+            lane["priority"] = args.priority
+        if args.door is not None:
+            lane["door"] = args.door
+        atomic_write(path_of("config.json"), config)
+        info("lane set %s cores=%s priority=%s door=%s" % (args.name, lane.get("cores"), lane.get("priority"), lane.get("door")))
+    return 0
+
+
+def cmd_pool(args):
+    with locked():
+        config = load_config()
+        config["pool"] = None if args.n == "default" else int(args.n)
+        atomic_write(path_of("config.json"), config)
+        info("pool set %s" % config["pool"])
+    return 0
+
+
+# --------------------------------------------------------------------------------------------
+# command line
+# --------------------------------------------------------------------------------------------
+
+
+def _posint(s):
+    try:
+        v = int(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError("a whole number, 1 or more")
+    if v < 1 or v > 1024:
+        raise argparse.ArgumentTypeError("a whole number, 1 to 1024")
+    return v
+
+
+def _pool_arg(s):
+    return "default" if s == "default" else str(_posint(s))
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="cpu-guard", description="CPU Guard. Heavy jobs wait in line.",
+                                epilog="Logs: ~/.cpu-guard/logs/cpu-guard.log and door-errors.log")
+    p.add_argument("--version", action="version", version=__version__, help="Print the version")
+    sub = p.add_subparsers(dest="cmd", metavar="COMMAND")
+
+    e = sub.add_parser("enter", help="Get in line, then print exports", description="Wait for a slot, then print export lines.")
+    e.add_argument("--lane", help="Lane name (default: repo name)")
+    e.add_argument("--who", help="Session id, 8 characters")
+    e.add_argument("--label", help="What the job is")
+    e.add_argument("--holder", type=int, help="Shell pid that owns the slot")
+
+    lv = sub.add_parser("leave", help="Give the slot back", description="Give the slot back.")
+    lv.add_argument("--ticket", help="Ticket to release (default: $CPU_GUARD_TICKET)")
+
+    r = sub.add_parser("run", help="Wait, run a command, give the slot back",
+                       description="Wait for a slot, run the command, pass its exit code on. Usage: run [--lane L] -- CMD ...")
+    r.add_argument("--lane", help="Lane name (default: repo name)")
+    r.add_argument("--who", help="Session id, 8 characters")
+    r.add_argument("--label", help="What the job is")
+
+    s = sub.add_parser("status", help="Show pool, lanes, running, line", description="Show the pool, lanes, running jobs and the line.")
+    s.add_argument("--json", action="store_true", help="Machine view, one JSON line")
+
+    ln = sub.add_parser("lane", help="Set or remove a lane", description="Lane cores, priority and door.")
+    lsub = ln.add_subparsers(dest="lane_cmd", metavar="ACTION")
+    ls = lsub.add_parser("set", help="Set cores, priority, door", description="Set a lane's cores, priority or door. Applies to the next job.")
+    ls.add_argument("name", help="Lane name")
+    ls.add_argument("--cores", type=_posint, help="Cores per job, 1 or more")
+    ls.add_argument("--priority", choices=PRIORITIES, help="high, normal or low")
+    ls.add_argument("--door", choices=DOORS, help="closed = jobs wait")
+    lr = lsub.add_parser("rm", help="Remove a lane", description="Remove a lane. It comes back with defaults on its next job.")
+    lr.add_argument("name", help="Lane name")
+
+    pl = sub.add_parser("pool", help="Set the pool", description="Cores the guard hands out.")
+    psub = pl.add_subparsers(dest="pool_cmd", metavar="ACTION")
+    ps = psub.add_parser("set", help="Set the pool size", description="Pool size, or 'default' (physical cores minus 2).")
+    ps.add_argument("n", type=_pool_arg, metavar="N", help="Cores, or default")
+    return p
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    tail = None
+    if "--" in argv and "run" in argv[:argv.index("--")]:
+        i = argv.index("--")
+        argv, tail = argv[:i], argv[i + 1:]
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not args.cmd:
+        parser.print_help()
+        return 0
+    if args.cmd == "lane" and not args.lane_cmd:
+        parser.parse_args(["lane", "--help"])
+    if args.cmd == "pool" and not args.pool_cmd:
+        parser.parse_args(["pool", "--help"])
+    try:
+        if args.cmd == "enter":
+            return cmd_enter(args)
+        if args.cmd == "leave":
+            return cmd_leave(args)
+        if args.cmd == "run":
+            if tail is None:
+                sys.stderr.write("cpu-guard run: put the command after --\n")
+                return 2
+            return cmd_run(args, tail)
+        if args.cmd == "status":
+            return cmd_status(args)
+        if args.cmd == "lane":
+            return cmd_lane(args)
+        if args.cmd == "pool":
+            return cmd_pool(args)
+    except SystemExit:
+        raise
+    except BaseException as e:
+        try:
+            error("%s failed: %s: %s" % (args.cmd, type(e).__name__, e))
+        except Exception:
+            pass
+        sys.stderr.write("cpu-guard: %s failed: %s\nLog: %s\n" % (args.cmd, e, log_paths()[0]))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
