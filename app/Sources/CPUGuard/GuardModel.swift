@@ -4,7 +4,7 @@ import SwiftUI
 // The app's model of the guard: the last status the CLI gave, the last error, and the changes J makes.
 // (Its sibling AgentsModel reads `procs --json` on its own 3 s clock for the Agents section.)
 // Reads every House.pollSeconds; one CLI call at a time on a serial queue (a change, then a fresh read).
-// A change shows at once (pending) and is replaced by the CLI's answer on the next read.
+// A change shows at once (pending) until its own command comes back; the read right after it shows what the CLI kept.
 // Every change applies to the NEXT admission only; nothing running is touched (the CLI's rule, and this app has
 // no control that pauses, stops or kills anything).
 
@@ -14,7 +14,6 @@ final class GuardModel: ObservableObject {
 
     @Published private(set) var status: GuardStatus?
     @Published private(set) var error: CLIError?
-    @Published private(set) var lastRead: Date?
     @Published private(set) var now = Date()
     /// Changes sent but not yet seen in a status read: lane -> value.
     @Published private(set) var pendingCores: [String: Int] = [:]
@@ -73,8 +72,6 @@ final class GuardModel: ObservableObject {
             failures = 0
             error = nil
             status = s
-            lastRead = now
-            settlePending(with: s)
         case let .failure(e):
             failures += 1
             // Log the first failure and every change of failure; a steady failure is not 30 lines a minute.
@@ -82,14 +79,6 @@ final class GuardModel: ObservableObject {
             else if failures % 150 == 0 { AppLog.shared.error("cli", "still failing (\(failures) reads): \(e.description)") }
             error = e
         }
-    }
-
-    private func settlePending(with s: GuardStatus) {
-        for (l, v) in pendingCores where s.lanes.first(where: { $0.name == l })?.cores == v { pendingCores[l] = nil }
-        for (l, v) in pendingPriority where s.lanes.first(where: { $0.name == l })?.priority == v.rawValue { pendingPriority[l] = nil }
-        for (l, v) in pendingDoor where s.lanes.first(where: { $0.name == l })?.doorOpen == v { pendingDoor[l] = nil }
-        if let p = pendingPool, s.pool == p { pendingPool = nil }
-        if let a = pendingPoolAuto, s.poolAuto == a { pendingPoolAuto = nil }
     }
 
     // MARK: what the popover shows (a pending change wins until the CLI confirms it)
@@ -139,7 +128,7 @@ final class GuardModel: ObservableObject {
                     case let .failure(e):
                         AppLog.shared.error("change", e.description)
                         self.error = e
-                        if case let .success(st) = s { self.status = st; self.lastRead = Date() }
+                        if case let .success(st) = s { self.status = st }
                     case let .success(res):
                         // the command, its exit and what it printed on stderr: every change is in the log either way
                         AppLog.shared.info("change", "\(cli.display(cmd)): exit 0" + (res.stderr.isEmpty ? "" : ", stderr: \(res.stderr)"))
@@ -150,9 +139,10 @@ final class GuardModel: ObservableObject {
         }
     }
 
+    /// The one place a pending value goes: when its own command comes back, either way (the read right after it
+    /// shows what the CLI kept). Only when no newer click on the same control is still on its way.
     private func dropPending(_ cmd: GuardCommand) {
         switch cmd {
-        // only when no newer click on the same control is still on its way
         case let .laneCores(l, n): if pendingCores[l] == n { pendingCores[l] = nil }
         case let .lanePriority(l, p): if pendingPriority[l] == p { pendingPriority[l] = nil }
         case let .laneDoor(l, o): if pendingDoor[l] == o { pendingDoor[l] = nil }
