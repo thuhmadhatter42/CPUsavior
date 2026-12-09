@@ -673,8 +673,7 @@ def run():
         cwd = data.get("cwd") or os.getcwd()
         si, hit, env = hits[0]
         cwd = effective_cwd(segs, si, cwd)
-        lane = env.get("CPU_GUARD_LANE") or os.environ.get("CPU_GUARD_LANE") or cli.derive_lane(cwd, git_timeout=0.8)
-        lane = lane.strip() or "default"
+        lane = cli.resolve_lane(env.get("CPU_GUARD_LANE"), cwd)
         who = str(data.get("session_id") or "")[:8]
         label = (ti.get("description") or "").strip()
         if not label:

@@ -250,6 +250,58 @@ class Lanes(DoorCase):
             line, _ = self.gated("make", cwd=cwd)
             self.assertEqual(self.lane_of(line), "bigrepo", cwd)
 
+    def test_the_lane_needs_no_git_process(self):
+        # the lane is read from git's own files: no git on PATH (or a git too slow under load) gives the same answer
+        repo = os.path.join(self.work, "bigrepo")
+        os.makedirs(repo)
+        self.git(repo, "init")
+        self.git(repo, "commit", "--allow-empty", "-m", "i")
+        wt = os.path.join(self.work, "bigrepo-wt-fix")
+        self.git(repo, "worktree", "add", wt, "-b", "fix")
+        sub = os.path.join(wt, "deep")
+        os.makedirs(sub)
+        for cwd in (repo, wt, sub):
+            line, _ = self.gated("make", cwd=cwd, path=helpers.py_bin_dir())
+            self.assertEqual(self.lane_of(line), "bigrepo", cwd)
+
+    def test_derive_lane_reads_gits_files(self):
+        cli = helpers.load_cli_module()
+        plain = os.path.join(self.work, "plain")
+        os.makedirs(plain)
+        self.assertEqual(cli.derive_lane(plain), "plain")
+        self.assertEqual(cli.derive_lane("/"), "default")
+        # a submodule: .git is a file naming <super>/.git/modules/<name>, with no commondir
+        os.makedirs(os.path.join(self.work, "super", ".git", "modules", "widget"))
+        sm = os.path.join(self.work, "super", "widget")
+        os.makedirs(sm)
+        with open(os.path.join(sm, ".git"), "w") as f:
+            f.write("gitdir: ../.git/modules/widget\n")
+        self.assertEqual(cli.derive_lane(sm), "widget")
+        # a linked worktree: gitdir/commondir points at the main repo's .git
+        wt_gitdir = os.path.join(self.work, "main.git", "worktrees", "x")
+        os.makedirs(wt_gitdir)
+        with open(os.path.join(wt_gitdir, "commondir"), "w") as f:
+            f.write("../..\n")
+        wt = os.path.join(self.work, "main-wt-x")
+        os.makedirs(os.path.join(wt, "a"))
+        with open(os.path.join(wt, ".git"), "w") as f:
+            f.write("gitdir: %s\n" % wt_gitdir)
+        self.assertEqual(cli.derive_lane(os.path.join(wt, "a")), "main")
+        # a bare repo is its own git folder (git rev-parse gives the same)
+        bare = os.path.join(self.work, "store.git")
+        self.git(self.work, "init", "--bare", bare)
+        self.assertEqual(cli.derive_lane(bare), "store")
+        # a .git file that is not a gitdir line is a broken repo: it raises (the door then logs and passes)
+        bad = os.path.join(self.work, "bad")
+        os.makedirs(bad)
+        with open(os.path.join(bad, ".git"), "w") as f:
+            f.write("nonsense\n")
+        with self.assertRaises(cli.GuardError):
+            cli.derive_lane(bad)
+        # resolve_lane: an explicit or env name wins; blank means derive
+        self.assertEqual(cli.resolve_lane("forced", plain), "forced")
+        self.assertEqual(cli.resolve_lane("  ", plain), "plain")
+
     def test_env_overrides_the_lane(self):
         line, _ = self.gated("make", env={"CPU_GUARD_LANE": "forced"})
         self.assertEqual(self.lane_of(line), "forced")

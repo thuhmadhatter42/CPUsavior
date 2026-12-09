@@ -461,33 +461,61 @@ def fmt_dur(sec):
 # --------------------------------------------------------------------------------------------
 
 
-def derive_lane(cwd=None, git_timeout=1.5):
-    """Git repo name (a worktree gives its main repo's name), else the folder name."""
+def git_common_dir(cwd):
+    """The repo's common git folder for cwd, or None outside a repo. Read from the files git itself reads,
+    the way git finds them, so there is no git process and no timeout that could change the answer under load:
+    walk up to the first .git; a .git folder is it; a .git file ("gitdir: X", a linked worktree or a
+    submodule) names X, whose `commondir` file, when there is one, points at the main repo's .git; a bare
+    repo is its own. Like git, the walk stops at a filesystem boundary. A .git file that is not a gitdir line raises."""
+    if not os.path.isdir(cwd):
+        return None
+    d, dev = cwd, os.stat(cwd).st_dev
+    while True:
+        dot = os.path.join(d, ".git")
+        if os.path.isdir(dot):
+            return dot
+        if os.path.isfile(dot):
+            with open(dot) as f:
+                first = f.readline().strip()
+            if not first.startswith("gitdir:"):
+                raise GuardError("%s is not a gitdir file: %r" % (dot, first[:80]))
+            gitdir = os.path.join(d, first[len("gitdir:"):].strip())  # join keeps an absolute path as it is
+            common = os.path.join(gitdir, "commondir")
+            if os.path.isfile(common):
+                with open(common) as f:
+                    return os.path.normpath(os.path.join(gitdir, f.read().strip()))
+            return os.path.normpath(gitdir)
+        if os.path.isfile(os.path.join(d, "HEAD")) and os.path.isdir(os.path.join(d, "objects")) and os.path.isdir(os.path.join(d, "refs")):
+            return d  # a bare repo is its own git folder
+        parent = os.path.dirname(d)
+        if parent == d or os.stat(parent).st_dev != dev:
+            return None
+        d = parent
+
+
+def derive_lane(cwd=None):
+    """The lane of a folder: its git repo's name (a linked worktree gives its main repo's name), else the
+    folder's name, else "default"."""
     cwd = os.path.abspath(cwd or os.getcwd())
-    try:
-        out = subprocess.run(["git", "-C", cwd, "rev-parse", "--git-common-dir"],
-                             capture_output=True, text=True, timeout=git_timeout)
-        common = out.stdout.strip()
-        if out.returncode == 0 and common:
-            if not os.path.isabs(common):
-                common = os.path.join(cwd, common)
-            common = os.path.normpath(common)
-            base = os.path.basename(common)
-            if base == ".git":
-                name = os.path.basename(os.path.dirname(common))
-            elif base.endswith(".git"):
-                name = base[:-4]
-            else:
-                name = base
-            if name:
-                return name
-    except Exception:
-        pass
+    common = git_common_dir(cwd)
+    if common is not None:
+        base = os.path.basename(common)
+        if base == ".git":
+            name = os.path.basename(os.path.dirname(common))
+        elif base.endswith(".git"):
+            name = base[:-4]
+        else:
+            name = base  # a submodule: .git/modules/<name>
+        if name:
+            return name
     return os.path.basename(cwd.rstrip("/")) or "default"
 
 
 def resolve_lane(explicit=None, cwd=None):
-    return (explicit or os.environ.get("CPU_GUARD_LANE") or derive_lane(cwd)).strip() or "default"
+    """The one lane resolver (enter, run, the door): --lane / the command's own CPU_GUARD_LANE=, else
+    $CPU_GUARD_LANE, else derive_lane(cwd)."""
+    name = (explicit or os.environ.get("CPU_GUARD_LANE") or "").strip()
+    return name or derive_lane(cwd)
 
 
 # --------------------------------------------------------------------------------------------
@@ -1238,22 +1266,12 @@ def collect_procs():
         rules = config_rules(load_config(heal=False))
     except Exception as e:
         error("procs: could not read config rules (%s: %s)" % (type(e).__name__, e))
-    folders = sorted(set(p for p in cwds.values() if p))
-    lanes = {}
-    if folders:
-        try:
-            from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=min(8, len(folders))) as ex:
-                for f, l in zip(folders, ex.map(lambda p: derive_lane(p, git_timeout=1.0), folders)):
-                    lanes[f] = l
-        except Exception as e:
-            error("procs: lane lookup failed (%s: %s)" % (type(e).__name__, e))
     try:
         load = [round(x, 2) for x in os.getloadavg()]
     except OSError:
         load = [0.0, 0.0, 0.0]
     return build_procs(rows, cwds, running, rules, logical_cpus(), load,
-                       lambda folder: lanes.get(folder) or os.path.basename(folder.rstrip("/")), load_door())
+                       derive_lane, load_door())
 
 
 def cmd_procs(args):
