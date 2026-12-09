@@ -649,10 +649,7 @@ def run():
         return None
     if "cpu-guard enter" in cmd or "cpu-guard run" in cmd:
         return None  # already gated
-    rules = read_rules(_rules_log)
-    if not rules and not re.search(r"make|ninja|waf|xcodebuild|swift|cargo|cmake|ctest|go|npm|pnpm|yarn|bun|build|render|search|playwright|puppeteer", cmd):
-        return None
-    segs, hits = analyze(cmd, rules)
+    segs, hits = analyze(cmd, read_rules(_rules_log))  # the one heavy list: the classifier
     if not hits:
         return None
 

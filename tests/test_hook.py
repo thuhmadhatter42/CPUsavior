@@ -170,6 +170,28 @@ class Fixtures(DoorCase):
         label = line.split("--label ", 1)[1].split(")")[0]
         self.assertLessEqual(len(label), 62)
 
+    def test_the_classifier_is_the_only_heavy_list(self):
+        # a kind added to the classifier is gated with no second list to keep in step (there was a pre-filter regex)
+        import io
+        import sys
+        door = helpers.load_module(os.path.join(ROOT, "hooks", "cpu-guard-door.py"), "door_one_list")
+        builtin = door._classify_builtin
+        door._classify_builtin = lambda seg, i, cdpath=None: (door._builtin("zzqq", i, i) if seg[i].val == "zzqq" else builtin(seg, i, cdpath))
+        saved = sys.stdin, os.environ.get("CPU_GUARD_HOME")
+        try:
+            os.environ["CPU_GUARD_HOME"] = self.home
+            sys.stdin = io.StringIO(json.dumps({"tool_name": "Bash", "session_id": SESSION, "cwd": self.work, "tool_input": {"command": "zzqq all"}}))
+            out = door.run()
+        finally:
+            sys.stdin = saved[0]
+            if saved[1] is None:
+                os.environ.pop("CPU_GUARD_HOME", None)
+            else:
+                os.environ["CPU_GUARD_HOME"] = saved[1]
+        self.assertIsNotNone(out)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertTrue(out["hookSpecificOutput"]["permissionDecisionReason"].endswith(" && zzqq all"))
+
     def test_not_a_bash_call_is_ignored(self):
         data = {"tool_name": "Read", "tool_input": {"command": "make"}}
         r = self.door("x", stdin=json.dumps(data))
