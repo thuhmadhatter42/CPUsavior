@@ -1,6 +1,10 @@
-# CPU Guard
+# CPU Savior
 
 One door every heavy job waits at. Agents queue instead of blasting the Mac.
+
+**CPU Savior** is the name people see: the menu-bar app (`CPU Savior.app`, bundle id `com.jshriver.cpusavior`). The
+mechanism keeps its working names, because live machines already call them: the CLI `cpu-guard`, the hook
+`cpu-guard-door`, the data folder `~/.cpu-guard/`, the Swift target `CPUGuard`.
 
 A security guard at the door, not a bouncer: it decides who goes in next. It never pauses
 (SIGSTOP), stops or kills anything that is already running. Spec: `PLAN-cpu-guard.md` in the vault
@@ -104,6 +108,23 @@ Installed layout: `~/.claude/scripts/cpu-guard`, `~/.claude/scripts/cpu-guard-li
 installed copies. Env for tests: `CPU_GUARD_CLAUDE_DIR`, `CPU_GUARD_SETTINGS`, `CPU_GUARD_HOME`,
 `CPU_GUARD_TRASH`.
 
+## The app, and shipping it
+
+```
+app/build-app.sh          # CPU Savior.app, universal, smoke-tested (output on /Volumes/J2023/10-dev/CPUsavior-build)
+app/build-pkg.sh          # that, then an UNSIGNED "CPU Savior-<version>.pkg" for goatdapps.com (installs into /Applications)
+```
+
+- The app carries this repo's CLI, lib, hook, `install.sh`, `uninstall.sh` and `VERSION` in `Contents/Resources/claude-connect/`
+  (copied by `build-app.sh`; one source). A friend who installs only the .pkg gets a **Connect to Claude Code** card in the popover
+  (and menu items Connect / Disconnect) that runs the bundled `install.sh` / `uninstall.sh` for the current user. No sudo, never
+  automatic, every run logged to `~/Library/Logs/CPU Savior/cpu-savior.log`.
+- One `VERSION` file drives the app, the kit and the CLI: `build-app.sh` stamps it into the CLI's `__version__`
+  (`app/scripts/version.sh cli`). The card shows when the installed `cpu-guard --version` is older than the bundled `VERSION`
+  (compared as dotted numbers) or missing.
+- Not signed, not notarized (J, 2026-12-08). Store text and the "Open Anyway" steps: `docs/store-listing.md`.
+- First launch copies any settings from the old `com.jshriver.cpuguard` defaults once (log line `[migrate]`).
+
 ## Tests
 
 `sh tests/run-all.sh` runs everything under each Python it finds (3.9 and the newest), prints
@@ -111,5 +132,7 @@ PASS / FAIL per test, exits non-zero on any failure. Scratch in `tests/tmp`, nev
 `~/.cpu-guard`. Includes J's acceptance test: three fake builds in one lane and across lanes with
 different cores and priorities; entry order, one per lane, no jump-ahead, waiters at ~0 % CPU, no
 build ever signalled or stopped, every build finishing with its own exit code and full duration.
+
+The app's own tests: `cd app && swift test` (or `app/build-app.sh --test`); they run the real `install.sh` / `uninstall.sh` against a temp folder.
 
 Python 3.9+, stdlib only. Version: `VERSION`; tag `cpu-guard-<version>`.

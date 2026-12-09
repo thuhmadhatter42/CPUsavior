@@ -5,7 +5,7 @@ import AppKit
 // StatusController applies the chords with QuickKeys.shared.apply(to:) after every change.
 extension QuickKeys {
     nonisolated static let appRows: [QuickKeyDef] = [
-        QuickKeyDef("refresh", "Refresh Now", group: "CPU Guard", key: "r", mods: .command),
+        QuickKeyDef("refresh", "Refresh Now", group: "CPU Savior", key: "r", mods: .command),
         QuickKeyDef("showLog", "Show Log in Finder", group: "Help", key: "l", mods: [.command, .option]),
     ]
 }

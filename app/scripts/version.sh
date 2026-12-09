@@ -10,6 +10,7 @@
 #   version.sh tag <PROJECT>             git tag <PROJECT>-<version> (refused if the tag exists)
 #   version.sh plist <Info.plist>        write it into CFBundleShortVersionString (CFBundleVersion = commit count)
 #   version.sh web <house-config.js>     write it into the web config's  version: '...'  line
+#   version.sh cli <cpu-guard-file>      write it into the CLI's  __version__ = "..."  line (so VERSION drives the CLI too)
 #   --file FILE                          the VERSION file (default: VERSION in the current folder)
 # Exit 0 = done, 2 = bad arguments or a bad VERSION, 1 = the step failed.
 set -eu
@@ -59,6 +60,13 @@ case $CMD in
     grep -Eq "version: '[^']*'" "$JS" || { echo "$JS has no  version: '...'  line to stamp" >&2; exit 1; }
     sed -i '' "s/version: '[^']*'/version: '$V'/" "$JS" || { echo "could not write the version into $JS" >&2; exit 1; }
     echo "$JS: $V" ;;
+  cli)
+    CLIF=${1:?usage: version.sh cli <cpu-guard-file>}
+    read_version
+    [ -f "$CLIF" ] || { echo "no file at $CLIF" >&2; exit 2; }
+    grep -Eq '^__version__ = "[^"]*"' "$CLIF" || { echo "$CLIF has no  __version__ = \"...\"  line to stamp" >&2; exit 1; }
+    sed -i '' "s/^__version__ = \"[^\"]*\"/__version__ = \"$V\"/" "$CLIF" || { echo "could not write the version into $CLIF" >&2; exit 1; }
+    echo "$CLIF: $V" ;;
   *)
-    echo "unknown command: $CMD (show | bump | tag <PROJECT> | plist <file> | web <file>)" >&2; exit 2 ;;
+    echo "unknown command: $CMD (show | bump | tag <PROJECT> | plist <file> | web <file> | cli <file>)" >&2; exit 2 ;;
 esac

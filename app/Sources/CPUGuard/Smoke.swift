@@ -1,6 +1,6 @@
 import Foundation
 
-/// `CPU Guard --smoke-test <file>`: the BUILT app checks itself with no window. It proves the things only a
+/// `CPU Savior --smoke-test <file>`: the BUILT app checks itself with no window. It proves the things only a
 /// real bundle can: the bundled files are found, the version came from VERSION, the bundled uninstaller reads
 /// its manifest. Writes OK (or FAIL) and one line per check into <file>; exit code 0 / 1.
 enum Smoke {
@@ -38,6 +38,12 @@ enum Smoke {
         } else {
             check("uninstall bundled", false, "uninstall.sh or uninstall.manifest missing")
         }
+        // the Claude Code kit, bundled (what Connect runs)
+        let kit = ConnectPaths.current()
+        let kitFiles = ["install.sh", "uninstall.sh", "VERSION", "bin/cpu-guard", "lib/houselog.py", "hooks/cpu-guard-door", "hooks/cpu-guard-door.py"]
+        let missing = kitFiles.filter { f in kit.kit.map { !FileManager.default.fileExists(atPath: $0.appendingPathComponent(f).path) } ?? true }
+        check("claude-connect kit", missing.isEmpty, missing.isEmpty ? "version \(kit.bundledVersion ?? "?")" : "missing \(missing)")
+        check("kit version = app version", kit.bundledVersion == House.version, "\(kit.bundledVersion ?? "none") vs \(House.version)")
         // a report folder, in a temp folder (never the Desktop from a smoke test)
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cpu-guard-smoke-\(UUID().uuidString)")
         let (logs, sizes) = HouseReport.currentLogs()

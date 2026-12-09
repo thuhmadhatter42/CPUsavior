@@ -2,11 +2,11 @@ import AppKit
 import Combine
 import SwiftUI
 
-// CPU GUARD, the menu-bar app: J's window onto the machine-wide CPU door.
+// CPU SAVIOR (target and module are still CPUGuard), the menu-bar app: J's window onto the machine-wide CPU door.
 // AppKit NSStatusItem + a SwiftUI popover (macOS 12: no MenuBarExtra). No Dock icon (LSUIElement).
 //
 // House kit, AppKit form (SOP "AppKit window instead of a SwiftUI scene"): the house sheets (Report, Uninstall,
-// Doctor, Quick Keys, Customize) hang off one small "CPU Guard" window that shows only while a sheet is open; the
+// Doctor, Quick Keys, Customize) hang off one small "CPU Savior" window that shows only while a sheet is open; the
 // menu items live in the status item's menu (right-click, or the … button) and in the app's main menu, which
 // carries the key equivalents. Menu shortcuts come from Quick Keys rows (identifier "qk.<id>").
 
@@ -14,6 +14,7 @@ import SwiftUI
 enum Main {
     @MainActor static func main() {
         let args = CommandLine.arguments
+        LegacyDefaults.migrateOnce()   // before anything reads a default (accent, quick keys, customize)
         if let i = args.firstIndex(of: "--smoke-test"), args.indices.contains(i + 1) {
             exit(Smoke.run(output: URL(fileURLWithPath: args[i + 1])))
         }
@@ -38,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller = c
         c.install()
         GuardModel.shared.start()
+        ConnectModel.shared.refresh()
         Task { await CustomizeCenter.shared.refreshAll() }
         if CommandLine.arguments.contains("--open-popover") {           // for screenshots and tests
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { c.showPopover() }
@@ -95,7 +97,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
                 host.centerYAnchor.constraint(equalTo: b.centerYAnchor),
             ])
             label = host
-            b.setAccessibilityLabel("CPU Guard")
+            b.setAccessibilityLabel(House.appName)
         }
         model.$status.combineLatest(model.$error).receive(on: RunLoop.main).sink { [weak self] _, _ in self?.resize() }.store(in: &bag)
 
@@ -142,6 +144,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
     func showPopover() {
         guard let b = item.button else { return }
         model.refresh()
+        ConnectModel.shared.refresh()
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
@@ -178,6 +181,16 @@ final class StatusController: NSObject, NSPopoverDelegate {
         ]
     }
 
+    /// Connect / Disconnect. Both only on a click; each is disabled when it cannot do anything.
+    private func connectItems() -> [NSMenuItem] {
+        let st = ConnectModel.shared.state
+        let c = mi("Connect to Claude Code", #selector(connectClaude))
+        c.isEnabled = st.canConnect && !ConnectModel.shared.busy
+        let d = mi("Disconnect from Claude Code", #selector(disconnectClaude))
+        d.isEnabled = FileManager.default.fileExists(atPath: ConnectModel.shared.paths().installedCLI.path) && !ConnectModel.shared.busy
+        return [c, d]
+    }
+
     func buildMenu() -> NSMenu {
         let m = NSMenu(title: House.appName)
         m.addItem(mi("Refresh Now", #selector(refreshNow), qk: "refresh"))
@@ -189,6 +202,8 @@ final class StatusController: NSObject, NSPopoverDelegate {
         m.addItem(mi("Settings…", #selector(openSettings), key: ",", mods: .command))
         m.addItem(mi("Quick Keys", #selector(openQuickKeys), qk: QuickKeys.quickKeysID))
         m.addItem(mi("Customize…", #selector(openCustomize)))
+        m.addItem(.separator())
+        connectItems().forEach(m.addItem)
         m.addItem(.separator())
         let help = NSMenuItem(title: "Help", action: nil, keyEquivalent: "")
         let hm = NSMenu(title: "Help")
@@ -213,6 +228,8 @@ final class StatusController: NSObject, NSPopoverDelegate {
         app.addItem(mi("Settings…", #selector(openSettings), key: ",", mods: .command))
         app.addItem(mi("Quick Keys", #selector(openQuickKeys), qk: QuickKeys.quickKeysID))
         app.addItem(mi("Refresh Now", #selector(refreshNow), qk: "refresh"))
+        app.addItem(.separator())
+        connectItems().forEach(app.addItem)
         app.addItem(.separator())
         app.addItem(mi("Uninstall \(House.appName)…", #selector(openUninstall)))
         app.addItem(.separator())
@@ -266,6 +283,21 @@ final class StatusController: NSObject, NSPopoverDelegate {
     @objc func openLicenses() { HouseHelp.open(HouseHelp.licenses) }
     @objc func quit() { NSApp.terminate(nil) }
 
+    @objc func connectClaude() { ConnectModel.shared.run(.connect); showPopover() }
+
+    @objc func disconnectClaude() {
+        popover.performClose(nil)
+        let a = NSAlert()
+        a.messageText = "Disconnect from Claude Code?"
+        a.informativeText = "This removes the cpu-guard command and its door from Claude Code. They go to the Trash and your settings.json is backed up first. Your lanes and settings stay. Builds will no longer wait in line."
+        a.addButton(withTitle: "Disconnect")
+        a.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard a.runModal() == .alertFirstButtonReturn else { AppLog.shared.info("connect", "disconnect: cancelled"); return }
+        ConnectModel.shared.run(.disconnect)
+        showPopover()
+    }
+
     @objc func showLog() {
         let u = AppLog.shared.fileURL
         if FileManager.default.fileExists(atPath: u.path) { NSWorkspace.shared.activateFileViewerSelecting([u]) }
@@ -304,7 +336,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
             .accentRoot()
             .quickKeysSheet()
             .reportSheet(extra: { [model] in model.summary })
-            .uninstallSheet(what: "CPU Guard (the app; the cpu-guard command and its door stay)")
+            .uninstallSheet(what: "\(House.appName) (the app only; its Claude Code helper stays unless you Disconnect first)")
             .doctorSheet()
             .customizeSheet(preview: { [model] s in Previews.row(for: s, model: model) })
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 600), styleMask: [.titled, .closable], backing: .buffered, defer: false)
@@ -365,6 +397,15 @@ final class StatusController: NSObject, NSPopoverDelegate {
                     ? .init(state: .ok, detail: tildePath(p))
                     : .init(state: .fail, detail: "Not found or not executable: \(tildePath(p))")
             },
+            DoctorCheck(name: "Claude Code connection") {
+                let p = ConnectPaths.current()
+                switch ConnectProbe.state(paths: p) {
+                case .claudeMissing: return .init(state: .warn, detail: "No Claude Code folder at \(tildePath(p.claudeDir.path)).")
+                case .notConnected: return .init(state: .warn, detail: "Not connected. Use Connect to Claude Code.")
+                case let .older(i, b): return .init(state: .warn, detail: "Installed \(i ?? "unknown"), this app has \(b). Use Connect to Claude Code.")
+                case let .current(v): return .init(state: .ok, detail: "cpu-guard \(v) in \(tildePath(p.claudeDir.path))")
+                }
+            },
             DoctorCheck(name: "Guard status") {
                 switch GuardCLI().status() {
                 case let .success(s): return .init(state: .ok, detail: "Pool \(s.pool), \(s.coresInUse) in use, \(s.lanes.count) lanes")
@@ -397,7 +438,7 @@ struct StatusLabel: View {
         .accentGlow(HouseGlow.Full.litText, active: model.running)
         .fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("CPU Guard: \(text) cores in use")
+        .accessibilityLabel("\(House.appName): \(text) cores in use")
     }
 }
 
@@ -406,7 +447,7 @@ struct HouseHost: View {
     @ObservedObject var model: GuardModel
     var body: some View {
         VStack(spacing: 6) {
-            Text("CPU GUARD").font(.system(size: 12, weight: .bold)).tracking(1.6).foregroundColor(.secondary)
+            Text("CPU SAVIOR").font(.system(size: 12, weight: .bold)).tracking(1.6).foregroundColor(.secondary)
             VersionLabel()
         }
         .frame(width: 660, height: 600)

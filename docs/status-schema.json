@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "cpu-guard status --json",
-  "description": "Machine view of CPU Guard. Frozen for 0.1.x: keys may be added, never renamed or removed. since = local time with its offset (ISO 8601).",
+  "description": "Machine view of CPU Savior. Frozen for 0.1.x: keys may be added, never renamed or removed. since = local time with its offset (ISO 8601).",
   "type": "object",
   "required": ["version", "host", "pool", "cores_in_use", "load", "lanes", "running", "queue"],
   "properties": {

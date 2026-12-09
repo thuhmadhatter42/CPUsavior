@@ -147,12 +147,36 @@ class Install(GuardCase):
         self.assertEqual(d["hooks"]["PreToolUse"][0]["matcher"], "Bash")
         self.assertEqual(len(self.hook_entries(d)), 1)
 
+    def test_a_claude_folder_with_no_settings_file_gets_an_empty_one(self):
+        os.remove(self.settings)
+        r = self.sh("install.sh")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(self.hook_entries(self.settings_json())), 1)
+        self.assertIn("created", r.stdout)
+
+    def test_no_claude_folder_at_all_changes_nothing(self):
+        shutil.rmtree(self.claude)
+        self.e["CPU_GUARD_CLAUDE_DIR"] = self.claude
+        r = self.sh("install.sh")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no Claude Code folder", r.stderr)
+        self.assertFalse(os.path.exists(self.claude))
+
+    def test_uninstall_without_a_trash_command_moves_into_the_users_trash(self):
+        self.sh("install.sh")
+        self.e["CPU_GUARD_TRASH"] = "move_to_trash"  # the script's own fallback, named explicitly (this Mac has /usr/bin/trash)
+        r = self.sh("uninstall.sh")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        mine = os.path.join(self.work, ".Trash")
+        self.assertEqual(len(os.listdir(mine)), 4, os.listdir(mine))
+        self.assertFalse(os.path.exists(os.path.join(self.claude, "scripts", "cpu-guard")))
+
     def test_help_and_version(self):
         for s in ("install.sh", "uninstall.sh"):
             self.assertEqual(self.sh(s, "--version").stdout.strip(), VERSION)
             r = self.sh(s, "--help")
             self.assertEqual(r.returncode, 0)
-            self.assertIn("CPU Guard", r.stdout)
+            self.assertIn("CPU Savior", r.stdout)
 
     def test_the_scripts_never_use_rm_or_touch_the_live_files(self):
         for s in ("install.sh", "uninstall.sh"):

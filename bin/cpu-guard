@@ -31,7 +31,7 @@ import time
 
 sys.dont_write_bytecode = True  # never leave __pycache__ in ~/.claude/scripts
 
-__version__ = "0.1.0"  # keep equal to VERSION (a test checks)
+__version__ = "0.1.2"  # keep equal to VERSION (a test checks)
 
 PRIORITIES = ("high", "normal", "low")
 PRIO_RANK = {"high": 0, "normal": 1, "low": 2}
@@ -734,7 +734,7 @@ def cmd_status(args):
         sys.stdout.write(json.dumps(s) + "\n")
         return 0
     out = []
-    out.append("CPU Guard %s · %s" % (s["version"], s["host"]))
+    out.append("CPU Savior %s · %s" % (s["version"], s["host"]))
     out.append("pool %d · in use %d · load %s" % (s["pool"], s["cores_in_use"], " ".join("%.1f" % x for x in s["load"])))
     out.append("")
     out.append("Lanes")
@@ -820,7 +820,7 @@ def _pool_arg(s):
 
 
 def build_parser():
-    p = argparse.ArgumentParser(prog="cpu-guard", description="CPU Guard. Heavy jobs wait in line.",
+    p = argparse.ArgumentParser(prog="cpu-guard", description="CPU Savior. Heavy jobs wait in line.",
                                 epilog="Logs: ~/.cpu-guard/logs/cpu-guard.log and door-errors.log")
     p.add_argument("--version", action="version", version=__version__, help="Print the version")
     sub = p.add_subparsers(dest="cmd", metavar="COMMAND")

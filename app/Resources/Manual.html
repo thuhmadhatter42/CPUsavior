@@ -1,7 +1,7 @@
-<!doctype html><meta charset="utf-8"><title>CPU Guard Manual</title>
+<!doctype html><meta charset="utf-8"><title>CPU Savior Manual</title>
 <body style="background:#1e1e1e;color:#eee;font:15px/1.5 -apple-system,Helvetica Neue,sans-serif;max-width:40em;margin:3em auto">
-<h1>CPU Guard</h1>
-<p>The window onto the machine-wide CPU door. Every heavy agent job (builds, test suites) gets in line at the door
+<h1>CPU Savior</h1>
+<p>The window onto the machine-wide CPU door (the guard). Every heavy agent job (builds, test suites) gets in line at the door
 and goes in when its turn comes. The guard is a door, not a bouncer: <b>nothing running is ever paused or killed</b>,
 and this app has no control that does that.</p>
 <h2>The menu-bar item</h2>
@@ -17,14 +17,24 @@ right-click (or the &hellip; button) for Settings, Quick Keys, Help and Quit.</p
 </ul>
 <p><b>Every change applies to the next job let in.</b> A job already running keeps its cores until it ends.</p>
 <p>The sliders button beside each list picks which facts it shows (session id, ticket, process ids, counts).</p>
+<h2>Connect to Claude Code</h2>
+<p>CPU Savior is the window; the door itself is a small <code>cpu-guard</code> command plus a hook that Claude Code
+runs before every Bash command. The app carries both. When they are missing (or older than the app's), the popover shows a
+<b>Connect to Claude Code</b> card: one click copies them into <code>~/.claude</code> (<code>scripts/cpu-guard</code>,
+<code>hooks/cpu-guard-door</code>) and adds the hook to <code>~/.claude/settings.json</code>, after saving a backup of that file in
+<code>~/.claude/archive/</code>. No password, nothing leaves your Mac, and it can be run again safely. Needs Python 3
+(macOS offers to install it with the Command Line Tools the first time it is needed). If there is no
+<code>~/.claude</code> folder, Claude Code is not installed and the button stays grey.</p>
+<p><b>Disconnect from Claude Code</b> (the &hellip; menu) undoes it: the hook entry is removed and the files go to the Trash.
+Your lanes and the queue (<code>~/.cpu-guard</code>) stay. Open Claude Code sessions may need a restart to notice either change.</p>
 <h2>How it works</h2>
 <p>The app never writes the guard's files. It runs the <code>cpu-guard</code> command
 (<code>~/.claude/scripts/cpu-guard</code>): <code>status --json</code> every 2 seconds to read, and
 <code>lane set &lt;lane&gt; --cores N | --priority P | --door open|closed</code> and <code>pool set N</code> to change.</p>
 <h2>Problems</h2>
 <p>Help &rsaquo; Run Doctor checks the app and the command. Help &rsaquo; Send Report&hellip; mails the log.
-The log: <code>~/Library/Logs/CPU Guard/cpu-guard.log</code>. Every failed command is in it with its output.</p>
-<h2>Uninstalling</h2><p>&hellip; menu &rsaquo; Uninstall CPU Guard&hellip;, or in Terminal:
-<code>sh "/Applications/CPU Guard.app/Contents/Resources/uninstall.sh"</code>.
-This removes the app only; the <code>cpu-guard</code> command and its door stay (the repo's <code>uninstall.sh</code> removes those).</p>
+The log: <code>~/Library/Logs/CPU Savior/cpu-savior.log</code>. Every failed command is in it with its output, and every Connect or Disconnect run (the command, its exit code and what it printed). The door's own log is <code>~/.cpu-guard/logs/cpu-guard.log</code>.</p>
+<h2>Uninstalling</h2><p>&hellip; menu &rsaquo; Uninstall CPU Savior&hellip;, or in Terminal:
+<code>sh "/Applications/CPU Savior.app/Contents/Resources/uninstall.sh"</code>.
+This removes the app only; the <code>cpu-guard</code> command and its door stay in Claude Code until you choose Disconnect from Claude Code (do that first).</p>
 </body>
