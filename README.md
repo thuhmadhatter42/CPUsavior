@@ -16,6 +16,14 @@ command segment (so `cd x && make` counts, `echo "make sure"` and `git commit -m
 `cmake --build` `ctest` `go build|test` `npm|pnpm|yarn|bun run build` `pnpm|yarn build`
 `build*.sh` scripts (incl. J Tools `build-slot.sh`).
 
+Headless-browser jobs (incident 2026-12-08 20:37: 10 agents ran `render.py` in parallel, ~80 Chrome
+processes, load 366), after an optional `timeout [opts] DURATION` / `gtimeout` prefix:
+`python3 …/real-search/…/render.py <url>` (any `python*` or `*/python*`), `search.py google|yandex`
+from real-search (the only engines that launch render.py; `search.py` has no render flag), `playwright`
+or `npx|pnpm exec playwright` with `test|screenshot|pdf|open|codegen|cr|ff|wk` (not `--version`,
+`install`, `--help`), `node` on a script path containing `puppeteer` or `playwright`. A `render.py`
+outside real-search, `echo render.py`, `grep playwright file` pass. No -j edits for these.
+
 Not gated: `ssh` / `ssh-rc` (the work runs on the other Mac), anything inside quotes or heredoc
 text, commands that already carry `cpu-guard enter` / `cpu-guard run`.
 
