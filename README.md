@@ -105,9 +105,8 @@ one Claude Code session; the Chrome native host is not a session). Per agent: fo
 its biggest process groups outside the line, each with `kind` / `gate_rule` from the door's own classifier
 (`builtin:make`, `builtin:browser`, `custom:r-1`, or null = the door would not gate it). `other` = the
 biggest processes that belong to no agent. Schema: `docs/procs-schema.json` (sample `docs/procs-sample.json`).
-It takes about 0.2 s. If any source cannot be read (`ps`, `lsof`, `state.json`, `config.json`, the door's
-classifier) it exits 0, prints `{"error": "..."}` and logs the cause: a poller never crashes, and never gets
-half a picture (admitted jobs shown as ungated, agents with no folder) as if it were the truth. The app suggests gating a runaway group with `rule add --comm <name>`; nothing is
+It takes about 0.2 s. On any failure it still exits 0 and prints `{"error": "..."}` and logs the cause, so a
+poller never crashes. The app suggests gating a runaway group with `rule add --comm <name>`; nothing is
 gated until J says so.
 
 ### rule: gate more than the built-in list
@@ -143,7 +142,8 @@ when read: not JSON, or a value of the wrong kind (a lane's cores, priority or d
 limit, `rules` not a list, a running or waiting entry missing a field or with a pid under 2) makes it
 corrupt; an absent key is its default. The CLI moves a corrupt file aside as `<name>.corrupt-<time>`
 (logged, with why) and starts fresh. `procs` and the door never move files: `procs` reports
-`{"error"}`; the door still gates the command and leaves the file for the CLI.
+`{"error"}` when any source (`ps`, `lsof`, `state.json`, `config.json`, the door's classifier) cannot be
+read, never half a picture; the door still gates the command and leaves the file for the CLI.
 
 Logs (house-kit `houselog.py`, local time, rotated at 5 MB x 3), `cpu-guard status` prints both paths:
 
