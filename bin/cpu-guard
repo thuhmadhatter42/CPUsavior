@@ -218,14 +218,30 @@ def _check_config(c):
     return c
 
 
+def _is_pid(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v > 1  # 0, -1 and 1 (launchd) would never die
+
+
+_ENTRY = {"ticket": str, "lane": str, "who": str, "label": str, "since": str, "seq": int, "since_ts": (int, float)}
+_FIELDS = {"running": dict(_ENTRY, cores=int, pids=list), "queue": dict(_ENTRY, holder=int, waiter=int)}
+
+
 def _check_state(s):
+    """state.json as the one writer writes it (acquire): every entry carries every field. Anything else is corrupt."""
     if not isinstance(s, dict) or not isinstance(s.get("running", []), list) or not isinstance(s.get("queue", []), list):
         raise ValueError("state shape")
-    for e in s.get("running", []) + s.get("queue", []):
-        if not isinstance(e, dict) or "ticket" not in e or "lane" not in e:
-            raise ValueError("entry shape")
     if not isinstance(s.get("seq", 0), int):
         raise ValueError("seq")
+    for part, fields in _FIELDS.items():
+        for e in s.get(part, []):
+            if not isinstance(e, dict):
+                raise ValueError("%s entry is not an object" % part)
+            for k, t in fields.items():
+                if not isinstance(e.get(k), t) or isinstance(e.get(k), bool):
+                    raise ValueError("%s entry %s: %s %r" % (part, e.get("ticket"), k, e.get(k)))
+            pids = e["pids"] if part == "running" else [e["holder"], e["waiter"]]
+            if not pids or not all(_is_pid(p) for p in pids) or (part == "running" and e["cores"] < 1):
+                raise ValueError("%s entry %s: pids/cores" % (part, e["ticket"]))
     return s
 
 
@@ -359,11 +375,11 @@ def lane_need(config, lane, pool):
 
 def service_order(config, queue):
     """Priority first (high, normal, low), then arrival (ticket sequence)."""
-    return sorted(queue, key=lambda e: (PRIO_RANK[lane_cfg(config, e["lane"])["priority"]], e.get("seq", 0)))
+    return sorted(queue, key=lambda e: (PRIO_RANK[lane_cfg(config, e["lane"])["priority"]], e["seq"]))
 
 
 def free_cores(state, pool):
-    return pool - sum(int(r.get("cores", 0)) for r in state["running"])
+    return pool - sum(r["cores"] for r in state["running"])
 
 
 def blocked_by(config, state, entry, pool, load1=None):
@@ -408,14 +424,13 @@ def ahead_of(config, state, entry, pool, load1=None):
 
 
 def pid_alive(pid):
+    """kill -0, the guard's only use of kill: a probe, never a signal. pid is a checked real pid (> 1)."""
     try:
-        os.kill(int(pid), 0)
+        os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
-    except (OSError, ValueError, TypeError):
-        return False
+        return True  # alive, another user's
     return True
 
 
@@ -425,7 +440,7 @@ def reap(state, quiet=False):
     changed = False
     keep = []
     for r in state["running"]:
-        pids = [p for p in r.get("pids", []) if isinstance(p, int)]
+        pids = r["pids"]
         if any(pid_alive(p) for p in pids):
             keep.append(r)
         else:
@@ -435,12 +450,12 @@ def reap(state, quiet=False):
     state["running"] = keep
     keep = []
     for q in state["queue"]:
-        if pid_alive(q.get("holder", 0)) and pid_alive(q.get("waiter", 0)):
+        if pid_alive(q["holder"]) and pid_alive(q["waiter"]):
             keep.append(q)
         else:
             changed = True
             if not quiet:
-                info("cleanup waiting %s lane=%s: holder %s or waiter %s gone" % (q["ticket"], q["lane"], q.get("holder"), q.get("waiter")))
+                info("cleanup waiting %s lane=%s: holder %s or waiter %s gone" % (q["ticket"], q["lane"], q["holder"], q["waiter"]))
     state["queue"] = keep
     return changed
 
@@ -553,7 +568,7 @@ def default_holder():
     return best
 
 
-def acquire(lane, who, label, holder, pids=None, announce=True):
+def acquire(lane, who, label, holder):
     """Get in line, wait for the turn, return the running entry. Never signals anyone."""
     poll = float(os.environ.get("CPU_GUARD_POLL", "2"))
     t0 = time.time()
@@ -569,7 +584,7 @@ def acquire(lane, who, label, holder, pids=None, announce=True):
         state["seq"] += 1
         ticket = "t-%d" % state["seq"]
         entry = {"ticket": ticket, "seq": state["seq"], "lane": lane, "who": who or "", "label": label or "",
-                 "holder": int(holder), "waiter": me, "since": now_iso(), "since_ts": t0}
+                 "holder": holder, "waiter": me, "since": now_iso(), "since_ts": t0}
         state["queue"].append(entry)
         atomic_write(path_of("state.json"), state)
         info("queued %s lane=%s who=%s label=%r holder=%s" % (ticket, lane, who, label, holder))
@@ -591,14 +606,13 @@ def acquire(lane, who, label, holder, pids=None, announce=True):
                     free_before = free_cores(state, pool)
                     state["queue"] = [q for q in state["queue"] if q["ticket"] != ticket]
                     run = {"ticket": ticket, "seq": mine[0]["seq"], "lane": lane, "who": who or "", "label": label or "",
-                           "cores": need, "pids": pids if pids else [int(holder)],
+                           "cores": need, "pids": [holder],
                            "since": now_iso(), "since_ts": time.time(), "waited": round(time.time() - t0, 2)}
                     state["running"].append(run)
                     atomic_write(path_of("state.json"), state)
                     info("admit %s lane=%s cores=%d waited=%.1fs free_before=%d/%d" % (ticket, lane, need, time.time() - t0, free_before, pool))
-                    if announce:
-                        sys.stderr.write("cpu-guard: in — lane %s, %d cores, waited %s\n" % (lane, need, fmt_dur(time.time() - t0)))
-                        sys.stderr.flush()
+                    sys.stderr.write("cpu-guard: in — lane %s, %d cores, waited %s\n" % (lane, need, fmt_dur(time.time() - t0)))
+                    sys.stderr.flush()
                     return run
                 ahead = ahead_of(config, state, mine[0], pool, load1)
                 need = lane_need(config, lane, pool)
@@ -606,7 +620,7 @@ def acquire(lane, who, label, holder, pids=None, announce=True):
                 limit = load_limit(config)
                 if changed:
                     atomic_write(path_of("state.json"), state)
-            if announce and (ahead, by_load) != last_ahead:
+            if (ahead, by_load) != last_ahead:
                 extra = (" Machine load %.1f is over %.1f; waiting for it to drop." % (load1, limit)) if by_load else ""
                 sys.stderr.write("cpu-guard: waiting for a CPU slot (%d ahead, lane %s, %d cores).%s You're in line; don't retry.\n" % (ahead, lane, need, extra))
                 sys.stderr.flush()
@@ -630,7 +644,7 @@ def drop_ticket(ticket):
             state["queue"] = [q for q in state["queue"] if q["ticket"] != ticket]
             atomic_write(path_of("state.json"), state)
             for r in was_running:
-                info("release %s lane=%s held=%.1fs" % (ticket, r["lane"], time.time() - r.get("since_ts", time.time())))
+                info("release %s lane=%s held=%.1fs" % (ticket, r["lane"], time.time() - r["since_ts"]))
             for q in was_waiting:
                 info("left line %s lane=%s (never ran)" % (ticket, q["lane"]))
             return True
@@ -818,14 +832,13 @@ def snapshot():
         lanes.append({"name": n, "cores": lc["cores"], "priority": lc["priority"], "door": lc["door"],
                       "running": len([r for r in state["running"] if r["lane"] == n]),
                       "waiting": len([q for q in state["queue"] if q["lane"] == n])})
-    running = [{"ticket": r["ticket"], "lane": r["lane"], "who": r.get("who", ""), "label": r.get("label", ""),
-                "cores": int(r.get("cores", 0)), "pids": [p for p in r.get("pids", []) if isinstance(p, int)],
-                "since": r.get("since", "")} for r in sorted(state["running"], key=lambda r: r.get("seq", 0))]
+    running = [{"ticket": r["ticket"], "lane": r["lane"], "who": r["who"], "label": r["label"], "cores": r["cores"],
+                "pids": r["pids"], "since": r["since"]} for r in sorted(state["running"], key=lambda r: r["seq"])]
     queue = []
     for pos, q in enumerate(service_order(config, state["queue"]), 1):
-        queue.append({"ticket": q["ticket"], "lane": q["lane"], "who": q.get("who", ""), "label": q.get("label", ""),
+        queue.append({"ticket": q["ticket"], "lane": q["lane"], "who": q["who"], "label": q["label"],
                       "position": pos, "blocked_by": blocked_by(config, state, q, pool, load1) or "cores",
-                      "since": q.get("since", "")})
+                      "since": q["since"]})
     return {"version": __version__, "host": host_name(), "pool": pool,
             "pool_mode": "set" if pool_is_set(config) else "auto", "pool_calculated": default_pool(),
             "logical_cpus": logical_cpus(), "load_limit": load_limit(config),
@@ -1181,7 +1194,7 @@ def held_tree(rows, running):
     for r in rows:
         kids.setdefault(r["ppid"], []).append(r["pid"])
     seen = set()
-    stack = [p for run in running for p in run.get("pids", []) if isinstance(p, int)]
+    stack = [p for run in running for p in run["pids"]]
     while stack:
         p = stack.pop()
         if p in seen:
@@ -1311,6 +1324,16 @@ def _posint(s):
     return v
 
 
+def _holder_arg(s):
+    try:
+        v = int(s)
+    except ValueError:
+        v = 0
+    if not _is_pid(v):
+        raise argparse.ArgumentTypeError("a process id, 2 or more")
+    return v
+
+
 def _pool_arg(s):
     return "auto" if s == "auto" else _posint(s)
 
@@ -1337,7 +1360,7 @@ def build_parser():
     e.add_argument("--lane", help="Lane name (default: repo name)")
     e.add_argument("--who", help="Session id, 8 characters")
     e.add_argument("--label", help="What the job is")
-    e.add_argument("--holder", type=int, help="Shell pid that owns the slot")
+    e.add_argument("--holder", type=_holder_arg, help="Shell pid that owns the slot")
 
     lv = sub.add_parser("leave", help="Give the slot back", description="Give the slot back.")
     lv.add_argument("--ticket", help="Ticket to release (default: $CPU_GUARD_TICKET)")

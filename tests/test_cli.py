@@ -235,6 +235,23 @@ class FailOpen(GuardCase):
             json.dump({"lanes": {"X": {"cores": 2}}}, f)
         self.assertEqual(self.status()["lanes"][0], {"name": "X", "cores": 2, "priority": "normal", "door": "open", "running": 0, "waiting": 0})
 
+    def test_a_state_entry_missing_a_field_is_corrupt_never_counted_as_zero(self):
+        # a running job with no cores used to count as 0 cores (its slot quietly free for someone else)
+        live = self.holder().pid
+        entry = {"ticket": "t-1", "seq": 1, "lane": "A", "who": "", "label": "", "pids": [live], "since": "x", "since_ts": 1.0}
+        for e, why in ((entry, "cores None"), (dict(entry, cores=4, pids=[0]), "pids/cores"), (dict(entry, cores=4, who=None), "who None")):
+            with open(os.path.join(self.home, "state.json"), "w") as f:
+                json.dump({"version": 1, "seq": 1, "running": [e], "queue": []}, f)
+            s = self.status()
+            self.assertEqual((s["running"], s["cores_in_use"]), ([], 0), e)
+            self.assertIn(why, self.log_text())
+            for n in [n for n in os.listdir(self.home) if n.startswith("state.json.corrupt-")]:
+                os.rename(os.path.join(self.home, n), os.path.join(self.work, n + str(time.time())))
+        for bad in ("0", "1", "-1", "x"):  # a holder that never dies would hold a slot forever
+            r = self.cli("enter", "--lane", "L", "--holder", bad)
+            self.assertEqual(r.returncode, 2, bad)
+            self.assertIn("a process id", r.stderr)
+
     def test_admin_commands_fail_loudly_with_the_log_path(self):
         blocker = self.write("not-a-dir2", "x")
         r = self.cli("pool", "set", "3", env={"CPU_GUARD_HOME": os.path.join(blocker, "sub")})

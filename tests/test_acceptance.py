@@ -185,7 +185,7 @@ class Acceptance(GuardCase):
         with open(CLI) as f:
             src = f.read()
         calls = [l.strip() for l in src.splitlines() if re.search(r"os\.kill\(|\.send_signal\(|\.terminate\(|\.kill\(\)|killpg", l)]
-        self.assertEqual(sorted(calls), sorted(["os.kill(int(pid), 0)", "child.send_signal(signum)"]), calls)
+        self.assertEqual(sorted(calls), sorted(["os.kill(pid, 0)", "child.send_signal(signum)"]), calls)
 
 
 if __name__ == "__main__":
