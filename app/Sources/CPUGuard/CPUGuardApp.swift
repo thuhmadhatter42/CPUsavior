@@ -41,41 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         GuardModel.shared.start()
         AgentsModel.shared.start()
         ConnectModel.shared.refresh()
-        Task { await CustomizeCenter.shared.refreshAll() }
-        if CommandLine.arguments.contains("--open-popover") {           // for screenshots and tests
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { c.showPopover() }
-        }
-        // Test seam: `--debug-set-cores <lane> <n>` runs the same model call the lane's stepper runs.
-        // Only with CPU_GUARD_CLI set (a fake or a scratch CLI), never against the live guard by accident.
-        let a = CommandLine.arguments
-        if let i = a.firstIndex(of: "--debug-set-cores"), a.indices.contains(i + 2), let n = Int(a[i + 2]),
-           ProcessInfo.processInfo.environment[House.cliEnv] != nil {
-            let lane = a[i + 1]
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { GuardModel.shared.setCores(lane, n) }
-        }
-        // Test seams for the Agents section, same rule (CPU_GUARD_CLI set): `--debug-gate <comm>` runs what "Gate this"
-        // runs after J confirms (no alert), `--debug-pool-auto` what the Auto button runs.
-        if let i = a.firstIndex(of: "--debug-gate"), a.indices.contains(i + 1),
-           ProcessInfo.processInfo.environment[House.cliEnv] != nil {
-            let comm = a[i + 1]
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) {
-                let m = AgentsModel.shared
-                if let ag = m.agents.first(where: { HotAdvice.make($0)?.comm == comm }), let adv = HotAdvice.make(ag) {
-                    m.gate(GateRequest(agent: ag, advice: adv))
-                } else {
-                    AppLog.shared.error("debug", "--debug-gate: no agent whose top group is \(comm)")
-                }
-            }
-        }
-        if a.contains("--debug-pool-auto"), ProcessInfo.processInfo.environment[House.cliEnv] != nil {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { GuardModel.shared.setPoolAuto() }
-        }
-        // Test seam: `--debug-open-customize <area>` = what a popover Customize button does (the house window must come up).
-        if let i = a.firstIndex(of: "--debug-open-customize"), a.indices.contains(i + 1),
-           ProcessInfo.processInfo.environment[House.cliEnv] != nil {
-            let area = a[i + 1]
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { CustomizeCenter.shared.open(area) }
-        }
+        // Customize reads its saved choices once at launch: the kit's .customizeSheet .task, in the house window.
     }
 
     func applicationWillTerminate(_ note: Notification) {
@@ -86,13 +52,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @MainActor
-final class StatusController: NSObject, NSPopoverDelegate {
+final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation {
     let model: GuardModel
     let updater = AppUpdater()                                             // update-check (inert without SUFeedURL)
     private var item: NSStatusItem!
     private let popover = NSPopover()
     private var label: NSHostingView<AnyView>!
     private var houseWindow: NSWindow!
+    private var sheetHost: SheetHost!
     private var settingsWindow: NSWindow?
     private var bag = Set<AnyCancellable>()
 
@@ -108,6 +75,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
             b.action = #selector(clicked(_:))
             b.sendAction(on: [.leftMouseUp, .rightMouseUp])
             let host = PassThroughHostingView(rootView: AnyView(StatusLabel(model: model, agents: AgentsModel.shared).accentRoot()))
+            host.sizeChanged = { [weak self] in self?.resize() }        // the label says when its width changed
             host.translatesAutoresizingMaskIntoConstraints = false
             b.addSubview(host)
             NSLayoutConstraint.activate([
@@ -118,7 +86,6 @@ final class StatusController: NSObject, NSPopoverDelegate {
             label = host
             b.setAccessibilityLabel(House.appName)
         }
-        model.$status.combineLatest(model.$error).receive(on: RunLoop.main).sink { [weak self] _, _ in self?.resize() }.store(in: &bag)
 
         popover.behavior = .transient
         popover.animates = false
@@ -131,18 +98,18 @@ final class StatusController: NSObject, NSPopoverDelegate {
         buildHouseWindow()
         NSApp.mainMenu = buildMainMenu()
         applyQuickKeys()
-        QuickKeys.shared.$overrides.receive(on: RunLoop.main).sink { [weak self] _ in
-            DispatchQueue.main.async { self?.applyQuickKeys() }
-        }.store(in: &bag)
+        // The kit's rule: apply after every change. objectWillChange fires before the change lands; one hop to the
+        // main queue and the new chords are in.
+        QuickKeys.shared.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.applyQuickKeys() }.store(in: &bag)
         observeSheets()
         updater.checkInBackgroundAtLaunch()
         AppLog.shared.info("app", "status item up")
     }
 
     private func resize() {
-        guard let label else { return }
-        let w = label.fittingSize.width
-        item.length = max(44, w + 8)
+        guard let label, let item else { return }
+        let w = max(44, label.fittingSize.width + 8)
+        if item.length != w { item.length = w }
     }
 
     // MARK: clicks
@@ -177,17 +144,17 @@ final class StatusController: NSObject, NSPopoverDelegate {
 
     // MARK: menus (the status menu and the main menu carry the same house items)
 
-    private func mi(_ title: String, _ action: Selector, qk: String? = nil, key: String = "", mods: NSEvent.ModifierFlags = []) -> NSMenuItem {
-        let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
-        i.keyEquivalentModifierMask = mods
-        i.target = self
+    /// One menu item. `qk`: its Quick Keys row, where its chord comes from (never a literal key). `own` false = the
+    /// responder chain handles it (Edit, Window, Hide). Enabled state: validateMenuItem, for both menus.
+    private func mi(_ title: String, _ action: Selector, qk: String? = nil, own: Bool = true) -> NSMenuItem {
+        let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        if own { i.target = self }
         if let qk { i.identifier = NSUserInterfaceItemIdentifier("qk.\(qk)") }
         return i
     }
 
     private func helpItems() -> [NSMenuItem] {
-        let logItem = NSMenuItem(title: "Log: \(Self.tildePath(AppLog.shared.fileURL.path))", action: nil, keyEquivalent: "")
-        logItem.isEnabled = false
+        let logItem = NSMenuItem(title: "Log: \(Self.tildePath(AppLog.shared.fileURL.path))", action: nil, keyEquivalent: "")   // no action: shown disabled
         return [
             mi("\(House.appName) Manual", #selector(openManual)),
             mi("What's New", #selector(openWhatsNew)),
@@ -201,14 +168,9 @@ final class StatusController: NSObject, NSPopoverDelegate {
         ]
     }
 
-    /// Connect / Disconnect. Both only on a click; each is disabled when it cannot do anything.
+    /// Connect / Disconnect. Both only on a click; validateMenuItem disables each when it cannot do anything.
     private func connectItems() -> [NSMenuItem] {
-        let st = ConnectModel.shared.state
-        let c = mi("Connect to Claude Code", #selector(connectClaude))
-        c.isEnabled = st.canConnect && !ConnectModel.shared.busy
-        let d = mi("Disconnect from Claude Code", #selector(disconnectClaude))
-        d.isEnabled = FileManager.default.fileExists(atPath: ConnectModel.shared.paths().installedCLI.path) && !ConnectModel.shared.busy
-        return [c, d]
+        [mi("Connect to Claude Code", #selector(connectClaude)), mi("Disconnect from Claude Code", #selector(disconnectClaude))]
     }
 
     func buildMenu() -> NSMenu {
@@ -216,10 +178,8 @@ final class StatusController: NSObject, NSPopoverDelegate {
         m.addItem(mi("Refresh Now", #selector(refreshNow), qk: "refresh"))
         m.addItem(.separator())
         m.addItem(mi("About \(House.appName)", #selector(about)))
-        let up = mi("Check for Updates…", #selector(checkUpdates))
-        up.isEnabled = updater.canCheck
-        m.addItem(up)
-        m.addItem(mi("Settings…", #selector(openSettings), key: ",", mods: .command))
+        m.addItem(mi("Check for Updates…", #selector(checkUpdates)))
+        m.addItem(mi("Settings…", #selector(openSettings), qk: "settings"))
         m.addItem(mi("Quick Keys", #selector(openQuickKeys), qk: QuickKeys.quickKeysID))
         m.addItem(mi("Customize…", #selector(openCustomize)))
         m.addItem(.separator())
@@ -232,20 +192,19 @@ final class StatusController: NSObject, NSPopoverDelegate {
         m.addItem(help)
         m.addItem(.separator())
         m.addItem(mi("Uninstall \(House.appName)…", #selector(openUninstall)))
-        m.addItem(mi("Quit \(House.appName)", #selector(quit), key: "q", mods: .command))
-        m.autoenablesItems = false
+        m.addItem(mi("Quit \(House.appName)", #selector(quit), qk: "quit"))
         QuickKeys.shared.apply(to: m)
         return m
     }
 
-    private func buildMainMenu() -> NSMenu {
+    func buildMainMenu() -> NSMenu {
         let main = NSMenu()
         let appItem = NSMenuItem(); main.addItem(appItem)
         let app = NSMenu(title: House.appName)
         app.addItem(mi("About \(House.appName)", #selector(about)))
         app.addItem(mi("Check for Updates…", #selector(checkUpdates)))
         app.addItem(.separator())
-        app.addItem(mi("Settings…", #selector(openSettings), key: ",", mods: .command))
+        app.addItem(mi("Settings…", #selector(openSettings), qk: "settings"))
         app.addItem(mi("Quick Keys", #selector(openQuickKeys), qk: QuickKeys.quickKeysID))
         app.addItem(mi("Refresh Now", #selector(refreshNow), qk: "refresh"))
         app.addItem(.separator())
@@ -253,26 +212,26 @@ final class StatusController: NSObject, NSPopoverDelegate {
         app.addItem(.separator())
         app.addItem(mi("Uninstall \(House.appName)…", #selector(openUninstall)))
         app.addItem(.separator())
-        app.addItem(NSMenuItem(title: "Hide \(House.appName)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"))
-        app.addItem(mi("Quit \(House.appName)", #selector(quit), key: "q", mods: .command))
+        app.addItem(mi("Hide \(House.appName)", #selector(NSApplication.hide(_:)), qk: "hide", own: false))
+        app.addItem(mi("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), qk: "hideOthers", own: false))
+        app.addItem(mi("Quit \(House.appName)", #selector(quit), qk: "quit"))
         appItem.submenu = app
 
         let editItem = NSMenuItem(); main.addItem(editItem)
         let edit = NSMenu(title: "Edit")
-        edit.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
-        let redo = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "z"); redo.keyEquivalentModifierMask = [.command, .shift]
-        edit.addItem(redo)
+        edit.addItem(mi("Undo", Selector(("undo:")), qk: "undo", own: false))
+        edit.addItem(mi("Redo", Selector(("redo:")), qk: "redo", own: false))
         edit.addItem(.separator())
-        edit.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
-        edit.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
-        edit.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
-        edit.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        edit.addItem(mi("Cut", #selector(NSText.cut(_:)), qk: "cut", own: false))
+        edit.addItem(mi("Copy", #selector(NSText.copy(_:)), qk: "copy", own: false))
+        edit.addItem(mi("Paste", #selector(NSText.paste(_:)), qk: "paste", own: false))
+        edit.addItem(mi("Select All", #selector(NSText.selectAll(_:)), qk: "selectAll", own: false))
         editItem.submenu = edit
 
         let winItem = NSMenuItem(); main.addItem(winItem)
         let win = NSMenu(title: "Window")
-        win.addItem(NSMenuItem(title: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
-        win.addItem(NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
+        win.addItem(mi("Close Window", #selector(NSWindow.performClose(_:)), qk: "closeWindow", own: false))
+        win.addItem(mi("Minimize", #selector(NSWindow.performMiniaturize(_:)), qk: "minimize", own: false))
         winItem.submenu = win
         NSApp.windowsMenu = win
 
@@ -286,6 +245,18 @@ final class StatusController: NSObject, NSPopoverDelegate {
 
     private func applyQuickKeys() {
         if let m = NSApp.mainMenu { QuickKeys.shared.apply(to: m) }
+    }
+
+    // MARK: what each menu item can do now: ONE place, for the status menu and the app menu (both auto-enable)
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        let c = ConnectModel.shared
+        switch item.action {
+        case #selector(checkUpdates): return updater.canCheck
+        case #selector(connectClaude): return c.state.canConnect && !c.busy
+        case #selector(disconnectClaude): return FileManager.default.fileExists(atPath: c.paths().installedCLI.path) && !c.busy
+        default: return true
+        }
     }
 
     // MARK: actions
@@ -380,8 +351,10 @@ final class StatusController: NSObject, NSPopoverDelegate {
         w.appearance = NSAppearance(named: .darkAqua)
         w.backgroundColor = Accent.base.nsColor
         houseWindow = w
+        sheetHost = SheetHost(window: w)
     }
 
+    /// The window first, then the sheet on the next turn: SwiftUI does not present a sheet on a hidden window.
     private func presentSheet(_ open: @escaping () -> Void) {
         popover.performClose(nil)
         showHouseWindow()
@@ -396,7 +369,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
     }
 
     /// A sheet opened from inside the popover (a Customize button, the Report button) brings the house window up;
-    /// when the last sheet closes, the window goes away again.
+    /// when the last sheet has ended, the window goes away again (SheetHost).
     private func observeSheets() {
         let anyOpen = Publishers.CombineLatest4(
             ReportCenter.shared.$showing, UninstallCenter.shared.$showing,
@@ -406,14 +379,8 @@ final class StatusController: NSObject, NSPopoverDelegate {
             .removeDuplicates()
         anyOpen.receive(on: RunLoop.main).sink { [weak self] open in
             guard let self else { return }
-            if open {
-                if !self.houseWindow.isVisible { self.popover.performClose(nil); self.showHouseWindow() }
-            } else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                    guard let self, self.houseWindow.attachedSheet == nil else { return }
-                    self.houseWindow.orderOut(nil)
-                }
-            }
+            self.sheetHost.set(wanted: open)
+            if open, !self.houseWindow.isVisible { self.popover.performClose(nil); self.showHouseWindow() }
         }.store(in: &bag)
     }
 
@@ -487,6 +454,35 @@ struct StatusLabel: View {
     }
 }
 
+/// The house window shows only while a house sheet is wanted or still on it. It goes away when the last sheet has
+/// ENDED (NSWindow.didEndSheetNotification), never after a guessed animation time: the flag drops first and the
+/// sheet ends a few hundred ms later, later still on a busy Mac (observed: flag false, then didEnd 0.26 s on).
+@MainActor
+final class SheetHost {
+    let window: NSWindow
+    private(set) var wanted = false
+    private var token: NSObjectProtocol?
+
+    init(window: NSWindow) {
+        self.window = window
+        token = NotificationCenter.default.addObserver(forName: NSWindow.didEndSheetNotification, object: window, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.closeIfDone() }
+        }
+    }
+
+    deinit { if let token { NotificationCenter.default.removeObserver(token) } }
+
+    func set(wanted: Bool) {
+        self.wanted = wanted
+        closeIfDone()
+    }
+
+    private func closeIfDone() {
+        guard !wanted, window.attachedSheet == nil, window.isVisible else { return }
+        window.orderOut(nil)
+    }
+}
+
 /// The house window's own face (seen behind a sheet): the name and the version.
 struct HouseHost: View {
     @ObservedObject var model: GuardModel
@@ -500,7 +496,13 @@ struct HouseHost: View {
     }
 }
 
-/// The status-bar label must not eat the button's clicks.
+/// The status-bar label must not eat the button's clicks, and it says when its width changed (the status item's
+/// length follows the label as drawn, not a guess made when the status changed).
 final class PassThroughHostingView<Content: View>: NSHostingView<Content> {
+    var sizeChanged: (() -> Void)?
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func invalidateIntrinsicContentSize() {
+        super.invalidateIntrinsicContentSize()
+        sizeChanged?()
+    }
 }
