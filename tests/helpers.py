@@ -35,13 +35,17 @@ def py_bin_dir():
     return _PYBIN[0]
 
 
-def load_cli_module():
-    loader = importlib.machinery.SourceFileLoader("cpu_guard_under_test", CLI)
-    spec = importlib.util.spec_from_loader("cpu_guard_under_test", loader)
+def load_module(path, name):
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    spec = importlib.util.spec_from_loader(name, loader)
     mod = importlib.util.module_from_spec(spec)
     sys.dont_write_bytecode = True
     loader.exec_module(mod)
     return mod
+
+
+def load_cli_module():
+    return load_module(CLI, "cpu_guard_under_test")
 
 
 def validate(inst, schema, path="$"):

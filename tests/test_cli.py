@@ -56,6 +56,7 @@ class Surface(GuardCase):
         s = self.status()
         self.assertEqual(validate(s, schema()), [], s)
         self.assertEqual(set(s), set(sample))
+        self.assertEqual(set(s), set(schema()["properties"]))  # every key sent is in the schema, every schema key is sent
         self.assertEqual(set(s["running"][0]), set(sample["running"][0]))
         self.assertEqual(set(s["queue"][0]), set(sample["queue"][0]))
         self.assertEqual(set(s["lanes"][0]), set(sample["lanes"][0]))
@@ -74,6 +75,15 @@ class Surface(GuardCase):
         self.assertIn(os.path.join(self.home, "logs", "cpu-guard.log"), t)
         self.assertIn(os.path.join(self.home, "logs", "door-errors.log"), t)
 
+    def test_status_sends_the_lane_default_the_engine_uses(self):
+        # the app copied DEFAULT_CORES = 4 because status did not send it: two owners of one number
+        d = self.status()["default_cores"]
+        h = self.holder()
+        self.cli("enter", "--lane", "Fresh", "--holder", str(h.pid))
+        self.assertEqual(self.status()["lanes"][0]["cores"], d)
+        cg = helpers.load_cli_module()
+        self.assertEqual(d, cg.LANE_DEFAULTS["cores"])
+
     def test_lane_and_pool_admin(self):
         self.assertEqual(self.cli("pool", "set", "6").returncode, 0)
         self.assertEqual(self.status()["pool"], 6)
@@ -85,9 +95,9 @@ class Surface(GuardCase):
         self.assertEqual((lane["cores"], lane["priority"], lane["door"]), (2, "low", "open"))
         self.assertEqual(self.cli("lane", "rm", "X").returncode, 0)
         self.assertEqual(self.status()["lanes"], [])
-        self.assertEqual(self.cli("pool", "set", "default").returncode, 0)
+        self.assertEqual(self.cli("pool", "set", "auto").returncode, 0)
         self.assertGreaterEqual(self.status()["pool"], 1)
-        for bad in (["pool", "set", "0"], ["pool", "set", "x"], ["lane", "set", "X", "--cores", "0"],
+        for bad in (["pool", "set", "0"], ["pool", "set", "x"], ["pool", "set", "default"], ["lane", "set", "X", "--cores", "0"],
                     ["lane", "set", "X", "--priority", "urgent"], ["lane", "set", "X", "--door", "ajar"], ["lane", "rm", "nope"]):
             self.assertNotEqual(self.cli(*bad).returncode, 0, bad)
         for line in ("pool set", "lane set X"):
@@ -183,6 +193,46 @@ class EnterLeave(GuardCase):
         self.assertEqual(self.status()["queue"], [])
         self.assertEqual(len(self.status()["running"]), 1)  # the holder's slot is untouched
 
+    def test_a_cancel_before_the_line_is_a_cancel_too(self):
+        # Ctrl-C while enter is still working out the lane: before, KeyboardInterrupt fell into the fail-open
+        # branch (print nothing, exit 0) and the shell ran the job ungated
+        cg = helpers.load_cli_module()
+        saved = dict((s, signal.getsignal(s)) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP))
+        real = cg.resolve_lane
+
+        def interrupted_lane(explicit=None, cwd=None):
+            os.kill(os.getpid(), signal.SIGINT)  # our own test process, a cancel arriving mid-lookup
+            return real(explicit, cwd)
+        cg.resolve_lane = interrupted_lane
+        out = []
+        real_write = cg.sys.stdout.write
+        os.environ["CPU_GUARD_HOME"] = self.home
+        try:
+            cg.sys.stdout.write = out.append
+            args = cg.build_parser().parse_args(["enter", "--lane", "L", "--holder", str(self.holder().pid)])
+            rc = cg.cmd_enter(args)
+        finally:
+            cg.sys.stdout.write = real_write
+            os.environ.pop("CPU_GUARD_HOME", None)
+            for s, h in saved.items():
+                signal.signal(s, h)
+        self.assertEqual((rc, "".join(out)), (130, "exit 130\n"))
+        self.assertEqual(self.status()["queue"] + self.status()["running"], [])
+
+    def test_default_holder_never_guesses(self):
+        cg = helpers.load_cli_module()
+
+        def broken(pid):
+            raise OSError("ps failed")
+        cg._ps_parent = broken
+        with self.assertRaises(OSError):
+            cg.default_holder()
+
+    def test_who_comes_from_the_flag_only(self):
+        h = self.holder()
+        self.cli("enter", "--lane", "L", "--holder", str(h.pid), env={"CPU_GUARD_WHO": "fromenv"})
+        self.assertEqual(self.status()["running"][0]["who"], "")
+
 
 class FailOpen(GuardCase):
     def test_enter_prints_nothing_and_exits_0_when_the_home_is_unusable(self):
@@ -215,6 +265,59 @@ class FailOpen(GuardCase):
             json.dump({"running": "nope", "queue": []}, f)
         self.assertEqual(self.status()["running"], [])
         self.assertTrue([n for n in os.listdir(self.home) if n.startswith("state.json.corrupt-")])
+
+    def test_a_wrong_value_is_a_corrupt_file_never_a_quiet_default(self):
+        # hand-edited values the one writer never writes: before, each read as its default and the file kept the lie
+        for cfg, why in (({"lanes": {"X": {"cores": "8"}}}, "lane 'X' cores"), ({"lanes": {"X": {"door": "ajar"}}}, "lane 'X' door"),
+                         ({"lanes": {"X": {"priority": "urgent"}}}, "lane 'X' priority"), ({"pool": 0}, "pool 0"),
+                         ({"pool": True}, "pool True"), ({"load_limit": 0.2}, "load_limit 0.2"), ({"rule_seq": "3"}, "rule_seq")):
+            with open(os.path.join(self.home, "config.json"), "w") as f:
+                json.dump(cfg, f)
+            s = self.status()
+            self.assertEqual(s["lanes"], [], cfg)
+            self.assertIn(why, self.log_text())
+            aside = [n for n in os.listdir(self.home) if n.startswith("config.json.corrupt-")]
+            self.assertTrue(aside, cfg)
+            for n in aside:
+                os.rename(os.path.join(self.home, n), os.path.join(self.work, n + str(time.time())))
+        # absent keys are defaults, not errors
+        with open(os.path.join(self.home, "config.json"), "w") as f:
+            json.dump({"lanes": {"X": {"cores": 2}}}, f)
+        self.assertEqual(self.status()["lanes"][0], {"name": "X", "cores": 2, "priority": "normal", "door": "open", "running": 0, "waiting": 0})
+
+    def test_a_state_entry_missing_a_field_is_corrupt_never_counted_as_zero(self):
+        # a running job with no cores used to count as 0 cores (its slot quietly free for someone else)
+        live = self.holder().pid
+        entry = {"ticket": "t-1", "seq": 1, "lane": "A", "who": "", "label": "", "pids": [live], "since": "x", "since_ts": 1.0}
+        for e, why in ((entry, "cores None"), (dict(entry, cores=4, pids=[0]), "pids/cores"), (dict(entry, cores=4, who=None), "who None")):
+            with open(os.path.join(self.home, "state.json"), "w") as f:
+                json.dump({"version": 1, "seq": 1, "running": [e], "queue": []}, f)
+            s = self.status()
+            self.assertEqual((s["running"], s["cores_in_use"]), ([], 0), e)
+            self.assertIn(why, self.log_text())
+            for n in [n for n in os.listdir(self.home) if n.startswith("state.json.corrupt-")]:
+                os.rename(os.path.join(self.home, n), os.path.join(self.work, n + str(time.time())))
+        for bad in ("0", "1", "-1", "x"):  # a holder that never dies would hold a slot forever
+            r = self.cli("enter", "--lane", "L", "--holder", bad)
+            self.assertEqual(r.returncode, 2, bad)
+            self.assertIn("a process id", r.stderr)
+
+    def test_a_house_log_that_cannot_open_is_said_out_loud_and_gating_goes_on(self):
+        # before: _NullLog swallowed it (houselog missing, logs folder unusable) and every line was lost in silence
+        with open(os.path.join(self.home, "logs"), "w") as f:
+            f.write("not a folder")
+        h = self.holder()
+        r = self.cli("enter", "--lane", "L", "--holder", str(h.pid))
+        self.assertIn("export CPU_GUARD_TICKET=", r.stdout)  # still gated
+        self.assertIn("house log unavailable", r.stderr)
+        self.assertEqual(len(self.status()["running"]), 1)
+        kit = os.path.join(self.work, "kit")
+        os.makedirs(os.path.join(kit, "bin"))
+        shutil.copy(os.path.join(helpers.ROOT, "bin", "cpu-guard"), os.path.join(kit, "bin", "cpu-guard"))
+        r = subprocess.run([PY, os.path.join(kit, "bin", "cpu-guard"), "pool", "set", "3"], capture_output=True, text=True,
+                           env=dict(os.environ, CPU_GUARD_HOME=os.path.join(self.work, "home2")))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("houselog.py is not beside the CLI", r.stderr)
 
     def test_admin_commands_fail_loudly_with_the_log_path(self):
         blocker = self.write("not-a-dir2", "x")

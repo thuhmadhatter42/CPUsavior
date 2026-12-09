@@ -123,6 +123,23 @@ class Install(GuardCase):
         r = self.sh("uninstall.sh")  # nothing left to do: still clean
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_uninstall_without_python_changes_nothing(self):
+        # before: the settings edit was skipped in silence and the files were trashed anyway, leaving a hook entry
+        # that points every Bash call at a file in the Trash
+        self.sh("install.sh")
+        before = self.settings_json()
+        tools = os.path.join(self.work, "tools")
+        os.makedirs(tools)
+        for t in ("cat", "date", "dirname", "basename", "mkdir", "mv"):
+            os.symlink(shutil.which(t), os.path.join(tools, t))
+        self.e["PATH"] = tools
+        r = subprocess.run(["/bin/sh", os.path.join(ROOT, "uninstall.sh")], capture_output=True, text=True, env=self.e)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("python3 not found", r.stderr)
+        self.assertEqual(self.settings_json(), before)
+        self.assertTrue(os.path.exists(os.path.join(self.claude, "hooks", "cpu-guard-door")))
+        self.assertEqual(os.listdir(self.trash), [])
+
     def test_uninstall_all_trashes_the_data_too(self):
         self.sh("install.sh")
         r = self.sh("uninstall.sh", "--all")

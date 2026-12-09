@@ -59,9 +59,16 @@ class PoolMath(GuardCase):
         self.assertEqual(self.pool(4, 1), 1)         # floor(0.5) = 0, never below 1
         self.assertEqual(self.pool(16, 33.9), 16)    # floor(33.9 / 2) = 16
 
-    def test_unreadable_ram_falls_back_to_logical_cpus(self):
-        with SysctlEnv(self, "hw.logicalcpu=6"):
-            self.assertEqual(cg.default_pool(), 6)
+    def test_unreadable_hardware_numbers_are_an_error_never_a_guess(self):
+        # RAM unreadable used to mean pool = logical CPUs; logical CPUs unreadable, os.cpu_count() or 4
+        for fake, missing in (("hw.logicalcpu=6", "hw.memsize"), ("hw.memsize=%d" % (64 << 30), "hw.logicalcpu")):
+            with SysctlEnv(self, fake):
+                with self.assertRaises(cg.GuardError) as ctx:
+                    cg.default_pool()
+                self.assertIn(missing, str(ctx.exception))
+        r = self.cli("status", "--json", env={"CPU_GUARD_FAKE_SYSCTL": "hw.logicalcpu=6"})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("hw.memsize could not be read", r.stderr)
 
     def test_explicit_pool_wins_and_auto_clears_it(self):
         self.assertEqual(self.pool(10, 32, {"pool": 3, "lanes": {}}), 3)
@@ -79,7 +86,7 @@ class PoolMath(GuardCase):
         self.cli("pool", "set", "5", env=env)
         self.assertEqual(self.cli("pool", "set", "auto", env=env).returncode, 0)  # set auto = the same thing
         self.assertEqual(json.loads(self.cli("status", "--json", env=env).stdout)["pool_mode"], "auto")
-        self.assertEqual(self.cli("pool", "set", "default", env=env).returncode, 0)  # old spelling still works
+        self.assertEqual(self.cli("pool", "set", "default", env=env).returncode, 2)  # one spelling: auto (0.1.0's "default" is gone)
 
 
 class LoadGate(GuardCase):
@@ -145,8 +152,18 @@ class LoadGate(GuardCase):
             self.assertIsNone(self.head(c, st, 5.0))
             c["load_limit"] = 12.5
             self.assertEqual(cg.load_limit(c), 12.5)
-            c["load_limit"] = 0.2  # nonsense falls back to auto
-            self.assertEqual(cg.load_limit(c), 5)
+            with self.assertRaises(ValueError):  # nonsense never reads as auto: the file is refused at load
+                cg._check_config({"load_limit": 0.2})
+
+    def test_one_load_reading_for_admission_status_and_procs(self):
+        # status shows the very load the line is judged by (it read os.getloadavg a second time, so a fake never showed)
+        for env in ({"CPU_GUARD_FAKE_LOAD": "50"}, {"CPU_GUARD_FAKE_LOAD": "50", "CPU_GUARD_FAKE_PS": self.write("ps.txt", "1 0 0.0 100 1:00 launchd\t/sbin/launchd")}):
+            out = self.cli("procs" if "CPU_GUARD_FAKE_PS" in env else "status", "--json", env=env).stdout
+            self.assertEqual(json.loads(out)["load"], [50.0, 50.0, 50.0], out)
+        # a fake that is not a number is a broken setup: it fails loud, never a quiet switch to the real load
+        r = self.cli("status", "--json", env={"CPU_GUARD_FAKE_LOAD": "lots"})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("could not convert", r.stderr)
 
     def test_set_load_cli(self):
         env = {"CPU_GUARD_FAKE_SYSCTL": fake_sysctl(10, 32)}

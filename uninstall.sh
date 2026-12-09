@@ -21,6 +21,9 @@ SETTINGS=${CPU_GUARD_SETTINGS:-$CLAUDE_DIR/settings.json}
 GUARD_HOME=${CPU_GUARD_HOME:-$HOME/.cpu-guard}
 STAMP=$(date +%Y%m%d-%H%M%S)
 PY=$(command -v python3 || true)
+# The hook entry comes out of settings.json with python3, as install.sh put it in. Without it, stop before any change:
+# trashing the files but leaving the entry would point every Bash call at a hook that is gone.
+[ -n "$PY" ] || { echo "uninstall: python3 not found; nothing changed" >&2; exit 1; }
 TRASH=${CPU_GUARD_TRASH:-}
 if [ -z "$TRASH" ]; then
   for t in /usr/bin/trash /usr/local/bin/trash; do
@@ -38,7 +41,7 @@ move_to_trash() {
 }
 [ -n "$TRASH" ] || TRASH=move_to_trash
 
-if [ -f "$SETTINGS" ] && [ -n "$PY" ]; then
+if [ -f "$SETTINGS" ]; then
   mkdir -p "$CLAUDE_DIR/archive"
   BACKUP="$CLAUDE_DIR/archive/$(basename "$SETTINGS").$STAMP-before-cpu-guard-uninstall"
   "$PY" - "$SETTINGS" "$BACKUP" <<'PYEOF'

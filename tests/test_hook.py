@@ -170,10 +170,32 @@ class Fixtures(DoorCase):
         label = line.split("--label ", 1)[1].split(")")[0]
         self.assertLessEqual(len(label), 62)
 
+    def test_the_classifier_is_the_only_heavy_list(self):
+        # a kind added to the classifier is gated with no second list to keep in step (there was a pre-filter regex)
+        import io
+        import sys
+        door = helpers.load_module(os.path.join(ROOT, "hooks", "cpu-guard-door.py"), "door_one_list")
+        builtin = door._classify_builtin
+        door._classify_builtin = lambda seg, i, cdpath=None: (door._builtin("zzqq", i, i) if seg[i].val == "zzqq" else builtin(seg, i, cdpath))
+        saved = sys.stdin, os.environ.get("CPU_GUARD_HOME")
+        try:
+            os.environ["CPU_GUARD_HOME"] = self.home
+            sys.stdin = io.StringIO(json.dumps({"tool_name": "Bash", "session_id": SESSION, "cwd": self.work, "tool_input": {"command": "zzqq all"}}))
+            out = door.run()
+        finally:
+            sys.stdin = saved[0]
+            if saved[1] is None:
+                os.environ.pop("CPU_GUARD_HOME", None)
+            else:
+                os.environ["CPU_GUARD_HOME"] = saved[1]
+        self.assertIsNotNone(out)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertTrue(out["hookSpecificOutput"]["permissionDecisionReason"].endswith(" && zzqq all"))
+
     def test_not_a_bash_call_is_ignored(self):
-        data = {"tool_name": "Read", "tool_input": {"command": "make"}}
-        r = self.door("x", stdin=json.dumps(data))
-        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        for data in ({"tool_name": "Read", "tool_input": {"command": "make"}}, {"tool_input": {"command": "make"}}):
+            r = self.door("x", stdin=json.dumps(data))
+            self.assertEqual((r.returncode, r.stdout), (0, ""), data)
 
 
 class LineLength(DoorCase):
@@ -228,6 +250,58 @@ class Lanes(DoorCase):
             line, _ = self.gated("make", cwd=cwd)
             self.assertEqual(self.lane_of(line), "bigrepo", cwd)
 
+    def test_the_lane_needs_no_git_process(self):
+        # the lane is read from git's own files: no git on PATH (or a git too slow under load) gives the same answer
+        repo = os.path.join(self.work, "bigrepo")
+        os.makedirs(repo)
+        self.git(repo, "init")
+        self.git(repo, "commit", "--allow-empty", "-m", "i")
+        wt = os.path.join(self.work, "bigrepo-wt-fix")
+        self.git(repo, "worktree", "add", wt, "-b", "fix")
+        sub = os.path.join(wt, "deep")
+        os.makedirs(sub)
+        for cwd in (repo, wt, sub):
+            line, _ = self.gated("make", cwd=cwd, path=helpers.py_bin_dir())
+            self.assertEqual(self.lane_of(line), "bigrepo", cwd)
+
+    def test_derive_lane_reads_gits_files(self):
+        cli = helpers.load_cli_module()
+        plain = os.path.join(self.work, "plain")
+        os.makedirs(plain)
+        self.assertEqual(cli.derive_lane(plain), "plain")
+        self.assertEqual(cli.derive_lane("/"), "default")
+        # a submodule: .git is a file naming <super>/.git/modules/<name>, with no commondir
+        os.makedirs(os.path.join(self.work, "super", ".git", "modules", "widget"))
+        sm = os.path.join(self.work, "super", "widget")
+        os.makedirs(sm)
+        with open(os.path.join(sm, ".git"), "w") as f:
+            f.write("gitdir: ../.git/modules/widget\n")
+        self.assertEqual(cli.derive_lane(sm), "widget")
+        # a linked worktree: gitdir/commondir points at the main repo's .git
+        wt_gitdir = os.path.join(self.work, "main.git", "worktrees", "x")
+        os.makedirs(wt_gitdir)
+        with open(os.path.join(wt_gitdir, "commondir"), "w") as f:
+            f.write("../..\n")
+        wt = os.path.join(self.work, "main-wt-x")
+        os.makedirs(os.path.join(wt, "a"))
+        with open(os.path.join(wt, ".git"), "w") as f:
+            f.write("gitdir: %s\n" % wt_gitdir)
+        self.assertEqual(cli.derive_lane(os.path.join(wt, "a")), "main")
+        # a bare repo is its own git folder (git rev-parse gives the same)
+        bare = os.path.join(self.work, "store.git")
+        self.git(self.work, "init", "--bare", bare)
+        self.assertEqual(cli.derive_lane(bare), "store")
+        # a .git file that is not a gitdir line is a broken repo: it raises (the door then logs and passes)
+        bad = os.path.join(self.work, "bad")
+        os.makedirs(bad)
+        with open(os.path.join(bad, ".git"), "w") as f:
+            f.write("nonsense\n")
+        with self.assertRaises(cli.GuardError):
+            cli.derive_lane(bad)
+        # resolve_lane: an explicit or env name wins; blank means derive
+        self.assertEqual(cli.resolve_lane("forced", plain), "forced")
+        self.assertEqual(cli.resolve_lane("  ", plain), "plain")
+
     def test_env_overrides_the_lane(self):
         line, _ = self.gated("make", env={"CPU_GUARD_LANE": "forced"})
         self.assertEqual(self.lane_of(line), "forced")
@@ -254,26 +328,32 @@ class FailOpen(DoorCase):
         r = self.door("make", path="/nonexistent")
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
 
-    def test_corrupt_state_passes_the_command_logs_and_heals(self):
+    def corrupt_still_gates_and_enter_heals(self, name, text):
         os.makedirs(self.home, exist_ok=True)
-        with open(os.path.join(self.home, "state.json"), "w") as f:
-            f.write('{"running": [broken')
-        r = self.door("make -j8")
-        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        path = os.path.join(self.home, name)
+        with open(path, "w") as f:
+            f.write(text)
+        line, h = self.gated("make -j8")  # an unreadable line never opens the door
+        self.assertIn("could not be read", h["additionalContext"])
         err = self.log_text("door-errors.log")
         self.assertIn("could not read the line", err)
-        self.assertIn("state.json is corrupt", err)
-        self.assertLess(r.elapsed, 1.0)
-        self.gated("make -j8")  # healed: the next one is gated again
+        self.assertIn("%s is corrupt" % name, err)
+        with open(path) as f:
+            self.assertEqual(f.read(), text, "the door never writes or moves a file")
+        self.assertEqual([n for n in os.listdir(self.home) if ".corrupt-" in n], [])
+        # the gated command's enter (the one writer) moves it aside and lets the job in
+        r = self.cli("enter", "--lane", "L", "--holder", str(self.holder().pid))
+        self.assertIn("CPU_GUARD_TICKET=t-1", r.stdout, r.stderr)
+        self.assertEqual(len([n for n in os.listdir(self.home) if n.startswith(name + ".corrupt-")]), 1)
+        _, h = self.gated("make")  # and the door reads the line again
+        self.assertIn("4 cores, one job at a time", h["permissionDecisionReason"])
+        self.assertIn("0 ahead now", h["additionalContext"])
 
-    def test_corrupt_config_passes_the_command_logs_and_heals(self):
-        os.makedirs(self.home, exist_ok=True)
-        with open(os.path.join(self.home, "config.json"), "w") as f:
-            f.write("]]]")
-        r = self.door("make")
-        self.assertEqual((r.returncode, r.stdout), (0, ""))
-        self.assertIn("config.json is corrupt", self.log_text("door-errors.log"))
-        self.gated("make")
+    def test_corrupt_state_still_gates_logs_and_the_door_never_heals(self):
+        self.corrupt_still_gates_and_enter_heals("state.json", '{"running": [broken')
+
+    def test_corrupt_config_still_gates_logs_and_the_door_never_heals(self):
+        self.corrupt_still_gates_and_enter_heals("config.json", "]]]")
 
     def test_garbage_input_passes_and_is_logged(self):
         r = self.door("x", stdin="this is not json")
@@ -283,9 +363,44 @@ class FailOpen(DoorCase):
         self.assertEqual((r.returncode, r.stdout), (0, ""))
 
     def test_missing_cli_passes_and_is_logged(self):
-        r = self.door("make", env={"CPU_GUARD_CLI": "/no/such/cpu-guard", "CPU_GUARD_HOME": self.home})
-        # the repo copy beside the hook is found as the fallback, so this is a normal deny
-        self.assertIsNotNone(r.out)
+        lone = os.path.join(self.work, "lone", "hooks")  # the hook with no CLI beside it, in neither layout
+        os.makedirs(lone)
+        for f in ("cpu-guard-door", "cpu-guard-door.py"):
+            shutil.copy(os.path.join(ROOT, "hooks", f), lone)
+        data = {"tool_name": "Bash", "session_id": SESSION, "cwd": self.work, "tool_input": {"command": "make"}}
+        r = subprocess.run(["/bin/sh", os.path.join(lone, "cpu-guard-door")], input=json.dumps(data), capture_output=True, text=True, env=self.env)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        err = self.log_text("door-errors.log")
+        self.assertIn("cpu-guard CLI not found beside the hook", err)
+        self.assertIn("house log unavailable", err)
+
+    def test_the_cli_is_the_one_beside_the_hook_never_an_env_override(self):
+        other = self.write("other-cli", "#!/bin/sh\nexit 0\n", 0o755)
+        line, _ = self.gated("make", env={"CPU_GUARD_CLI": other})
+        self.assertNotIn(other, line)
+        self.assertIn(os.path.join("bin", "cpu-guard") + " enter", line)
+
+    def test_door_errors_go_through_the_house_log(self):
+        with open(os.path.join(self.home, "config.json"), "w") as f:
+            json.dump({"rules": ["garbage"]}, f)
+        self.passes("echo hi")
+        line = [l for l in self.log_text("door-errors.log").splitlines() if "malformed" in l][0]
+        # houselog's line: local time with milliseconds and a colon offset, then the level
+        self.assertRegex(line, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d ERROR door: rule #0 is malformed")
+
+    def test_door_and_cli_agree_on_the_data_folder(self):
+        door = helpers.load_module(os.path.join(ROOT, "hooks", "cpu-guard-door.py"), "door_home")
+        cli = helpers.load_cli_module()
+        saved = os.environ.get("CPU_GUARD_HOME")
+        try:
+            os.environ["CPU_GUARD_HOME"] = self.home
+            self.assertEqual(door.guard_home(), cli.guard_home())
+            os.environ.pop("CPU_GUARD_HOME")
+            self.assertEqual(door.guard_home(), cli.guard_home())
+            self.assertEqual(door.guard_home(), os.path.expanduser("~/.cpu-guard"))
+        finally:
+            if saved is not None:
+                os.environ["CPU_GUARD_HOME"] = saved
 
     def test_unwritable_home_passes_the_command(self):
         blocker = self.write("blocker", "x")

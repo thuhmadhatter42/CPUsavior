@@ -10,6 +10,7 @@ matching a custom rule in config.json "rules", kind custom) is denied with the e
 Never blocks a session on its own failure: any error is logged to $CPU_GUARD_HOME/logs/door-errors.log
 and the hook exits 0 with no output, so the command goes through ungated. Python 3.9+, stdlib only.
 """
+import collections
 import fnmatch
 import importlib.machinery
 import importlib.util
@@ -24,6 +25,12 @@ import time
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+def guard_home():
+    """The guard's data folder. Same rule as the CLI's guard_home() (a test holds them equal): the door reads
+    config.json for custom rules before it loads the CLI, so plain Bash calls never pay the ~30 ms CLI load."""
+    return os.environ.get("CPU_GUARD_HOME") or os.path.expanduser("~/.cpu-guard")
 
 # --------------------------------------------------------------------------------------------
 # tokenizer: words with their spans in the original text. Quotes, heredoc bodies, comments never
@@ -355,12 +362,15 @@ def valid_rules(raw, log=None):
 
 
 def read_rules(log=None):
-    """The valid custom rules from $CPU_GUARD_HOME/config.json. Any trouble -> [] and a log line."""
-    home = os.environ.get("CPU_GUARD_HOME") or os.path.expanduser("~/.cpu-guard")
+    """The valid custom rules from config.json, read only. No file = no rules; any other trouble -> [] and a log line."""
     try:
-        with open(os.path.join(home, "config.json")) as f:
+        with open(os.path.join(guard_home(), "config.json")) as f:
             txt = f.read()
-    except (IOError, OSError):
+    except FileNotFoundError:
+        return []
+    except (IOError, OSError) as e:
+        if log:
+            log("config.json unreadable for rules (%s: %s); custom rules off" % (type(e).__name__, e))
         return []
     try:
         if not txt.strip():
@@ -394,15 +404,34 @@ def custom_rule(name, text, rules):
     return None
 
 
+def gate_rule_name(kind, rule):
+    """The rule that gates a command, as procs names it: builtin:<kind>, or custom:<rule id> when a custom rule matched."""
+    return ("custom:%s" % rule["id"]) if rule is not None else ("builtin:%s" % kind)
+
+
+class Hit(collections.namedtuple("Hit", "kind tool sub rule")):
+    """One heavy command: kind (make, waf, browser, ..., custom), tool / sub = indexes into the segment
+    (where -j edits go), rule = the custom rule that matched (None for a built-in)."""
+    __slots__ = ()
+
+    def gate_rule(self):
+        return gate_rule_name(self.kind, self.rule)
+
+
 def classify(seg, i, cdpath=None, rules=None):
-    """-> (kind, tool_idx, sub_idx) when seg[i:] is a heavy command, else None. Indexes are into seg.
-    rules = valid custom rules; a command matching one is kind "custom" (after the built-ins)."""
+    """-> Hit when seg[i:] is a heavy command, else None. Indexes are into seg.
+    rules = valid custom rules; a command matching one is kind "custom" (after the built-ins), and the Hit carries it."""
     hit = _classify_builtin(seg, i, cdpath)
     if hit is None and rules:
         vals = [t.val for t in seg[i:]]
-        if vals and custom_rule(os.path.basename(vals[0]), " ".join(vals), rules):
-            return ("custom", i, i)
+        r = custom_rule(os.path.basename(vals[0]), " ".join(vals), rules) if vals else None
+        if r is not None:
+            return Hit("custom", i, i, r)
     return hit
+
+
+def _builtin(kind, tool, sub):
+    return Hit(kind, tool, sub, None)
 
 
 def _classify_builtin(seg, i, cdpath=None):
@@ -412,38 +441,38 @@ def _classify_builtin(seg, i, cdpath=None):
     name = os.path.basename(vals[0])
     args = vals[1:]
     if _browser_job(name, args, cdpath):
-        return ("browser", i, i)
-    if re.fullmatch(r"python[0-9.]*", name) and args and os.path.basename(args[0]) == "waf":
-        return ("waf", i + 1, i + 1) if not any(a in LIGHT["waf"] for a in args[1:]) else None
+        return _builtin("browser", i, i)
+    if PYTHON.match(name) and args and os.path.basename(args[0]) == "waf":
+        return _builtin("waf", i + 1, i + 1) if not any(a in LIGHT["waf"] for a in args[1:]) else None
     if name in ("sh", "bash", "zsh") and args and not args[0].startswith("-") and fnmatch.fnmatch(os.path.basename(args[0]), "build*.sh"):
-        return ("script", i + 1, i + 1)
+        return _builtin("script", i + 1, i + 1)
     if name in ("make", "gmake"):
-        return None if any(a in LIGHT["make"] for a in args) else ("make", i, i)
+        return None if any(a in LIGHT["make"] for a in args) else _builtin("make", i, i)
     if name in ("ninja", "waf", "xcodebuild", "ctest"):
-        return None if any(a in LIGHT[name] for a in args) else (name, i, i)
+        return None if any(a in LIGHT[name] for a in args) else _builtin(name, i, i)
     if name == "swift":
-        return ("swift", i, i + 1) if args and args[0] in ("build", "test") else None
+        return _builtin("swift", i, i + 1) if args and args[0] in ("build", "test") else None
     if name == "cargo":
         k = 0
         while k < len(args) and args[k].startswith("+"):
             k += 1
-        return ("cargo", i, i + 1 + k) if k < len(args) and args[k] in ("build", "test", "run", "bench", "install") else None
+        return _builtin("cargo", i, i + 1 + k) if k < len(args) and args[k] in ("build", "test", "run", "bench", "install") else None
     if name == "cmake":
-        return ("cmake", i, i) if "--build" in args else None
+        return _builtin("cmake", i, i) if "--build" in args else None
     if name == "go":
-        return ("go", i, i + 1) if args and args[0] in ("build", "test") else None
+        return _builtin("go", i, i + 1) if args and args[0] in ("build", "test") else None
     if name in ("npm", "pnpm", "yarn", "bun"):
         for k, a in enumerate(args):
             if a in ("run", "run-script"):
                 nxt = [b for b in args[k + 1:] if not b.startswith("-")]
                 if nxt and BUILD.match(nxt[0]):
-                    return ("node", i, i)
+                    return _builtin("node", i, i)
                 return None
             if name != "npm" and BUILD.match(a) and a.split(":")[0].split("-")[0] == "build":
-                return ("node", i, i)
+                return _builtin("node", i, i)
         return None
     if fnmatch.fnmatch(name, "build*.sh"):
-        return ("script", i, i)
+        return _builtin("script", i, i)
     return None
 
 
@@ -452,7 +481,7 @@ JOBS_TXT = '"$CPU_GUARD_JOBS"'
 
 def build_edits(seg, hit):
     """Text edits (start, end, new) that cap this heavy segment's parallelism. Never touches quoted text of other words."""
-    kind, tool, sub = hit
+    kind, tool, sub = hit.kind, hit.tool, hit.sub
     edits = []
     if kind in ("browser", "custom"):
         return edits  # no -j to cap: the line itself is the limit
@@ -495,7 +524,7 @@ def apply_edits(cmd, edits):
 
 
 def analyze(cmd, rules=None):
-    """-> (segments, hits) where each hit is (seg_index, (kind, tool, sub), env)."""
+    """-> (segments, hits) where each hit is (seg_index, Hit, env)."""
     segs = tokenize(cmd)
     hits = []
     cdpath = None
@@ -532,30 +561,38 @@ def effective_cwd(segs, upto, cwd):
 # --------------------------------------------------------------------------------------------
 
 
-def find_cli():
-    cands = []
-    if os.environ.get("CPU_GUARD_CLI"):
-        cands.append(os.environ["CPU_GUARD_CLI"])
-    cands.append(os.path.join(HERE, "..", "scripts", "cpu-guard"))
-    cands.append(os.path.join(HERE, "..", "bin", "cpu-guard"))
-    for c in cands:
+CLI_LAYOUTS = (os.path.join("..", "scripts", "cpu-guard"),  # installed: ~/.claude/hooks + ~/.claude/scripts
+               os.path.join("..", "bin", "cpu-guard"))      # this repo, and the app's claude-connect kit
+_CLI = []
+
+
+def cli_path():
+    """The CLI beside this hook, in one of its two layouts, or None."""
+    for rel in CLI_LAYOUTS:
+        c = os.path.join(HERE, rel)
         if os.path.isfile(c):
             return os.path.abspath(c)
     return None
 
 
-def load_cli(path):
-    loader = importlib.machinery.SourceFileLoader("cpu_guard_cli", path)
-    spec = importlib.util.spec_from_loader("cpu_guard_cli", loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
+def cli_module():
+    """The CLI, loaded once (it owns state, lanes, admission and the house log). Raises when it is not there."""
+    if not _CLI:
+        path = cli_path()
+        if path is None:
+            raise RuntimeError("cpu-guard CLI not found beside the hook (looked for %s)" % ", ".join(CLI_LAYOUTS))
+        loader = importlib.machinery.SourceFileLoader("cpu_guard_cli", path)
+        spec = importlib.util.spec_from_loader("cpu_guard_cli", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        _CLI.append(mod)
+    return _CLI[0]
 
 
 def emergency_log(msg):
-    """The last resort when the CLI itself cannot load: one plain line."""
+    """The last resort, only when the CLI (and with it the house log) cannot load: one plain line."""
     try:
-        d = os.path.join(os.environ.get("CPU_GUARD_HOME") or os.path.expanduser("~/.cpu-guard"), "logs")
+        d = os.path.join(guard_home(), "logs")
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, "door-errors.log"), "a") as f:
             f.write("%s ERROR %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S%z"), msg))
@@ -563,27 +600,24 @@ def emergency_log(msg):
         pass
 
 
-def door_error(cli, msg):
+def door_error(msg):
+    """Every door failure goes to door-errors.log through the house log (houselog, via the CLI)."""
     try:
-        if cli is not None:
-            cli.get_log("door-errors").error(msg)
-            return
-    except Exception:
-        pass
-    emergency_log(msg)
+        cli_module().get_log("door-errors").error(msg)
+    except Exception as e:
+        emergency_log("%s (house log unavailable: %s: %s)" % (msg, type(e).__name__, e))
 
 
 def _rules_log(msg):
     """A bad rule is logged, but at most once every 5 minutes (the door runs on every Bash call)."""
     try:
-        home = os.environ.get("CPU_GUARD_HOME") or os.path.expanduser("~/.cpu-guard")
-        stamp = os.path.join(home, "logs", ".rules-warned")
+        stamp = os.path.join(guard_home(), "logs", ".rules-warned")
         try:
             if time.time() - os.path.getmtime(stamp) < 300:
                 return
         except OSError:
             pass
-        door_error(None, "door: " + msg)
+        door_error("door: " + msg)
         os.makedirs(os.path.dirname(stamp), exist_ok=True)
         with open(stamp, "w") as f:
             f.write(msg[:200])
@@ -600,12 +634,26 @@ def display_path(p):
     return shlex.quote(p)
 
 
+def line_now(cli, lane):
+    """The line as it stands, read only: the door never writes state. A file that cannot be read is left
+    exactly as it is; `enter` (the one writer) moves a corrupt one aside when the gated command arrives."""
+    config = cli.load_config(heal=False)
+    state = cli.load_state(heal=False)
+    cli.reap(state, quiet=True)
+    pool = cli.pool_size(config)
+    probe = {"ticket": "~new", "seq": 10 ** 12, "lane": lane}
+    load1 = cli.load_avg()[0]
+    return {"ahead": cli.ahead_of(config, state, probe, pool, load1), "running": len(state["running"]),
+            "by_load": cli.blocked_by(config, state, probe, pool, load1) == "load",
+            "cores": cli.lane_need(config, lane, pool), "load1": load1, "limit": cli.load_limit(config)}
+
+
 def run():
     raw = sys.stdin.read()
     if not raw.strip():
         return None
     data = json.loads(raw)
-    if data.get("tool_name") not in (None, "Bash"):
+    if data.get("tool_name") != "Bash":
         return None
     ti = data.get("tool_input") or {}
     cmd = ti.get("command")
@@ -615,25 +663,17 @@ def run():
         return None
     if "cpu-guard enter" in cmd or "cpu-guard run" in cmd:
         return None  # already gated
-    rules = read_rules(_rules_log)
-    if not rules and not re.search(r"make|ninja|waf|xcodebuild|swift|cargo|cmake|ctest|go|npm|pnpm|yarn|bun|build|render|search|playwright|puppeteer", cmd):
-        return None
-    segs, hits = analyze(cmd, rules)
+    segs, hits = analyze(cmd, read_rules(_rules_log))  # the one heavy list: the classifier
     if not hits:
         return None
 
-    cli = None
     try:
-        cli_path = find_cli()
-        if cli_path is None:
-            raise RuntimeError("cpu-guard CLI not found beside the hook")
-        cli = load_cli(cli_path)
+        cli = cli_module()
 
         cwd = data.get("cwd") or os.getcwd()
         si, hit, env = hits[0]
         cwd = effective_cwd(segs, si, cwd)
-        lane = env.get("CPU_GUARD_LANE") or os.environ.get("CPU_GUARD_LANE") or cli.derive_lane(cwd, git_timeout=0.8)
-        lane = lane.strip() or "default"
+        lane = cli.resolve_lane(env.get("CPU_GUARD_LANE"), cwd)
         who = str(data.get("session_id") or "")[:8]
         label = (ti.get("description") or "").strip()
         if not label:
@@ -647,51 +687,36 @@ def run():
             edits.extend(build_edits(segs[hsi], h))
         rewritten = apply_edits(cmd, edits)
 
-        # the line right now (read only: the door never writes state)
+        # the line right now, for the deny text only: the gate never depends on it
         try:
-            config = cli.load_config(heal=False)
-            state = cli.load_state(heal=False)
-            cli.reap(state, quiet=True)
-            pool = cli.pool_size(config)
-            probe = {"ticket": "~new", "seq": 10 ** 12, "lane": lane}
-            load1 = cli.current_load1()
-            ahead = cli.ahead_of(config, state, probe, pool, load1)
-            by_load = cli.blocked_by(config, state, probe, pool, load1) == "load"
-            running = len(state["running"])
-            cores = cli.lane_need(config, lane, pool)
+            line = line_now(cli, lane)
         except Exception as e:
-            door_error(cli, "door: could not read the line (%s: %s); command passes ungated" % (type(e).__name__, e))
-            try:  # a corrupt file would keep the door open forever: move it aside now
-                with cli.locked(timeout=1.0):
-                    cli.load_config(heal=True)
-                    cli.load_state(heal=True)
-            except Exception as e2:
-                door_error(cli, "door: could not heal state (%s: %s)" % (type(e2).__name__, e2))
-            return None
+            door_error("door: could not read the line (%s: %s); gated anyway (enter, the one writer, sorts the files out)" % (type(e).__name__, e))
+            line = None
 
         gated = 'eval "$(%s enter --holder $$ --lane %s --who %s --label %s)" && %s' % (
-            display_path(cli_path), shlex.quote(lane), shlex.quote(who), shlex.quote(label), rewritten)
-        reason = ("CPU Savior: heavy command, so it waits its turn (lane %s, %d cores, one job at a time). "
-                  "Send exactly this instead:\n%s" % (lane, cores, gated))
-        if ahead >= 1:
+            display_path(cli_path()), shlex.quote(lane), shlex.quote(who), shlex.quote(label), rewritten)
+        reason = ("CPU Savior: heavy command, so it waits its turn (lane %s, %sone job at a time). "
+                  "Send exactly this instead:\n%s" % (lane, ("%d cores, " % line["cores"]) if line else "", gated))
+        if line is None:
+            ctx = ("The line could not be read just now (logged). You are not in line until you send the gated command. "
+                   "Use run_in_background: true; do not retry it once sent.")
+        elif line["ahead"] >= 1:
             ctx = ("%d ahead now (%d running). You are not in line until you send the gated command. "
                    "Once it is sent you are in line: do not retry it. Use run_in_background: true; "
-                   "it prints \"in\" when your turn comes." % (ahead, running))
-        elif by_load:
+                   "it prints \"in\" when your turn comes." % (line["ahead"], line["running"]))
+        elif line["by_load"]:
             ctx = ("0 ahead, but the machine load is high (load %.1f, limit %.1f): the gated command waits until it drops. "
                    "You are not in line until you send it. Use run_in_background: true; do not retry it once sent."
-                   % (load1, cli.load_limit(config)))
+                   % (line["load1"], line["limit"]))
         else:
             ctx = ("0 ahead now. You are not in line until you send the gated command; it starts at once. "
                    "Do not retry it once sent.")
-        try:
-            cli.get_log().info("door: gated lane=%s who=%s ahead=%d label=%r" % (lane, who, ahead, label))
-        except Exception:
-            pass
+        cli.info("door: gated lane=%s who=%s ahead=%s label=%r" % (lane, who, line["ahead"] if line else "?", label))
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": reason, "additionalContext": ctx}}
     except Exception as e:
-        door_error(cli, "door: %s: %s; command passes ungated" % (type(e).__name__, e))
+        door_error("door: %s: %s; command passes ungated" % (type(e).__name__, e))
         return None
 
 
@@ -708,7 +733,7 @@ def main():
         signal.alarm(0)
     except BaseException as e:  # fail open, always
         signal.alarm(0)
-        door_error(None, "door: %s: %s; command passes ungated" % (type(e).__name__, e))
+        door_error("door: %s: %s; command passes ungated" % (type(e).__name__, e))
         out = None
     if out is not None:
         sys.stdout.write(json.dumps(out) + "\n")
