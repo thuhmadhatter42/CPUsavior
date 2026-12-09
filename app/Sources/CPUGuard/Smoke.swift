@@ -17,6 +17,10 @@ enum Smoke {
         for r in HouseDoctor.run(HouseDoctor.standardChecks()) where r.name != "Location" && r.name != "Report" {
             check("doctor \(r.name)", r.result.state != .fail, r.result.detail)
         }
+        // the app's own Doctor lines (Help > Run Doctor shows these too), against the CLI the app is pointed at
+        for r in HouseDoctor.run(StatusController.doctorChecks()) {
+            check("doctor \(r.name)", r.result.state != .fail, r.result.detail)
+        }
         let qk = QuickKeys.problems(QuickKeys.appRows + QuickKeys.standardRows)
         check("quick keys table", qk.isEmpty, qk.isEmpty ? "\(QuickKeys.appRows.count + QuickKeys.standardRows.count) rows" : qk.joined(separator: "; "))
         let tips = HouseTips.problems(HouseTips.all)
