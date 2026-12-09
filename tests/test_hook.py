@@ -59,6 +59,34 @@ class Fixtures(DoorCase):
                     "cd build && ls", "go version", "yarn install", "npm run lint", "./scripts/deploy.sh", "xcrun --find clang"):
             self.passes(cmd)
 
+    def test_browser_jobs_are_gated_without_j_edits(self):
+        rs = "~/.claude/skills/real-search/scripts"
+        incident = "timeout 100 python3 %s/render.py https://example.com/page" % rs
+        for cmd in (incident, incident + " --max 1200", "python3 %s/render.py https://x.org --links" % rs,
+                    "timeout -k 5 100 .venv/bin/python %s/render.py https://x.org" % rs,
+                    "gtimeout 60 /usr/bin/python3.11 %s/render.py https://x.org" % rs,
+                    "python3 %s/search.py google 'some query' --max 5" % rs,
+                    "cd %s && python3 render.py https://x.org" % rs,
+                    "npx playwright test", "npx -y playwright screenshot https://x.org out.png",
+                    "playwright pdf https://x.org out.pdf", "playwright open https://x.org",
+                    "pnpm exec playwright test", "node scripts/puppeteer-shot.js", "node /x/playwright/run.mjs"):
+            line, _ = self.gated(cmd)
+            self.assertTrue(line.split(")\" && ", 1)[1].startswith(cmd.split(" && ")[0]) or " && " in cmd, line)
+        line, _ = self.gated(incident + " --max 1200")
+        self.assertTrue(line.endswith(incident + " --max 1200"), line)
+        line, _ = self.gated("npx playwright test -j 4")  # no -j rewrite for browser jobs
+        self.assertTrue(line.endswith("npx playwright test -j 4"), line)
+        self.assertNotIn("CPU_GUARD_JOBS", line.split(")\" && ", 1)[1])
+
+    def test_browser_look_alikes_pass(self):
+        rs = "~/.claude/skills/real-search/scripts"
+        for cmd in ("python3 render.py https://x.org", "python3 /tmp/other/render.py https://x.org", "echo render.py",
+                    "grep playwright file", "npx playwright --version", "npx playwright install chromium",
+                    "playwright --help", "python3 %s/search.py ddg 'q'" % rs, "python3 %s/search.py all 'q'" % rs,
+                    "cat %s/render.py" % rs, "timeout 100 echo render.py", "node server.js",
+                    "node -e \"require('playwright')\"", "npm install playwright", "echo 'npx playwright test'"):
+            self.passes(cmd)
+
     def test_already_gated_is_left_alone(self):
         self.passes('eval "$(~/.claude/scripts/cpu-guard enter --holder $$ --lane x --who a --label b)" && make -j"$CPU_GUARD_JOBS"')
         self.passes("~/.claude/scripts/cpu-guard run --lane Jtools -- ./waf build")

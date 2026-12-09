@@ -2,7 +2,7 @@
 """CPU Guard door: PreToolUse Bash hook (PLAN-cpu-guard.md section 2).
 
 Reads the hook JSON on stdin. A heavy command (make, waf, xcodebuild, swift build, npm run build,
-build*.sh ...) is denied with the exact gated command to send instead:
+build*.sh, headless-browser jobs: real-search render.py, playwright, puppeteer ...) is denied with the exact gated command to send instead:
 
     eval "$(cpu-guard enter --holder $$ --lane L --who S --label D)" && <original, -j capped>
 
@@ -216,6 +216,9 @@ SKIP_KW = ("{", "!", "if", "then", "do", "else", "elif", "while", "until")
 FLAG_SKIP = ("time", "command", "exec", "nohup", "builtin")
 JVAL = re.compile(r"^(\d+|\$.*|`.*)$")
 BUILD = re.compile(r"^build([:\-].*)?$")
+TIMEOUT_DUR = re.compile(r"^(\d+(\.\d+)?[smhd]?|\$.*)$")
+PYTHON = re.compile(r"^python[0-9.]*$")
+BROWSER_PW_SUB = ("test", "screenshot", "pdf", "open", "codegen", "cr", "ff", "wk")
 LIGHT = {
     "make": ("-n", "--dry-run", "--just-print", "--recon", "-p", "--print-data-base", "-v", "--version", "-h", "--help", "-q", "--question"),
     "ninja": ("-t", "--version", "-h", "--help"),
@@ -262,6 +265,12 @@ def strip_prefix(seg):
             i += 1
             while i < n and seg[i].val.startswith("-"):
                 i += 1
+        elif v in ("timeout", "gtimeout"):
+            i += 1
+            while i < n and seg[i].val.startswith("-"):
+                i += 2 if seg[i].val in ("-k", "-s", "--kill-after", "--signal") else 1
+            if i < n and TIMEOUT_DUR.match(seg[i].val):
+                i += 1
         elif v == "xcrun":
             i += 1
             while i < n and seg[i].val.startswith("-"):
@@ -271,13 +280,60 @@ def strip_prefix(seg):
     return i, env
 
 
-def classify(seg, i):
+def _in_real_search(path, cdpath):
+    parts = path.split("/")
+    if "real-search" in parts[:-1]:
+        return True
+    return len(parts) == 1 and bool(cdpath) and "real-search" in cdpath.split("/")
+
+
+def _browser_job(name, args, cdpath):
+    """True when this command launches a headless browser (Playwright / Puppeteer / real-search render)."""
+    if PYTHON.match(name):
+        rest = [a for a in args if not a.startswith("-")]
+        if not rest:
+            return False
+        script = rest[0]
+        base = os.path.basename(script)
+        if not _in_real_search(script, cdpath):
+            return False
+        if base == "render.py":
+            return True
+        # search.py has no render flag; only its google / yandex engines always launch render.py
+        return base == "search.py" and len(rest) > 1 and rest[1] in ("google", "yandex")
+    if name in ("node", "nodejs"):
+        if any(a in ("-e", "-p", "--eval", "--print") for a in args):
+            return False  # inline code, not a script path
+        rest = [a for a in args if not a.startswith("-")]
+        return bool(rest) and re.search(r"puppeteer|playwright", rest[0], re.I) is not None
+    if name == "playwright":
+        sub = [a for a in args if not a.startswith("-")]
+        return bool(sub) and sub[0] in BROWSER_PW_SUB
+    if name in ("npx", "bunx", "pnpx", "npm", "pnpm", "yarn", "bun"):
+        k = 0
+        while k < len(args):
+            a = args[k]
+            if a in ("-p", "--package"):
+                k += 2
+            elif a.startswith("-") or a in ("exec", "dlx", "x", "run"):
+                k += 1
+            else:
+                break
+        if k < len(args) and os.path.basename(args[k]) == "playwright":
+            sub = [a for a in args[k + 1:] if not a.startswith("-")]
+            return bool(sub) and sub[0] in BROWSER_PW_SUB
+    return False
+
+
+def classify(seg, i, cdpath=None):
     """-> (kind, tool_idx, sub_idx) when seg[i:] is a heavy command, else None. Indexes are into seg."""
     vals = [t.val for t in seg[i:]]
     if not vals:
         return None
     name = os.path.basename(vals[0])
     args = vals[1:]
+    if _browser_job(name, args, cdpath):
+        return ("browser", i, i)
     if re.fullmatch(r"python[0-9.]*", name) and args and os.path.basename(args[0]) == "waf":
         return ("waf", i + 1, i + 1) if not any(a in LIGHT["waf"] for a in args[1:]) else None
     if name in ("sh", "bash", "zsh") and args and not args[0].startswith("-") and fnmatch.fnmatch(os.path.basename(args[0]), "build*.sh"):
@@ -319,6 +375,8 @@ def build_edits(seg, hit):
     """Text edits (start, end, new) that cap this heavy segment's parallelism. Never touches quoted text of other words."""
     kind, tool, sub = hit
     edits = []
+    if kind == "browser":
+        return edits  # no -j to cap: the line itself is the limit
     found = False
     k = tool + 1
     while k < len(seg):
@@ -361,11 +419,14 @@ def analyze(cmd):
     """-> (segments, hits) where each hit is (seg_index, (kind, tool, sub), env)."""
     segs = tokenize(cmd)
     hits = []
+    cdpath = None
     for si, seg in enumerate(segs):
         i, env = strip_prefix(seg)
         if i >= len(seg):
             continue
-        c = classify(seg, i)
+        if i + 1 < len(seg) and seg[i].val in ("cd", "pushd"):
+            cdpath = seg[i + 1].val
+        c = classify(seg, i, cdpath)
         if c:
             hits.append((si, c, env))
     return segs, hits
@@ -457,7 +518,7 @@ def run():
         return None
     if "cpu-guard enter" in cmd or "cpu-guard run" in cmd:
         return None  # already gated
-    if not re.search(r"make|ninja|waf|xcodebuild|swift|cargo|cmake|ctest|go|npm|pnpm|yarn|bun|build", cmd):
+    if not re.search(r"make|ninja|waf|xcodebuild|swift|cargo|cmake|ctest|go|npm|pnpm|yarn|bun|build|render|search|playwright|puppeteer", cmd):
         return None
     segs, hits = analyze(cmd)
     if not hits:
