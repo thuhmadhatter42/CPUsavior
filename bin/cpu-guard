@@ -37,12 +37,13 @@ import time
 
 sys.dont_write_bytecode = True  # never leave __pycache__ in ~/.claude/scripts
 
-__version__ = "0.1.5"  # keep equal to VERSION (a test checks)
+__version__ = "0.1.6"  # keep equal to VERSION (a test checks)
 
 PRIORITIES = ("high", "normal", "low")
 PRIO_RANK = {"high": 0, "normal": 1, "low": 2}
 DOORS = ("open", "closed")
 LANE_DEFAULTS = {"cores": 4, "priority": "normal", "door": "open"}  # a lane's settings until J changes them
+LABEL_MAX = 60  # what the line and the status show of a job's name
 SELF_PATH = os.path.realpath(__file__)
 
 # --------------------------------------------------------------------------------------------
@@ -401,6 +402,16 @@ def pick_head(config, state, pool, load1=None):
     return None
 
 
+def wait_reasons(config, state, pool, load1=None):
+    """THE one reason each waiting job is shown with: {ticket: why}. Built on blocked_by. A job's own block comes
+    first; a job with none is held by the head of the line if the head is blocked (pick_head's rule: nobody jumps
+    ahead), else it is "ready": it goes in at the waiter's next poll."""
+    order = service_order(config, state["queue"])
+    own = {e["ticket"]: blocked_by(config, state, e, pool, load1) for e in order}
+    head_why = next((own[e["ticket"]] for e in order if own[e["ticket"]] not in ("lane busy", "door closed")), None)
+    return {t: why or head_why or "ready" for t, why in own.items()}
+
+
 def ahead_of(config, state, entry, pool, load1=None):
     """Jobs in front of this one: the waiting ones ahead, plus one if a running job (or a closed door) holds it."""
     order = service_order(config, state["queue"] + ([entry] if entry["ticket"] not in [q["ticket"] for q in state["queue"]] else []))
@@ -552,8 +563,14 @@ def default_holder():
     return best
 
 
+def clean_label(text):
+    """THE one label shaper (enter, run and the door all use it): whitespace runs become one space, at most LABEL_MAX characters."""
+    return re.sub(r"\s+", " ", text or "").strip()[:LABEL_MAX]
+
+
 def acquire(lane, who, label, holder):
     """Get in line, wait for the turn, return the running entry. Never signals anyone."""
+    label = clean_label(label)
     poll = float(os.environ.get("CPU_GUARD_POLL", "2"))
     t0 = time.time()
     me = os.getpid()
@@ -721,7 +738,7 @@ def cmd_run(args, argv):
     if not held:
         _install_signal_raiser()  # first, as in enter
         try:
-            run = acquire(resolve_lane(args.lane), args.who or "", args.label or " ".join(argv)[:60], os.getpid())
+            run = acquire(resolve_lane(args.lane), args.who or "", args.label or " ".join(argv), os.getpid())
         except Interrupted as e:
             return 128 + e.signum
         except BaseException as e:  # fail open (PLAN section 1)
@@ -802,10 +819,10 @@ def snapshot():
     running = [{"ticket": r["ticket"], "lane": r["lane"], "who": r["who"], "label": r["label"], "cores": r["cores"],
                 "pids": r["pids"], "since": r["since"]} for r in sorted(state["running"], key=lambda r: r["seq"])]
     queue = []
+    why = wait_reasons(config, state, pool, load1)
     for pos, q in enumerate(service_order(config, state["queue"]), 1):
         queue.append({"ticket": q["ticket"], "lane": q["lane"], "who": q["who"], "label": q["label"],
-                      "position": pos, "blocked_by": blocked_by(config, state, q, pool, load1) or "cores",
-                      "since": q["since"]})
+                      "position": pos, "blocked_by": why[q["ticket"]], "since": q["since"]})
     return {"version": __version__, "host": host_name(), "pool": pool,
             "pool_mode": "set" if pool_is_set(config) else "auto", "pool_calculated": default_pool(),
             "logical_cpus": logical_cpus(), "load_limit": load_limit(config),

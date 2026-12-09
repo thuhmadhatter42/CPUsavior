@@ -231,6 +231,7 @@ struct PoolAutoButton: View {
         Button { if !on { action() } } label: {
             Text(label)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .fixedSize()   // as wide as its label; a squeezed row used to cut it to "Au…"
                 .foregroundColor(on ? theme.ink.color : theme.color)
                 .padding(.horizontal, 8).frame(height: 20)
                 .background(Look.pill.fill(on ? theme.color : Color.clear))

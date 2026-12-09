@@ -362,6 +362,25 @@ class Run(GuardCase):
         r = self.cli("run", "--lane", "R", "--", "echo", "-j8", "--jobs", "12", "-j", "5", "--jobs=9", "-jobs", "7", "-jq", "x")
         self.assertEqual(r.stdout.strip(), "-j3 --jobs 3 -j 3 --jobs=3 -jobs 3 -jq x")
 
+    def test_one_label_shaper_for_enter_run_and_the_door(self):
+        long = "build   the\tthing " + "y" * 100
+        shaped = helpers.load_cli_module().clean_label(long)
+        self.assertEqual((len(shaped), shaped[:15]), (helpers.load_cli_module().LABEL_MAX, "build the thing"))
+        self.assertEqual(helpers.load_cli_module().clean_label(None), "")
+        p = self.popen_cli("run", "--lane", "R", "--label", long, "--", "sleep", "2")
+        s = self.wait_until(lambda: self.status()["running"] and self.status())
+        self.assertEqual(s["running"][0]["label"], shaped)  # run with a long --label
+        p.communicate(timeout=10)
+        p = self.popen_cli("run", "--lane", "R", "--", "sh", "-c", "sleep 2 # " + "z" * 100)  # run's own label, from the command
+        s = self.wait_until(lambda: self.status()["running"] and self.status())
+        self.assertEqual(len(s["running"][0]["label"]), helpers.load_cli_module().LABEL_MAX)
+        p.communicate(timeout=10)
+        h = subprocess.Popen(["sleep", "30"])
+        self.procs.append(h)
+        r = self.cli("enter", "--lane", "E", "--holder", str(h.pid), "--label", long)  # enter with a long --label
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.status()["running"][0]["label"], shaped)
+
     def test_the_slot_is_held_while_the_child_runs_and_pids_are_recorded(self):
         p = self.popen_cli("run", "--lane", "R", "--label", "nap", "--", "sleep", "2")
         s = self.wait_until(lambda: self.status()["running"] and self.status())

@@ -54,6 +54,15 @@ final class SnapshotTests: XCTestCase {
             PoolAutoButton(on: true, label: "Auto (10)") {}
             HotBadge()
         }.padding(10).background(Accent.base.color), size: CGSize(width: 240, height: 40), scale: 4, to: dir)
+
+        // squeezed: the pool row (stepper + Auto) with too little room (the popover is a fixed 420 wide, so this is the row alone).
+        // The Auto pill must keep its whole label.
+        try shoot("6-pool-row-squeezed", HStack(spacing: 8) {
+            Text("POOL").font(.system(size: 10, weight: .bold))
+            CoreStepper(value: 10, range: 2...24, unit: "cores") { _ in }
+            PoolAutoButton(on: true, label: "Auto (10)") {}
+            Spacer()
+        }.padding(10).background(Accent.base.color), size: CGSize(width: 190, height: 40), scale: 4, to: dir)
     }
 }
 
@@ -110,5 +119,24 @@ final class PillTests: XCTestCase {
             XCTAssertLessThanOrEqual(r.right, 0.42, "\(name): the right end is a straight bar (\(r.right))")
             print("pill \(name): end runs \(String(format: "%.2f", r.left)) / \(String(format: "%.2f", r.right)) of the height")
         }
+    }
+
+    /// Rightmost lit column of a view drawn at 1x on black, in points.
+    private func rightEdge<V: View>(_ view: V, width: CGFloat) throws -> Int {
+        let rep = try Offscreen.render(view.padding(2).background(Color.black), size: CGSize(width: width, height: 28), scale: 1)
+        let data = try XCTUnwrap(rep.bitmapData), row = rep.bytesPerRow, step = rep.samplesPerPixel
+        var right = -1
+        for y in 0..<rep.pixelsHigh { for x in 0..<rep.pixelsWide where max(data[y * row + x * step], data[y * row + x * step + 1], data[y * row + x * step + 2]) > 76 { right = max(right, x) } }
+        return right
+    }
+
+    /// The Auto pill is as wide as its label however tight the row is: squeezed, it used to cut the label to "Au…".
+    func testAutoPillKeepsItsWholeLabelWhenTheRowIsSqueezed() throws {
+        let pill = PoolAutoButton(on: true, label: "Auto (10)") {}.accentRoot()
+        let roomy = try rightEdge(HStack(spacing: 0) { pill; Spacer() }, width: 160)
+        XCTAssertGreaterThan(roomy, 60, "the pill did not draw")
+        // a 30 pt slot is far narrower than the label; the pill still draws to (about) the same right edge
+        let squeezed = try rightEdge(HStack(spacing: 0) { pill }.frame(width: 30, alignment: .leading).frame(width: 160, alignment: .leading), width: 160)
+        XCTAssertLessThanOrEqual(abs(squeezed - roomy), 3, "the squeezed pill was cut (right edge \(squeezed) vs \(roomy))")   // cut = about 45 pt short
     }
 }

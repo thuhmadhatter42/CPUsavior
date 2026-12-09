@@ -59,7 +59,7 @@
           "who": {"type": "string"},
           "label": {"type": "string"},
           "position": {"type": "integer", "minimum": 1},
-          "blocked_by": {"type": "string", "enum": ["lane busy", "cores", "door closed", "load"], "description": "load = a job is running and the machine load is at or over load_limit; the head of the line waits for it to drop or the running jobs to finish."},
+          "blocked_by": {"type": "string", "enum": ["lane busy", "cores", "door closed", "load", "ready"], "description": "ready = nothing holds it and nothing ahead of it is blocked; it goes in at its next check (at most a poll, 2 s). A job behind a blocked head shows the head's reason. load = a job is running and the machine load is at or over load_limit; the head of the line waits for it to drop or the running jobs to finish."},
           "since": {"type": "string"}
         }
       }

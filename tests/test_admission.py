@@ -97,6 +97,29 @@ class Admission(unittest.TestCase):
         new = {"ticket": "~n", "seq": 10 ** 9, "lane": "A"}
         self.assertEqual(cg.ahead_of(c, state(queue=[]), new, 8), 0)
 
+    def test_wait_reasons_never_call_an_admittable_job_cores(self):
+        # alone and free: it goes in at the next poll, so the line says ready (it used to say "cores")
+        c = cfg(pool=8, A={"cores": 4})
+        self.assertEqual(cg.wait_reasons(c, state(queue=[job("a", "A", 1)]), 8), {"a": "ready"})
+        # a head that does not fit holds the line: the one behind it, which would fit, shows the head's reason
+        c = cfg(pool=8, H={"cores": 4}, E={"cores": 6}, F={"cores": 2})
+        st = state(running=[run("h", "H", 4)], queue=[job("e", "E", 1), job("f", "F", 2)])
+        self.assertEqual(cg.wait_reasons(c, st, 8), {"e": "cores", "f": "cores"})
+        # a head held by the load: the line behind it waits on load, not cores
+        c2 = cfg(pool=8, A={"cores": 1}, B={"cores": 1}, H={"cores": 1})
+        st = state(running=[run("h", "H", 1)], queue=[job("a", "A", 1), job("b", "B", 2)])
+        self.assertEqual(cg.wait_reasons(c2, st, 8, load1=50.0), {"a": "load", "b": "load"})
+        # lane busy / door closed ahead never hold the others; the first free job is the head, and it is ready
+        c3 = cfg(pool=8, A={"cores": 1}, B={"cores": 1, "door": "closed"}, C={"cores": 1})
+        st = state(running=[run("r", "A", 1)], queue=[job("a2", "A", 1), job("b", "B", 2), job("c", "C", 3)])
+        self.assertEqual(cg.wait_reasons(c3, st, 8), {"a2": "lane busy", "b": "door closed", "c": "ready"})
+        # every reason it gives is a value the schema allows
+        import json
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "status-schema.json")) as f:
+            allowed = json.load(f)["properties"]["queue"]["items"]["properties"]["blocked_by"]["enum"]
+        for why in ("lane busy", "door closed", "cores", "load", "ready"):
+            self.assertIn(why, allowed)
+
     def test_default_pool_is_calculated_from_this_mac(self):
         # live values: min(logical CPUs, floor(RAM GB / 2)), computed from sysctl here in the test
         logical = int(subprocess.run(["sysctl", "-n", "hw.logicalcpu"], capture_output=True, text=True).stdout)

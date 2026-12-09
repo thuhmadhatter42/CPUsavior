@@ -1,8 +1,21 @@
 #!/bin/sh
 # CPU Savior door: PreToolUse Bash hook. Heavy commands get a deny that hands the agent the gated
-# command to send instead. Never blocks on its own failure: python3 missing or any error = exit 0.
+# command to send instead. Never blocks on its own failure: python3 or cpu-guard-door.py missing = exit 0,
+# but never silently: the reason goes to the house log (door-errors.log), at most once every 5 minutes.
 # Spec: PLAN-cpu-guard.md section 2. Logic: cpu-guard-door.py beside this file.
 case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac
-command -v python3 >/dev/null 2>&1 || exit 0
-[ -f "$here/cpu-guard-door.py" ] || exit 0
+
+fail_open() {  # $1 = why. Logs it in houselog's line format, then lets the command through.
+    d=${CPU_GUARD_HOME:-$HOME/.cpu-guard}/logs
+    stamp=$d/.launcher-warned
+    if [ -z "$(find "$stamp" -mmin -5 2>/dev/null)" ] && mkdir -p "$d" 2>/dev/null; then
+        z=$(date +%z)
+        { printf '%s.000%s:%s ERROR door: %s; command passes ungated\n' "$(date +%Y-%m-%dT%H:%M:%S)" "${z%??}" "${z#???}" "$1" >> "$d/door-errors.log"
+          : > "$stamp"; } 2>/dev/null
+    fi
+    exit 0
+}
+
+command -v python3 >/dev/null 2>&1 || fail_open "python3 not found"
+[ -f "$here/cpu-guard-door.py" ] || fail_open "cpu-guard-door.py is missing beside the launcher ($here)"
 exec python3 "$here/cpu-guard-door.py"

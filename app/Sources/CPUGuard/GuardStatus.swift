@@ -111,6 +111,7 @@ struct GuardStatus: Decodable, Equatable {
             case "cores": return "needs cores"
             case "door closed": return "door closed"
             case "load": return "load high"
+            case "ready": return "going in"
             default: return blockedBy
             }
         }

@@ -1,6 +1,7 @@
 """The door hook (PLAN section 2): fixtures, rewrites, lanes, line length, fail-open, end to end."""
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import time
@@ -170,13 +171,24 @@ class Fixtures(DoorCase):
         label = line.split("--label ", 1)[1].split(")")[0]
         self.assertLessEqual(len(label), 62)
 
+    def test_the_door_shapes_a_label_with_the_clis_one_label_shaper(self):
+        cli = helpers.load_cli_module()
+        src = open(os.path.join(ROOT, "hooks", "cpu-guard-door.py")).read()
+        self.assertIn("cli.clean_label(", src)
+        self.assertNotIn("[:60]", src)  # the cap lives in the CLI only (LABEL_MAX)
+        desc = "line one\n\n   line  two " + "x" * 100
+        line, _ = self.gated("make", desc=desc)
+        label = shlex.split(line.split("--label ", 1)[1].split(")\" &&")[0])[0]
+        self.assertEqual(label, cli.clean_label(desc))
+        self.assertEqual((len(label), label[:17]), (cli.LABEL_MAX, "line one line two"))
+
     def test_the_classifier_is_the_only_heavy_list(self):
         # a kind added to the classifier is gated with no second list to keep in step (there was a pre-filter regex)
         import io
         import sys
         door = helpers.load_module(os.path.join(ROOT, "hooks", "cpu-guard-door.py"), "door_one_list")
         builtin = door._classify_builtin
-        door._classify_builtin = lambda seg, i, cdpath=None: (door._builtin("zzqq", i, i) if seg[i].val == "zzqq" else builtin(seg, i, cdpath))
+        door._classify_builtin = lambda seg, i, cwd="": (door._builtin("zzqq", i, i) if seg[i].val == "zzqq" else builtin(seg, i, cwd))
         saved = sys.stdin, os.environ.get("CPU_GUARD_HOME")
         try:
             os.environ["CPU_GUARD_HOME"] = self.home
@@ -316,6 +328,37 @@ class Lanes(DoorCase):
         line, _ = self.gated("cd target-proj && make")
         self.assertEqual(self.lane_of(line), "target-proj")
 
+    def test_one_follower_of_cd_serves_the_classifier_and_the_lane(self):
+        # follow_cd is the only code that reads `cd` / `pushd`; analyze (browser jobs in real-search) and effective_cwd (the lane) both call it
+        door = helpers.load_module(os.path.join(ROOT, "hooks", "cpu-guard-door.py"), "door_cd")
+        src = open(os.path.join(ROOT, "hooks", "cpu-guard-door.py")).read()
+        self.assertEqual(src.count('("cd", "pushd")'), 1)
+        self.assertNotIn("cdpath", src)
+        seg = lambda c: door.tokenize(c)[0]
+        for cmd, before, after in (("cd /a/b", "/x", "/a/b"), ("cd c", "/a/b", "/a/b/c"), ("cd ../d", "/a/b", "/a/d"), ("pushd /p", "/x", "/p"),
+                                   ("cd ~/q", "/x", os.path.expanduser("~/q")), ("cd $HOME/q", "/x", os.path.expandvars("$HOME/q")),
+                                   ("cd -", "/a", "/a"), ("cd $NOPE_UNSET/x", "/a", "/a"), ("cd /a*", "/a", "/a"), ("nice cd /z", "/a", "/z"),
+                                   ("make", "/a", "/a"), ("cd", "/a", "/a"), ("cd rel", "", "rel")):
+            self.assertEqual(door.follow_cd(seg(cmd), before), after, cmd)
+        # caller 1, the classifier: a cd into real-search (the folder need not exist; a later cd out undoes it; only a cd counts)
+        rs = "/nowhere/real-search/scripts"
+        for cmd, hit in (("cd %s && python3 render.py https://x.org" % rs, True),
+                         ("cd /nowhere/real-search && cd scripts && python3 render.py https://x.org", True),
+                         ("cd $HOME/.claude/skills/real-search/scripts && python3 render.py https://x.org", True),
+                         ("cd %s && cd /tmp/other && python3 render.py https://x.org" % rs, False),
+                         ("cd %s && cd .. && cd .. && python3 render.py https://x.org" % rs, False),
+                         ("cd %s; python3 render.py https://x.org" % rs, True),
+                         ("python3 render.py https://x.org", False)):
+            self.assertEqual(bool(door.analyze(cmd)[1]), hit, cmd)
+        # caller 2, the lane: relative cds join up, the result must be a real folder, else the session's cwd stays
+        d = os.path.join(self.work, "a", "b")
+        os.makedirs(d)
+        segs = door.tokenize("cd a && cd b && make")
+        self.assertEqual(door.effective_cwd(segs, 2, self.work), d)
+        self.assertEqual(door.effective_cwd(door.tokenize("cd nope && make"), 1, self.work), self.work)
+        line, _ = self.gated("cd a && cd b && make")
+        self.assertEqual(self.lane_of(line), "b")
+
     def test_lane_name_with_a_quote_is_safe(self):
         d = os.path.join(self.work, "it's here")
         os.makedirs(d)
@@ -373,6 +416,31 @@ class FailOpen(DoorCase):
         err = self.log_text("door-errors.log")
         self.assertIn("cpu-guard CLI not found beside the hook", err)
         self.assertIn("house log unavailable", err)
+
+    def test_launcher_fails_open_but_loud_when_the_door_script_is_missing(self):
+        lone = os.path.join(self.work, "lone2", "hooks")
+        os.makedirs(lone)
+        shutil.copy(os.path.join(ROOT, "hooks", "cpu-guard-door"), lone)  # the launcher alone: no cpu-guard-door.py beside it
+        data = {"tool_name": "Bash", "session_id": SESSION, "cwd": self.work, "tool_input": {"command": "make"}}
+        launcher = os.path.join(lone, "cpu-guard-door")
+        r = subprocess.run(["/bin/sh", launcher], input=json.dumps(data), capture_output=True, text=True, env=self.env)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))  # never blocks
+        line = self.log_text("door-errors.log").strip()
+        self.assertRegex(line, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d ERROR door: cpu-guard-door\.py is missing beside the launcher \(")
+        self.assertIn("command passes ungated", line)
+        # the door runs on every Bash call: the same fault is written once per 5 minutes, not once per call
+        subprocess.run(["/bin/sh", launcher], input=json.dumps(data), capture_output=True, text=True, env=self.env)
+        self.assertEqual(len(self.log_text("door-errors.log").strip().splitlines()), 1)
+
+    def test_launcher_fails_open_but_loud_without_python(self):
+        nopy = os.path.join(self.work, "nopy")
+        os.makedirs(nopy)
+        for tool in ("find", "date", "mkdir"):
+            os.symlink(shutil.which(tool), os.path.join(nopy, tool))
+        env = dict(self.env, PATH=nopy)
+        r = subprocess.run(["/bin/sh", HOOK], input="{}", capture_output=True, text=True, env=env)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        self.assertIn("ERROR door: python3 not found; command passes ungated", self.log_text("door-errors.log"))
 
     def test_the_cli_is_the_one_beside_the_hook_never_an_env_override(self):
         other = self.write("other-cli", "#!/bin/sh\nexit 0\n", 0o755)

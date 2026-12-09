@@ -59,6 +59,8 @@ must not retry.
   so load the guard cannot see (browsers, apps) slows admission instead of stacking on top. With nothing
   running the head goes in at any load (lane, door and cores rules still apply), so outside load can never
   starve the line. Nobody behind the head jumps ahead; `status` shows `blocked_by: "load"`.
+  Each waiting job's `blocked_by` is one of `lane busy`, `door closed`, `cores`, `load`, or `ready` (nothing holds it: it goes in at
+  its next poll). A job behind a blocked head shows the head's reason.
   `cpu-guard pool set-load N` (a number, 1 or more) or `pool set-load auto`.
 - **Lane** = one project or agent. Name = git repo name (a worktree or submodule gives its main repo's
   name, a bare `x.git` gives `x`), else the folder name. Read from git's own files (`.git`, `gitdir:`,
@@ -153,6 +155,8 @@ Logs (house-kit `houselog.py`, local time, rotated at 5 MB x 3), `cpu-guard stat
 - `~/.cpu-guard/logs/door-errors.log`: anything the hook could not do. If it could not classify the
   command, the command goes through ungated; if it could only not read the line (for the "N ahead" text),
   it still gates.
+  The `cpu-guard-door` launcher writes its own line here too (at most one per 5 minutes) when `python3` or
+  `cpu-guard-door.py` is missing: it lets the command through, never silently.
 
 If the house log itself cannot be opened (`houselog.py` missing, the logs folder not writable) the guard
 keeps gating and puts each line on stderr with the cause instead.

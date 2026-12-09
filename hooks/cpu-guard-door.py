@@ -288,14 +288,14 @@ def strip_prefix(seg):
     return i, env
 
 
-def _in_real_search(path, cdpath):
+def _in_real_search(path, cwd):
     parts = path.split("/")
     if "real-search" in parts[:-1]:
         return True
-    return len(parts) == 1 and bool(cdpath) and "real-search" in cdpath.split("/")
+    return len(parts) == 1 and bool(cwd) and "real-search" in cwd.split("/")
 
 
-def _browser_job(name, args, cdpath):
+def _browser_job(name, args, cwd):
     """True when this command launches a headless browser (Playwright / Puppeteer / real-search render)."""
     if PYTHON.match(name):
         rest = [a for a in args if not a.startswith("-")]
@@ -303,7 +303,7 @@ def _browser_job(name, args, cdpath):
             return False
         script = rest[0]
         base = os.path.basename(script)
-        if not _in_real_search(script, cdpath):
+        if not _in_real_search(script, cwd):
             return False
         if base == "render.py":
             return True
@@ -418,10 +418,10 @@ class Hit(collections.namedtuple("Hit", "kind tool sub rule")):
         return gate_rule_name(self.kind, self.rule)
 
 
-def classify(seg, i, cdpath=None, rules=None):
+def classify(seg, i, cwd="", rules=None):
     """-> Hit when seg[i:] is a heavy command, else None. Indexes are into seg.
     rules = valid custom rules; a command matching one is kind "custom" (after the built-ins), and the Hit carries it."""
-    hit = _classify_builtin(seg, i, cdpath)
+    hit = _classify_builtin(seg, i, cwd)
     if hit is None and rules:
         vals = [t.val for t in seg[i:]]
         r = custom_rule(os.path.basename(vals[0]), " ".join(vals), rules) if vals else None
@@ -434,13 +434,13 @@ def _builtin(kind, tool, sub):
     return Hit(kind, tool, sub, None)
 
 
-def _classify_builtin(seg, i, cdpath=None):
+def _classify_builtin(seg, i, cwd=""):
     vals = [t.val for t in seg[i:]]
     if not vals:
         return None
     name = os.path.basename(vals[0])
     args = vals[1:]
-    if _browser_job(name, args, cdpath):
+    if _browser_job(name, args, cwd):
         return _builtin("browser", i, i)
     if PYTHON.match(name) and args and os.path.basename(args[0]) == "waf":
         return _builtin("waf", i + 1, i + 1) if not any(a in LIGHT["waf"] for a in args[1:]) else None
@@ -523,37 +523,42 @@ def apply_edits(cmd, edits):
     return cmd
 
 
-def analyze(cmd, rules=None):
-    """-> (segments, hits) where each hit is (seg_index, Hit, env)."""
-    segs = tokenize(cmd)
-    hits = []
-    cdpath = None
-    for si, seg in enumerate(segs):
-        i, env = strip_prefix(seg)
-        if i >= len(seg):
-            continue
-        if i + 1 < len(seg) and seg[i].val in ("cd", "pushd"):
-            cdpath = seg[i + 1].val
-        c = classify(seg, i, cdpath, rules)
-        if c:
-            hits.append((si, c, env))
-    return segs, hits
+def follow_cd(seg, cwd):
+    """THE one place `cd X` / `pushd X` is understood: the directory after this segment runs, given the one before.
+    Lexical (the shell is not asked): `~` and env variables expand, a relative path joins `cwd` ("" = not known).
+    A target that cannot be followed (`cd -`, a flag, a glob, an unset variable, backticks) leaves cwd as it was."""
+    i, _ = strip_prefix(seg)
+    if not (i + 1 < len(seg) and seg[i].val in ("cd", "pushd")):
+        return cwd
+    t = os.path.expandvars(os.path.expanduser(seg[i + 1].val))
+    if t.startswith("-") or re.search(r"[$`*?]", t):
+        return cwd
+    return os.path.normpath(t if os.path.isabs(t) else os.path.join(cwd, t))
 
 
 def effective_cwd(segs, upto, cwd):
-    """Follow literal `cd X` / `pushd X` segments that come before the heavy one."""
+    """The directory the heavy segment `upto` runs in: the session's cwd, then every `cd` before it (follow_cd).
+    A followed path that is not a folder here is dropped for the session's cwd (the lane comes from a real folder)."""
+    start = cwd
     for seg in segs[:upto]:
-        i, _ = strip_prefix(seg)
-        if i + 1 < len(seg) and seg[i].val in ("cd", "pushd"):
-            t = seg[i + 1].val
-            if t.startswith("-") or re.search(r"[$`*?]", t):
-                continue
-            p = os.path.expanduser(t)
-            if not os.path.isabs(p):
-                p = os.path.join(cwd, p)
-            if os.path.isdir(p):
-                cwd = os.path.normpath(p)
-    return cwd
+        cwd = follow_cd(seg, cwd)
+    return cwd if os.path.isdir(cwd) else start
+
+
+def analyze(cmd, rules=None):
+    """-> (segments, hits) where each hit is (seg_index, Hit, env). The directory a segment runs in comes from
+    follow_cd, starting "" (only a `cd` inside the command counts, e.g. into real-search)."""
+    segs = tokenize(cmd)
+    hits = []
+    cwd = ""
+    for si, seg in enumerate(segs):
+        i, env = strip_prefix(seg)
+        if i < len(seg):
+            c = classify(seg, i, cwd, rules)
+            if c:
+                hits.append((si, c, env))
+        cwd = follow_cd(seg, cwd)
+    return segs, hits
 
 
 # --------------------------------------------------------------------------------------------
@@ -679,7 +684,7 @@ def run():
         if not label:
             seg = segs[si]
             label = cmd[seg[0].start:seg[-1].end]
-        label = re.sub(r"\s+", " ", label)[:60]
+        label = cli.clean_label(label)
 
         # rewrite explicit -j, inject caps where a tool ignores the env
         edits = []

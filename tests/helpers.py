@@ -1,4 +1,5 @@
 """Shared test plumbing. Every test runs with CPU_GUARD_HOME in tests/tmp, never the live ~/.cpu-guard/."""
+import atexit
 import importlib.machinery
 import importlib.util
 import json
@@ -30,6 +31,7 @@ def py_bin_dir():
     One per test process, so parallel runs never share a symlink."""
     if not _PYBIN:
         d = tempfile.mkdtemp(prefix="pybin-", dir=TMPROOT)
+        atexit.register(shutil.rmtree, d, True)  # this helper made it, so it removes it when the test process ends
         os.symlink(PY, os.path.join(d, "python3"))
         _PYBIN.append(d)
     return _PYBIN[0]
