@@ -11,7 +11,7 @@ Nothing here ever pauses, stops or kills a process. The guard only decides who g
     cpu-guard lane set|rm ...     lane cores, priority, door
     cpu-guard pool set N|auto     cores the guard hands out (auto = calculated from this Mac)
     cpu-guard pool auto           back to the calculated pool
-    cpu-guard pool set-load N|auto  the load the head of the line waits under (auto = logical CPUs + 1)
+    cpu-guard pool set-load N|auto  load the head waits under while a job runs (auto = logical CPUs + 1)
     cpu-guard procs [--json]      every process linked to the agent (claude session) that started it
     cpu-guard rule add|ls|rm      custom rules: commands the door gates as well
 
@@ -301,7 +301,7 @@ def pool_size(config):
 
 
 def load_limit(config):
-    """Load average the head of the line must be under: config load_limit, else logical CPUs + 1."""
+    """Load average the head must be under while a job is running: config load_limit, else logical CPUs + 1."""
     v = config.get("load_limit")
     if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 1:
         return v
@@ -361,7 +361,8 @@ def free_cores(state, pool):
 
 def blocked_by(config, state, entry, pool, load1=None):
     """Why this job alone could not go in right now (ignores the line ahead of it), or None.
-    load1: current 1 minute load; None = the load gate is not applied (pure tests)."""
+    load1: current 1 minute load; None = the load gate is not applied (pure tests).
+    The load check is GNU make's -l rule: it applies only while at least one admitted job is running."""
     lc = lane_cfg(config, entry["lane"])
     if lc["door"] == "closed":
         return "door closed"
@@ -369,7 +370,7 @@ def blocked_by(config, state, entry, pool, load1=None):
         return "lane busy"
     if lane_need(config, entry["lane"], pool) > free_cores(state, pool):
         return "cores"
-    if load1 is not None and load1 >= load_limit(config):
+    if load1 is not None and state["running"] and load1 >= load_limit(config):
         return "load"
     return None
 
@@ -379,8 +380,10 @@ def pick_head(config, state, pool, load1=None):
 
     Walk the line in service order, skipping only jobs whose lane already runs one (or whose door
     is closed). The first one left is the head. It goes in if its cores fit; if not, nobody behind
-    it jumps ahead. The head also waits while load1 >= the load limit (un-gated load slows
-    admission instead of stacking on top); nobody jumps ahead then either."""
+    it jumps ahead. GNU make -l rule: while at least one admitted job is running, the head also waits
+    for load1 to drop below the load limit (un-gated load slows admission instead of stacking on top;
+    nobody jumps ahead then either). With nothing running the head goes in whatever the load is, so
+    load from outside the guard can never starve the line."""
     busy = set(r["lane"] for r in state["running"])
     free = free_cores(state, pool)
     for e in service_order(config, state["queue"]):
@@ -388,7 +391,7 @@ def pick_head(config, state, pool, load1=None):
             continue
         if lane_need(config, e["lane"], pool) > free:
             return None
-        if load1 is not None and load1 >= load_limit(config):
+        if load1 is not None and state["running"] and load1 >= load_limit(config):
             return None
         return e
     return None
@@ -1354,12 +1357,12 @@ def build_parser():
     lr = lsub.add_parser("rm", help="Remove a lane", description="Remove a lane. It comes back with defaults on its next job.")
     lr.add_argument("name", help="Lane name")
 
-    pl = sub.add_parser("pool", help="Set the pool and the load gate", description="Cores the guard hands out, and the load the head of the line waits under.")
+    pl = sub.add_parser("pool", help="Set the pool and the load gate", description="Cores the guard hands out, and the load the head of the line waits under while a job runs.")
     psub = pl.add_subparsers(dest="pool_cmd", metavar="ACTION")
     ps = psub.add_parser("set", help="Set the pool size", description="Pool size, or 'auto' (the calculated pool: the smaller of logical CPUs and RAM in GB / 2).")
     ps.add_argument("n", type=_pool_arg, metavar="N", help="Cores, or auto")
     psub.add_parser("auto", help="Back to the calculated pool", description="Clear an explicit pool; use min(logical CPUs, floor(RAM GB / 2)).")
-    pg = psub.add_parser("set-load", help="Set the load gate", description="The head of the line waits while the 1 minute load average is at or above N. auto = logical CPUs + 1.")
+    pg = psub.add_parser("set-load", help="Set the load gate", description="While a job is running, the head of the line waits until the 1 minute load average is below N (GNU make -l). With nothing running it goes in at any load. auto = logical CPUs + 1.")
     pg.add_argument("n", type=_load_arg, metavar="N", help="Load average, or auto")
     pr = sub.add_parser("procs", help="Processes linked to the agent that started them",
                         description="One snapshot: every process attributed to the nearest claude process above it (one agent), "

@@ -52,9 +52,11 @@ must not retry.
   CPUs and floor(RAM in GB / 2) (MBP 10 threads, 32 GB = 10; Sofia 24 threads, 64 GB = 24).
   `cpu-guard pool set N` sets it by hand, `cpu-guard pool auto` (or `pool set auto`) goes back to the
   calculated value; `status` shows which one is in use (`auto` / `set`).
-- **Load gate** (like GNU make `-l`): the head of the line also waits while the 1 minute load average
-  is at or above logical CPUs + 1, so load the guard cannot see (browsers, apps) slows admission
-  instead of stacking on top. Nobody behind the head jumps ahead; `status` shows `blocked_by: "load"`.
+- **Load gate** (GNU make `-l` semantics): while at least one admitted job is running, the head of the line
+  also waits until the 1 minute load average is below logical CPUs + 1 (or until the running jobs finish),
+  so load the guard cannot see (browsers, apps) slows admission instead of stacking on top. With nothing
+  running the head goes in at any load (lane, door and cores rules still apply), so outside load can never
+  starve the line. Nobody behind the head jumps ahead; `status` shows `blocked_by: "load"`.
   `cpu-guard pool set-load N` (a number, 1 or more) or `pool set-load auto`.
 - **Lane** = one project or agent. Name = git repo name (a worktree gives its main repo's name),
   else the folder name. Override with env `CPU_GUARD_LANE` or `CPU_GUARD_LANE=x make`.
@@ -82,7 +84,7 @@ cpu-guard lane set L [--cores N] [--priority high|normal|low] [--door open|close
 cpu-guard lane rm L
 cpu-guard pool set N|auto                                         cores the guard hands out (auto = calculated)
 cpu-guard pool auto                                               back to the calculated pool
-cpu-guard pool set-load N|auto                                    load the head of the line waits under (auto = logical CPUs + 1)
+cpu-guard pool set-load N|auto                                    load the head waits under while a job runs (auto = logical CPUs + 1)
 cpu-guard procs [--json]                                          every process linked to the agent that started it
 cpu-guard rule add --comm NAME | --match GLOB [--label T]         gate one more command
 cpu-guard rule ls [--json]  |  rule rm ID

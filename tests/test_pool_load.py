@@ -92,21 +92,31 @@ class LoadGate(GuardCase):
         c.update(extra)
         return c
 
-    def test_head_waits_at_or_above_the_limit(self):
-        st = {"seq": 9, "running": [], "queue": [job("a", "A", 1)]}
+    def test_load_only_counts_while_a_job_is_running(self):
         c = self.cfg()
-        self.assertEqual(self.head(c, st, 4.99), "a")
-        self.assertIsNone(self.head(c, st, 5.0))
-        self.assertIsNone(self.head(c, st, 40.0))
-        self.assertEqual(self.head(c, st, None), "a")  # gate not applied
+        q = [job("a", "A", 1)]
+        idle = {"seq": 9, "running": [], "queue": list(q)}
+        busy = {"seq": 9, "running": [run("r", "B", 2)], "queue": list(q)}
+        # (a) load 50, nothing running: the head goes in (the line can never starve on outside load)
+        self.assertEqual(self.head(c, idle, 50.0), "a")
+        self.assertIsNone(cg.blocked_by(c, idle, job("a", "A", 1), 8, 50.0))
+        # (b) load 50, one job running: the head waits, and says why
+        self.assertIsNone(self.head(c, busy, 50.0))
+        self.assertEqual(cg.blocked_by(c, busy, job("a", "A", 1), 8, 50.0), "load")
+        # (c) that job leaves: the head goes in even at load 50
+        busy["running"] = []
+        self.assertEqual(self.head(c, busy, 50.0), "a")
+        # (d) a job running but the load is under the limit: normal admission; at or over it waits
+        busy["running"] = [run("r", "B", 2)]
+        self.assertEqual(self.head(c, busy, 4.99), "a")
+        self.assertIsNone(self.head(c, busy, 5.0))
+        self.assertEqual(self.head(c, busy, None), "a")  # gate not applied
 
     def test_nobody_jumps_ahead_while_load_holds_the_head(self):
-        c = self.cfg(lanes={"E": {"cores": 6}, "F": {"cores": 2}})
-        st = {"seq": 9, "running": [], "queue": [job("e", "E", 1), job("f", "F", 2)]}
+        c = self.cfg(lanes={"E": {"cores": 4}, "F": {"cores": 2}, "R": {"cores": 2}})
+        st = {"seq": 9, "running": [run("r", "R", 2)], "queue": [job("e", "E", 1), job("f", "F", 2)]}
         self.assertIsNone(self.head(c, st, 9.0))   # F would fit, but E (the head) is held by load
         self.assertEqual(self.head(c, st, 1.0), "e")
-        # order is unchanged when the load drops: E first, then F
-        st["running"] = [run("r", "E", 6)]
         st["queue"] = [job("f", "F", 2)]
         self.assertEqual(self.head(c, st, 1.0), "f")
         self.assertIsNone(self.head(c, st, 6.0))
@@ -123,14 +133,14 @@ class LoadGate(GuardCase):
         self.assertIsNone(cg.blocked_by(c, st, job("x", "D", 1), pool, 1.0))
         self.assertIsNone(cg.blocked_by(c, st, job("x", "D", 1), pool))
         # load alone puts nobody "ahead"
-        self.assertEqual(cg.ahead_of(c, {"seq": 1, "running": [], "queue": []}, job("n", "D", 1), pool, 9.0), 0)
+        self.assertEqual(cg.ahead_of(c, {"seq": 1, "running": [run("r", "B", 2)], "queue": []}, job("n", "D", 1), pool, 9.0), 0)
 
     def test_auto_limit_is_logical_cpus_plus_one(self):
         with SysctlEnv(self, "hw.logicalcpu=4,hw.memsize=%d" % (64 << 30)):
-            c = {"pool": None, "lanes": {}}
+            c = {"pool": None, "lanes": {"A": {"cores": 1}}}
             self.assertEqual(cg.load_limit(c), 5)
             self.assertFalse(cg.load_limit_is_set(c))
-            st = {"seq": 9, "running": [], "queue": [job("a", "A", 1)]}
+            st = {"seq": 9, "running": [run("r", "B", 1)], "queue": [job("a", "A", 1)]}
             self.assertEqual(self.head(c, st, 4.9), "a")
             self.assertIsNone(self.head(c, st, 5.0))
             c["load_limit"] = 12.5
@@ -152,25 +162,53 @@ class LoadGate(GuardCase):
         for bad in ("0", "x", "-3", "99999"):
             self.assertNotEqual(self.cli("pool", "set-load", bad, env=env).returncode, 0, bad)
 
-    def test_waiter_holds_for_load_then_goes_in_when_it_drops(self):
+    def start_waiter(self, env, lane="L"):
+        h = self.holder()
+        return h, self.popen_cli("enter", "--lane", lane, "--holder", str(h.pid), "--who", "abcd1234", "--label", "x", env=env)
+
+    def test_idle_machine_at_load_50_still_admits(self):
+        env = {"CPU_GUARD_FAKE_LOAD": "50", "CPU_GUARD_FAKE_SYSCTL": fake_sysctl(10, 32)}
+        h = self.holder()
+        r = self.cli("enter", "--lane", "L", "--holder", str(h.pid), env=env, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("export CPU_GUARD_TICKET=", r.stdout)
+        self.assertNotIn("Machine load", r.stderr)
+
+    def test_waiter_holds_for_load_while_a_job_runs_then_goes_in(self):
         loadfile = os.path.join(self.work, "load")
         with open(loadfile, "w") as f:
             f.write("50")
         env = {"CPU_GUARD_FAKE_LOAD": "@" + loadfile, "CPU_GUARD_FAKE_SYSCTL": fake_sysctl(10, 32)}
-        h = self.holder()
-        p = self.popen_cli("enter", "--lane", "L", "--holder", str(h.pid), "--who", "abcd1234", "--label", "x", env=env)
+        first = self.holder()
+        r = self.cli("enter", "--lane", "first", "--holder", str(first.pid), env=env, timeout=20)
+        self.assertIn("CPU_GUARD_TICKET=t-1", r.stdout)  # in at load 50: nothing was running
+        h, p = self.start_waiter(env)
 
         def queued():
             d = json.loads(self.cli("status", "--json", env=env).stdout)
             return d["queue"] and d
         d = self.wait_until(queued)
         self.assertEqual(d["queue"][0]["blocked_by"], "load")
-        self.assertEqual(d["load"][0] >= 0, True)
         time.sleep(0.8)
-        self.assertIsNone(p.poll(), "must still be waiting while the load is high")
+        self.assertIsNone(p.poll(), "must still be waiting while the load is high and a job runs")
         with open(loadfile, "w") as f:
             f.write("0.5")
         out, err = p.communicate(timeout=15)
         self.assertEqual(p.returncode, 0, err)
         self.assertIn("export CPU_GUARD_TICKET=", out)
         self.assertIn("Machine load 50.0 is over 11.0", err)
+
+    def test_waiter_goes_in_when_the_running_job_leaves_even_at_load_50(self):
+        env = {"CPU_GUARD_FAKE_LOAD": "50", "CPU_GUARD_FAKE_SYSCTL": fake_sysctl(10, 32)}
+        first = self.holder()
+        r = self.cli("enter", "--lane", "first", "--holder", str(first.pid), env=env, timeout=20)
+        self.assertIn("CPU_GUARD_TICKET=t-1", r.stdout)
+        h, p = self.start_waiter(env)
+        d = self.wait_until(lambda: (lambda x: x["queue"] and x)(json.loads(self.cli("status", "--json", env=env).stdout)))
+        self.assertEqual(d["queue"][0]["blocked_by"], "load")
+        time.sleep(0.6)
+        self.assertIsNone(p.poll())
+        self.assertEqual(self.cli("leave", "--ticket", "t-1", env=env).returncode, 0)
+        out, err = p.communicate(timeout=15)
+        self.assertEqual(p.returncode, 0, err)
+        self.assertIn("export CPU_GUARD_TICKET=", out)
