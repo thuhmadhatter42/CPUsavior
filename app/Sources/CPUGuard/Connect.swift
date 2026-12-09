@@ -77,57 +77,11 @@ struct ConnectPaths: Equatable {
     }
 }
 
-struct ProcessOutput: Equatable {
-    var status: Int32
-    var stdout: String
-    var stderr: String
-    var timedOut: Bool
-}
-
-/// Runs one program to the end, with a timeout; its own child only.
-enum Runner {
-    static func run(_ exe: String, _ args: [String], env: [String: String], timeout: TimeInterval) -> Result<ProcessOutput, CLIError> {
-        let shown = ([exe] + args).map { $0.contains(" ") ? "'\($0)'" : $0 }.joined(separator: " ")
-        guard FileManager.default.isExecutableFile(atPath: exe) else { return .failure(.notFound(exe)) }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: exe)
-        p.arguments = args
-        var e = env
-        // A GUI app gets launchd's short PATH; the scripts need python3 (Homebrew / python.org live outside it).
-        e["PATH"] = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" + (e["PATH"].map { ":" + $0 } ?? "")
-        p.environment = e
-        let out = Pipe(), err = Pipe()
-        p.standardOutput = out; p.standardError = err; p.standardInput = FileHandle.nullDevice
-        var outData = Data(), errData = Data()
-        let group = DispatchGroup()
-        group.enter(); group.enter()
-        DispatchQueue.global().async { outData = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
-        DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
-        do { try p.run() } catch {
-            try? out.fileHandleForWriting.close(); try? err.fileHandleForWriting.close()
-            return .failure(.launch(shown, error.localizedDescription))
-        }
-        let done = DispatchSemaphore(value: 0)
-        p.terminationHandler = { _ in done.signal() }
-        var timedOut = false
-        if done.wait(timeout: .now() + timeout) == .timedOut {
-            timedOut = true
-            p.terminate()
-            _ = done.wait(timeout: .now() + 2)
-        }
-        _ = group.wait(timeout: .now() + 2)
-        let o = String(data: outData, encoding: .utf8) ?? "", s = String(data: errData, encoding: .utf8) ?? ""
-        return .success(ProcessOutput(status: timedOut ? -1 : p.terminationStatus,
-                                      stdout: o.trimmingCharacters(in: .whitespacesAndNewlines),
-                                      stderr: s.trimmingCharacters(in: .whitespacesAndNewlines), timedOut: timedOut))
-    }
-}
-
 enum ConnectProbe {
     /// `cpu-guard --version` of the installed command. nil: it would not run or printed no number.
     static func installedVersion(of cli: URL, env: [String: String] = ProcessInfo.processInfo.environment) -> String? {
         guard case let .success(o) = Runner.run(cli.path, ["--version"], env: env, timeout: 6), o.status == 0,
-              let v = DottedVersion.parse(o.stdout) else { return nil }
+              let v = DottedVersion.parse(o.stdoutText) else { return nil }
         return v.map(String.init).joined(separator: ".")
     }
 
@@ -178,9 +132,9 @@ enum ConnectRunner {
             return ConnectOutcome(action: action, ok: false, message: "Could not start the \(action == .connect ? "installer" : "uninstaller").", detail: e.description)
         case let .success(o):
             log.info("connect", "\(action.rawValue): exit \(o.status)")
-            if !o.stdout.isEmpty { log.info("connect", "\(action.rawValue) stdout: \(o.stdout)") }
+            if !o.stdoutText.isEmpty { log.info("connect", "\(action.rawValue) stdout: \(o.stdoutText)") }
             if !o.stderr.isEmpty { (o.status == 0 ? log.warn : log.error)("connect", "\(action.rawValue) stderr: \(o.stderr)") }
-            let detail = [o.stdout, o.stderr].filter { !$0.isEmpty }.joined(separator: "\n")
+            let detail = [o.stdoutText, o.stderr].filter { !$0.isEmpty }.joined(separator: "\n")
             if o.timedOut { return ConnectOutcome(action: action, ok: false, message: "It took too long and was stopped.", detail: detail) }
             if o.status == 0 {
                 let m = action == .connect ? "Connected. Claude Code sessions that were already open may need a restart."

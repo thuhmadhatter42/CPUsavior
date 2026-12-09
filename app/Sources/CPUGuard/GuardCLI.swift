@@ -8,6 +8,8 @@ import Foundation
 //           cpu-guard rule add --comm <comm> --label <text>   (future runs of <comm> wait in line; nothing running is touched)
 // Every failure (missing CLI, non-zero exit, timeout, undecodable JSON) is an AppLog error with the command and stderr.
 // A call that outlives its timeout is terminated: it is the app's own child process, never a guarded job.
+// Every child process the app starts (this CLI, and Connect's install.sh / uninstall.sh / `cpu-guard --version`) goes
+// through ONE runner, `Runner.run` below.
 
 enum GuardCommand: Equatable {
     case status
@@ -39,11 +41,80 @@ enum GuardCommand: Equatable {
     var timeout: TimeInterval { isRead ? 6 : 12 }
 }
 
+/// A CLI call that exited 0: what it printed.
 struct CLIResult {
-    var status: Int32
     var stdout: Data
     var stderr: String
+}
+
+/// What one finished program run gave back (any exit code).
+struct ProcessOutput: Equatable {
+    var status: Int32          // the exit code; -1 when it was stopped at its timeout
+    var stdout: Data
+    var stderr: String         // trimmed
     var timedOut: Bool
+    var stdoutText: String { (String(data: stdout, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
+/// THE ONE PROCESS RUNNER: runs one program to the end, with a timeout. Only the app's own children (the CLI, the
+/// Connect scripts), never a guarded job. Blocking: call it off the main thread.
+enum Runner {
+    /// A GUI app gets launchd's short PATH; the CLI's `#!/usr/bin/env python3` and the Connect scripts must still find
+    /// python3 (Homebrew, python.org; Sofia: /usr/local/bin/python3). Put in front of whatever PATH the app has.
+    static let pathPrefix = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+    /// The command as a person would type it, for the log and the Report.
+    static func shown(_ exe: String, _ args: [String]) -> String {
+        ([exe] + args).map { $0.contains(" ") ? "'\($0)'" : $0 }.joined(separator: " ")
+    }
+
+    /// The pipes' bytes, written by the two reader threads and read once both are done (or given up on).
+    private final class Collected: @unchecked Sendable {
+        private let lock = NSLock()
+        private var out = Data(), err = Data()
+        func set(out d: Data) { lock.lock(); out = d; lock.unlock() }
+        func set(err d: Data) { lock.lock(); err = d; lock.unlock() }
+        var both: (Data, Data) { lock.lock(); defer { lock.unlock() }; return (out, err) }
+    }
+
+    static func run(_ exe: String, _ args: [String], env: [String: String] = ProcessInfo.processInfo.environment,
+                    timeout: TimeInterval) -> Result<ProcessOutput, CLIError> {
+        let cmd = shown(exe, args)
+        guard FileManager.default.isExecutableFile(atPath: exe) else { return .failure(.notFound(exe)) }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: exe)
+        p.arguments = args
+        var e = env
+        e["PATH"] = pathPrefix + (e["PATH"].map { ":" + $0 } ?? "")
+        p.environment = e
+        let out = Pipe(), err = Pipe()
+        p.standardOutput = out
+        p.standardError = err
+        p.standardInput = FileHandle.nullDevice
+        // The handler is in place before the child starts, so an instant exit cannot slip past it.
+        let done = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in done.signal() }
+        let got = Collected()
+        let group = DispatchGroup()
+        group.enter(); group.enter()
+        DispatchQueue.global().async { got.set(out: out.fileHandleForReading.readDataToEndOfFile()); group.leave() }
+        DispatchQueue.global().async { got.set(err: err.fileHandleForReading.readDataToEndOfFile()); group.leave() }
+        do { try p.run() } catch {
+            try? out.fileHandleForWriting.close(); try? err.fileHandleForWriting.close()
+            return .failure(.launch(cmd, error.localizedDescription))
+        }
+        var timedOut = false
+        if done.wait(timeout: .now() + timeout) == .timedOut {
+            timedOut = true
+            p.terminate()                       // our own child, never a guarded job
+            _ = done.wait(timeout: .now() + 2)
+        }
+        _ = group.wait(timeout: .now() + 2)
+        let (o, s) = got.both
+        return .success(ProcessOutput(status: timedOut ? -1 : p.terminationStatus, stdout: o,
+                                      stderr: (String(data: s, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                                      timedOut: timedOut))
+    }
 }
 
 enum CLIError: Error, Equatable, CustomStringConvertible {
@@ -96,48 +167,17 @@ final class GuardCLI: @unchecked Sendable {
     init(path: String = GuardCLI.resolvedPath()) { self.path = path }
 
     /// The command as a person would type it, for the log and the Report.
-    func display(_ cmd: GuardCommand) -> String {
-        ([path] + cmd.arguments).map { $0.contains(" ") ? "'\($0)'" : $0 }.joined(separator: " ")
-    }
+    func display(_ cmd: GuardCommand) -> String { Runner.shown(path, cmd.arguments) }
 
-    /// Blocking: call it off the main thread.
+    /// Blocking: call it off the main thread. A non-zero exit or a timeout is a failure.
     func run(_ cmd: GuardCommand) -> Result<CLIResult, CLIError> {
-        let shown = display(cmd)
-        guard FileManager.default.isExecutableFile(atPath: path) else { return .failure(.notFound(path)) }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: path)
-        p.arguments = cmd.arguments
-        var env = ProcessInfo.processInfo.environment
-        // A GUI app gets launchd's short PATH; the CLI's `#!/usr/bin/env python3` must still find python3
-        // (Sofia: /usr/local/bin/python3).
-        env["PATH"] = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" + (env["PATH"].map { ":" + $0 } ?? "")
-        p.environment = env
-        let out = Pipe(), err = Pipe()
-        p.standardOutput = out
-        p.standardError = err
-        p.standardInput = FileHandle.nullDevice
-        var outData = Data(), errData = Data()
-        let group = DispatchGroup()
-        group.enter(); group.enter()
-        DispatchQueue.global().async { outData = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
-        DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
-        do { try p.run() } catch {
-            try? out.fileHandleForWriting.close(); try? err.fileHandleForWriting.close()
-            return .failure(.launch(shown, error.localizedDescription))
+        switch Runner.run(path, cmd.arguments, timeout: cmd.timeout) {
+        case let .failure(e): return .failure(e)
+        case let .success(o):
+            if o.timedOut { return .failure(.timeout(display(cmd), cmd.timeout)) }
+            if o.status != 0 { return .failure(.exit(display(cmd), o.status, String(o.stderr.suffix(600)))) }
+            return .success(CLIResult(stdout: o.stdout, stderr: o.stderr))
         }
-        let done = DispatchSemaphore(value: 0)
-        p.terminationHandler = { _ in done.signal() }
-        var timedOut = false
-        if done.wait(timeout: .now() + cmd.timeout) == .timedOut {
-            timedOut = true
-            p.terminate()                       // our own child (the CLI call), never a guarded job
-            _ = done.wait(timeout: .now() + 2)
-        }
-        _ = group.wait(timeout: .now() + 2)
-        let stderr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if timedOut { return .failure(.timeout(shown, cmd.timeout)) }
-        if p.terminationStatus != 0 { return .failure(.exit(shown, p.terminationStatus, String(stderr.suffix(600)))) }
-        return .success(CLIResult(status: 0, stdout: outData, stderr: stderr, timedOut: false))
     }
 
     /// status --json, decoded. Decode failures carry the first bytes of what came back.
