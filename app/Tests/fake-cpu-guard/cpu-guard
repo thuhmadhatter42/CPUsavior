@@ -7,7 +7,7 @@ in $FAKE_CPU_GUARD_DIR/calls.log. Changes are applied to a copy so the app shows
   lane set L [--cores N] [--priority high|normal|low] [--door open|closed]
   pool set N
   --version
-Env: FAKE_CPU_GUARD_DIR (default $TMPDIR/fake-cpu-guard), FAKE_CPU_GUARD_FAIL=1 (every call fails, exit 1, stderr).
+Env: FAKE_CPU_GUARD_SAMPLE (a status json to serve instead of status-sample.json), FAKE_CPU_GUARD_DIR (default $TMPDIR/fake-cpu-guard), FAKE_CPU_GUARD_FAIL=1 (every call fails, exit 1, stderr).
 Never touches ~/.cpu-guard/. Select it in the app with CPU_GUARD_CLI=<this file>.
 """
 import datetime, json, os, sys, tempfile
@@ -22,7 +22,7 @@ def load():
     if os.path.exists(STATE):
         with open(STATE) as f:
             return json.load(f)
-    with open(os.path.join(HERE, "status-sample.json")) as f:
+    with open(os.environ.get("FAKE_CPU_GUARD_SAMPLE") or os.path.join(HERE, "status-sample.json")) as f:
         s = json.load(f)
     # rebase the sample's times onto now, keeping their spacing
     now = datetime.datetime.now().astimezone()

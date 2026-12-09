@@ -1,0 +1,12 @@
+{"version":"0.1.0","host":"js-macbook-pro","pool":8,"cores_in_use":4,"load":[3.1,3.6,4.2],
+ "lanes":[
+  {"name":"Jtools","cores":4,"priority":"normal","door":"open","running":1,"waiting":1},
+  {"name":"beat-key","cores":4,"priority":"low","door":"open","running":0,"waiting":0},
+  {"name":"cpu-guard","cores":2,"priority":"high","door":"closed","running":0,"waiting":0}
+ ],
+ "running":[
+  {"ticket":"t-17","lane":"Jtools","who":"54a32719","label":"waf build","cores":4,"pids":[12345],"since":"2026-12-08T15:01:02-08:00"}
+ ],
+ "queue":[
+  {"ticket":"t-18","lane":"Jtools","who":"54a32719","label":"waf test","position":1,"blocked_by":"lane busy","since":"2026-12-08T15:01:10-08:00"}
+ ]}
