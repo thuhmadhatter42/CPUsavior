@@ -620,6 +620,20 @@ def display_path(p):
     return shlex.quote(p)
 
 
+def line_now(cli, lane):
+    """The line as it stands, read only: the door never writes state. A file that cannot be read is left
+    exactly as it is; `enter` (the one writer) moves a corrupt one aside when the gated command arrives."""
+    config = cli.load_config(heal=False)
+    state = cli.load_state(heal=False)
+    cli.reap(state, quiet=True)
+    pool = cli.pool_size(config)
+    probe = {"ticket": "~new", "seq": 10 ** 12, "lane": lane}
+    load1 = cli.current_load1()
+    return {"ahead": cli.ahead_of(config, state, probe, pool, load1), "running": len(state["running"]),
+            "by_load": cli.blocked_by(config, state, probe, pool, load1) == "load",
+            "cores": cli.lane_need(config, lane, pool), "load1": load1, "limit": cli.load_limit(config)}
+
+
 def run():
     raw = sys.stdin.read()
     if not raw.strip():
@@ -667,47 +681,32 @@ def run():
             edits.extend(build_edits(segs[hsi], h))
         rewritten = apply_edits(cmd, edits)
 
-        # the line right now (read only: the door never writes state)
+        # the line right now, for the deny text only: the gate never depends on it
         try:
-            config = cli.load_config(heal=False)
-            state = cli.load_state(heal=False)
-            cli.reap(state, quiet=True)
-            pool = cli.pool_size(config)
-            probe = {"ticket": "~new", "seq": 10 ** 12, "lane": lane}
-            load1 = cli.current_load1()
-            ahead = cli.ahead_of(config, state, probe, pool, load1)
-            by_load = cli.blocked_by(config, state, probe, pool, load1) == "load"
-            running = len(state["running"])
-            cores = cli.lane_need(config, lane, pool)
+            line = line_now(cli, lane)
         except Exception as e:
-            door_error(cli, "door: could not read the line (%s: %s); command passes ungated" % (type(e).__name__, e))
-            try:  # a corrupt file would keep the door open forever: move it aside now
-                with cli.locked(timeout=1.0):
-                    cli.load_config(heal=True)
-                    cli.load_state(heal=True)
-            except Exception as e2:
-                door_error(cli, "door: could not heal state (%s: %s)" % (type(e2).__name__, e2))
-            return None
+            door_error(cli, "door: could not read the line (%s: %s); gated anyway (enter, the one writer, sorts the files out)" % (type(e).__name__, e))
+            line = None
 
         gated = 'eval "$(%s enter --holder $$ --lane %s --who %s --label %s)" && %s' % (
             display_path(cli_path), shlex.quote(lane), shlex.quote(who), shlex.quote(label), rewritten)
-        reason = ("CPU Savior: heavy command, so it waits its turn (lane %s, %d cores, one job at a time). "
-                  "Send exactly this instead:\n%s" % (lane, cores, gated))
-        if ahead >= 1:
+        reason = ("CPU Savior: heavy command, so it waits its turn (lane %s, %sone job at a time). "
+                  "Send exactly this instead:\n%s" % (lane, ("%d cores, " % line["cores"]) if line else "", gated))
+        if line is None:
+            ctx = ("The line could not be read just now (logged). You are not in line until you send the gated command. "
+                   "Use run_in_background: true; do not retry it once sent.")
+        elif line["ahead"] >= 1:
             ctx = ("%d ahead now (%d running). You are not in line until you send the gated command. "
                    "Once it is sent you are in line: do not retry it. Use run_in_background: true; "
-                   "it prints \"in\" when your turn comes." % (ahead, running))
-        elif by_load:
+                   "it prints \"in\" when your turn comes." % (line["ahead"], line["running"]))
+        elif line["by_load"]:
             ctx = ("0 ahead, but the machine load is high (load %.1f, limit %.1f): the gated command waits until it drops. "
                    "You are not in line until you send it. Use run_in_background: true; do not retry it once sent."
-                   % (load1, cli.load_limit(config)))
+                   % (line["load1"], line["limit"]))
         else:
             ctx = ("0 ahead now. You are not in line until you send the gated command; it starts at once. "
                    "Do not retry it once sent.")
-        try:
-            cli.get_log().info("door: gated lane=%s who=%s ahead=%d label=%r" % (lane, who, ahead, label))
-        except Exception:
-            pass
+        cli.get_log().info("door: gated lane=%s who=%s ahead=%s label=%r" % (lane, who, line["ahead"] if line else "?", label))
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": reason, "additionalContext": ctx}}
     except Exception as e:

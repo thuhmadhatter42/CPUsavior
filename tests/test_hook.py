@@ -254,26 +254,32 @@ class FailOpen(DoorCase):
         r = self.door("make", path="/nonexistent")
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
 
-    def test_corrupt_state_passes_the_command_logs_and_heals(self):
+    def corrupt_still_gates_and_enter_heals(self, name, text):
         os.makedirs(self.home, exist_ok=True)
-        with open(os.path.join(self.home, "state.json"), "w") as f:
-            f.write('{"running": [broken')
-        r = self.door("make -j8")
-        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        path = os.path.join(self.home, name)
+        with open(path, "w") as f:
+            f.write(text)
+        line, h = self.gated("make -j8")  # an unreadable line never opens the door
+        self.assertIn("could not be read", h["additionalContext"])
         err = self.log_text("door-errors.log")
         self.assertIn("could not read the line", err)
-        self.assertIn("state.json is corrupt", err)
-        self.assertLess(r.elapsed, 1.0)
-        self.gated("make -j8")  # healed: the next one is gated again
+        self.assertIn("%s is corrupt" % name, err)
+        with open(path) as f:
+            self.assertEqual(f.read(), text, "the door never writes or moves a file")
+        self.assertEqual([n for n in os.listdir(self.home) if ".corrupt-" in n], [])
+        # the gated command's enter (the one writer) moves it aside and lets the job in
+        r = self.cli("enter", "--lane", "L", "--holder", str(self.holder().pid))
+        self.assertIn("CPU_GUARD_TICKET=t-1", r.stdout, r.stderr)
+        self.assertEqual(len([n for n in os.listdir(self.home) if n.startswith(name + ".corrupt-")]), 1)
+        _, h = self.gated("make")  # and the door reads the line again
+        self.assertIn("4 cores, one job at a time", h["permissionDecisionReason"])
+        self.assertIn("0 ahead now", h["additionalContext"])
 
-    def test_corrupt_config_passes_the_command_logs_and_heals(self):
-        os.makedirs(self.home, exist_ok=True)
-        with open(os.path.join(self.home, "config.json"), "w") as f:
-            f.write("]]]")
-        r = self.door("make")
-        self.assertEqual((r.returncode, r.stdout), (0, ""))
-        self.assertIn("config.json is corrupt", self.log_text("door-errors.log"))
-        self.gated("make")
+    def test_corrupt_state_still_gates_logs_and_the_door_never_heals(self):
+        self.corrupt_still_gates_and_enter_heals("state.json", '{"running": [broken')
+
+    def test_corrupt_config_still_gates_logs_and_the_door_never_heals(self):
+        self.corrupt_still_gates_and_enter_heals("config.json", "]]]")
 
     def test_garbage_input_passes_and_is_logged(self):
         r = self.door("x", stdin="this is not json")
