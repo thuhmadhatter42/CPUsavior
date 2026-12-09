@@ -285,50 +285,39 @@ def load_state(heal=True):
 # pool, lanes, admission (pure functions; tested)
 # --------------------------------------------------------------------------------------------
 
+SYSCTL, PS, LSOF = "/usr/sbin/sysctl", "/bin/ps", "/usr/sbin/lsof"  # where macOS keeps them, whatever PATH says
 _HW = {}
 
 
 def sysctl_int(name):
-    """One integer from sysctl. Tests inject CPU_GUARD_FAKE_SYSCTL="hw.logicalcpu=10,hw.memsize=34359738368"."""
+    """One integer from sysctl, read once per process. The one source of the hardware numbers: when it cannot be
+    read this raises (there is no second source to fall back to). Tests inject
+    CPU_GUARD_FAKE_SYSCTL="hw.logicalcpu=10,hw.memsize=34359738368"; a name missing from it raises too."""
     fake = os.environ.get("CPU_GUARD_FAKE_SYSCTL")
-    try:
-        if fake is not None:
-            for kv in fake.split(","):
-                k, _, v = kv.partition("=")
-                if k.strip() == name and v.strip():
-                    return int(v)
-            return None
-        out = subprocess.run(["sysctl", "-n", name], capture_output=True, text=True, timeout=2)
-        return int(out.stdout.strip())
-    except Exception as e:
-        error("sysctl %s failed: %s: %s" % (name, type(e).__name__, e))
-        return None
-
-
-def _hw(name, fallback):
-    """One cached hardware number per (fake-sysctl setting, sysctl name)."""
-    ck = (os.environ.get("CPU_GUARD_FAKE_SYSCTL"), name)
-    if ck not in _HW:
-        _HW[ck] = sysctl_int(name) or fallback()
-    return _HW[ck]
+    key = (fake, name)
+    if key not in _HW:
+        try:
+            if fake is not None:
+                _HW[key] = int(dict(kv.split("=", 1) for kv in fake.split(","))[name])
+            else:
+                out = subprocess.run([SYSCTL, "-n", name], capture_output=True, text=True, timeout=2, check=True)
+                _HW[key] = int(out.stdout.strip())
+        except Exception as e:
+            raise GuardError("sysctl %s could not be read: %s: %s" % (name, type(e).__name__, e))
+    return _HW[key]
 
 
 def logical_cpus():
-    return max(1, _hw("hw.logicalcpu", lambda: os.cpu_count() or 4))
+    return sysctl_int("hw.logicalcpu")
 
 
 def ram_gb():
-    """RAM in GB (float), or None when it cannot be read."""
-    mem = _hw("hw.memsize", lambda: None)
-    return (mem / float(1 << 30)) if mem else None
+    return sysctl_int("hw.memsize") / float(1 << 30)
 
 
 def default_pool():
     """The calculated pool: min(logical CPUs, floor(RAM GB / 2)). PLAN section 9."""
-    logical, gb = logical_cpus(), ram_gb()
-    if gb is None:
-        return logical
-    return max(1, min(logical, int(gb // 2)))
+    return max(1, min(logical_cpus(), int(ram_gb() // 2)))
 
 
 def pool_is_set(config):
@@ -543,7 +532,7 @@ _SHELLS = ("sh", "bash", "zsh", "dash", "ksh")
 
 
 def _ps_parent(pid):
-    out = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True, text=True, timeout=2).stdout.strip()
+    out = subprocess.run([PS, "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True, text=True, timeout=2).stdout.strip()
     parts = out.split(None, 1)
     return int(parts[0]), (parts[1] if len(parts) > 1 else "")
 
@@ -1082,8 +1071,8 @@ def read_ps():
             return f.read()
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=2) as ex:
-        fa = ex.submit(subprocess.run, ["ps", "-wwAo", PS_COLUMNS], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=5)
-        fn = ex.submit(subprocess.run, ["ps", "-cAo", "pid=,comm="], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=5)
+        fa = ex.submit(subprocess.run, [PS, "-wwAo", PS_COLUMNS], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=5)
+        fn = ex.submit(subprocess.run, [PS, "-cAo", "pid=,comm="], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=5)
         p_args, p_names = fa.result(), fn.result()
     out_a, err_a, out_n = p_args.stdout, p_args.stderr, p_names.stdout
     if p_args.returncode != 0 and not out_a:
@@ -1125,7 +1114,7 @@ def read_cwds(pids):
         if fake:
             with open(fake) as f:
                 return parse_lsof(f.read())
-        out = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fn", "-p", ",".join(str(p) for p in sorted(pids))],
+        out = subprocess.run([LSOF, "-a", "-d", "cwd", "-Fn", "-p", ",".join(str(p) for p in sorted(pids))],
                              capture_output=True, text=True, timeout=5)
         return parse_lsof(out.stdout)  # lsof exits 1 when some pid vanished; the rest is still good
     except Exception as e:

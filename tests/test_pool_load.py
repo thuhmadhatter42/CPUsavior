@@ -59,9 +59,16 @@ class PoolMath(GuardCase):
         self.assertEqual(self.pool(4, 1), 1)         # floor(0.5) = 0, never below 1
         self.assertEqual(self.pool(16, 33.9), 16)    # floor(33.9 / 2) = 16
 
-    def test_unreadable_ram_falls_back_to_logical_cpus(self):
-        with SysctlEnv(self, "hw.logicalcpu=6"):
-            self.assertEqual(cg.default_pool(), 6)
+    def test_unreadable_hardware_numbers_are_an_error_never_a_guess(self):
+        # RAM unreadable used to mean pool = logical CPUs; logical CPUs unreadable, os.cpu_count() or 4
+        for fake, missing in (("hw.logicalcpu=6", "hw.memsize"), ("hw.memsize=%d" % (64 << 30), "hw.logicalcpu")):
+            with SysctlEnv(self, fake):
+                with self.assertRaises(cg.GuardError) as ctx:
+                    cg.default_pool()
+                self.assertIn(missing, str(ctx.exception))
+        r = self.cli("status", "--json", env={"CPU_GUARD_FAKE_SYSCTL": "hw.logicalcpu=6"})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("hw.memsize could not be read", r.stderr)
 
     def test_explicit_pool_wins_and_auto_clears_it(self):
         self.assertEqual(self.pool(10, 32, {"pool": 3, "lanes": {}}), 3)
