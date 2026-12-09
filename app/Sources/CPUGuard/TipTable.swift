@@ -9,7 +9,9 @@ extension HouseTips {
     static let door = HouseTip("DOOR", "Closed: queued jobs wait. Running ones keep going.")
     static let menu = HouseTip("MORE", "Settings, Quick Keys, Help, Quit.")
     static let refresh = HouseTip("REFRESH", "Read the guard now.")
+    static let poolAuto = HouseTip("AUTO", "Pool worked out from this Mac's cores and memory.")
+    static let gateThis = HouseTip("GATE THIS", "Future runs wait in line. Running ones keep going.")
 
     /// Every tip above, for the launch check and the test. A tip left out of this list is not checked.
-    static let all: [HouseTip] = [report, accent, highContrast, pool, cores, priority, door, menu, refresh]
+    static let all: [HouseTip] = [report, accent, highContrast, pool, cores, priority, door, menu, refresh, poolAuto, gateThis]
 }

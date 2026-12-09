@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """fake-cpu-guard: a stand-in for the real `cpu-guard` CLI, for the CPU Guard app's own tests and screenshots.
 
-Serves status-sample.json (the frozen status --json contract) and records every change command, one argv per line,
-in $FAKE_CPU_GUARD_DIR/calls.log. Changes are applied to a copy so the app shows them on its next read.
+Serves status-sample.json (the frozen status --json contract) and procs-sample.json (plan §9: one hot agent with
+80 Chrome, one calm agent with a gated build, two "other" processes), and records every change command, one argv per
+line, in $FAKE_CPU_GUARD_DIR/calls.log. Changes are applied to a copy so the app shows them on its next read.
   status [--json]                 print the state (times rebased so the oldest 'since' is ~12 min ago)
+  procs [--json]                  print the process view; a comm with a rule added shows gate_rule "user:<comm>"
   lane set L [--cores N] [--priority high|normal|low] [--door open|closed]
-  pool set N
+  pool set N | pool auto          set: pool_mode "set"; auto: pool = pool_calculated (10 when the sample has none), pool_mode "auto"
+  rule add --comm C | --match GLOB [--label TEXT]
   --version
-Env: FAKE_CPU_GUARD_SAMPLE (a status json to serve instead of status-sample.json), FAKE_CPU_GUARD_DIR (default $TMPDIR/fake-cpu-guard), FAKE_CPU_GUARD_FAIL=1 (every call fails, exit 1, stderr).
+Env: FAKE_CPU_GUARD_SAMPLE (a status json to serve instead of status-sample.json), FAKE_CPU_GUARD_PROCS_SAMPLE (a procs
+json instead of procs-sample.json), FAKE_CPU_GUARD_NO_PROCS=1 (act like an older CLI: procs and rule are unknown,
+argparse's exit 2 "invalid choice"), FAKE_CPU_GUARD_DIR (default $TMPDIR/fake-cpu-guard), FAKE_CPU_GUARD_FAIL=1 (every
+call fails, exit 1, stderr).
 Never touches ~/.cpu-guard/. Select it in the app with CPU_GUARD_CLI=<this file>.
 """
 import datetime, json, os, sys, tempfile
@@ -16,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DIR = os.environ.get("FAKE_CPU_GUARD_DIR") or os.path.join(tempfile.gettempdir(), "fake-cpu-guard")
 STATE = os.path.join(DIR, "state.json")
 CALLS = os.path.join(DIR, "calls.log")
+RULES = os.path.join(DIR, "rules.json")
 
 
 def load():
@@ -33,6 +40,25 @@ def load():
         i["since"] = (t + shift).astimezone().isoformat(timespec="seconds")
     save(s)
     return s
+
+
+def rules():
+    if os.path.exists(RULES):
+        with open(RULES) as f:
+            return json.load(f)
+    return []
+
+
+def procs():
+    with open(os.environ.get("FAKE_CPU_GUARD_PROCS_SAMPLE") or os.path.join(HERE, "procs-sample.json")) as f:
+        p = json.load(f)
+    comms = {r["comm"] for r in rules() if r.get("comm")}
+    for a in p.get("agents", []):
+        for g in a.get("top", []):
+            if g.get("gate_rule") is None and g.get("comm") in comms:
+                g["gate_rule"] = "user:" + g["comm"]
+    p["at"] = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    return p
 
 
 def save(s):
@@ -58,6 +84,9 @@ def main(argv):
     if os.environ.get("FAKE_CPU_GUARD_FAIL") == "1":
         record(["FAIL"] + argv)
         die("told to fail (FAKE_CPU_GUARD_FAIL=1)", 1)
+    old = os.environ.get("FAKE_CPU_GUARD_NO_PROCS") == "1"
+    if old and argv[:1] in (["procs"], ["rule"]):
+        die("argument command: invalid choice: '%s' (choose from 'enter', 'leave', 'run', 'status', 'lane', 'pool')" % argv[0])
     if argv[:1] == ["--version"]:
         print("cpu-guard 0.1.0 (fake)"); return 0
     if argv[:1] == ["status"]:
@@ -67,6 +96,13 @@ def main(argv):
         else:
             print("pool %d, %d in use" % (s["pool"], s["cores_in_use"]))
         return 0
+    if argv[:1] == ["procs"]:
+        p = procs()
+        if "--json" in argv:
+            print(json.dumps(p))
+        else:
+            print("%d agents, %d other" % (len(p["agents"]), len(p["other"])))
+        return 0
     if argv[:2] == ["pool", "set"] and len(argv) == 3:
         record(argv)
         s = load()
@@ -74,7 +110,35 @@ def main(argv):
         if n < 1:
             die("pool must be >= 1")
         s["pool"] = n
+        s["pool_mode"] = "set"
         save(s); return 0
+    if argv == ["pool", "auto"]:
+        record(argv)
+        s = load()
+        s["pool"] = s.get("pool_calculated") or 10
+        s["pool_mode"] = "auto"
+        save(s); return 0
+    if argv[:2] == ["rule", "add"]:
+        record(argv)
+        rest, rule = argv[2:], {}
+        while rest:
+            flag = rest.pop(0)
+            if not rest:
+                die("%s needs a value" % flag)
+            val = rest.pop(0)
+            if flag in ("--comm", "--match", "--label"):
+                rule[flag[2:]] = val
+            else:
+                die("bad flag %s" % flag)
+        if not rule.get("comm") and not rule.get("match"):
+            die("rule add needs --comm or --match")
+        rs = rules()
+        rs.append(rule)
+        os.makedirs(DIR, exist_ok=True)
+        with open(RULES, "w") as f:
+            json.dump(rs, f)
+        sys.stderr.write("fake-cpu-guard: rule added (future runs only)\n")
+        return 0
     if argv[:2] == ["lane", "set"] and len(argv) >= 3:
         record(argv)
         s = load()

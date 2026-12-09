@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller = c
         c.install()
         GuardModel.shared.start()
+        AgentsModel.shared.start()
         ConnectModel.shared.refresh()
         Task { await CustomizeCenter.shared.refreshAll() }
         if CommandLine.arguments.contains("--open-popover") {           // for screenshots and tests
@@ -52,6 +53,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let lane = a[i + 1]
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { GuardModel.shared.setCores(lane, n) }
         }
+        // Test seams for the Agents section, same rule (CPU_GUARD_CLI set): `--debug-gate <comm>` runs what "Gate this"
+        // runs after J confirms (no alert), `--debug-pool-auto` what the Auto button runs.
+        if let i = a.firstIndex(of: "--debug-gate"), a.indices.contains(i + 1),
+           ProcessInfo.processInfo.environment[House.cliEnv] != nil {
+            let comm = a[i + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) {
+                let m = AgentsModel.shared
+                if let ag = m.agents.first(where: { HotAdvice.make($0)?.comm == comm }), let adv = HotAdvice.make(ag) {
+                    m.gate(GateRequest(agent: ag, advice: adv))
+                } else {
+                    AppLog.shared.error("debug", "--debug-gate: no agent whose top group is \(comm)")
+                }
+            }
+        }
+        if a.contains("--debug-pool-auto"), ProcessInfo.processInfo.environment[House.cliEnv] != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { GuardModel.shared.setPoolAuto() }
+        }
         // Test seam: `--debug-open-customize <area>` = what a popover Customize button does (the house window must come up).
         if let i = a.firstIndex(of: "--debug-open-customize"), a.indices.contains(i + 1),
            ProcessInfo.processInfo.environment[House.cliEnv] != nil {
@@ -62,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ note: Notification) {
         GuardModel.shared.stop()
+        AgentsModel.shared.stop()
         AppLog.shared.info("app", "quit")
     }
 }
@@ -88,7 +107,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
             b.target = self
             b.action = #selector(clicked(_:))
             b.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            let host = PassThroughHostingView(rootView: AnyView(StatusLabel(model: model).accentRoot()))
+            let host = PassThroughHostingView(rootView: AnyView(StatusLabel(model: model, agents: AgentsModel.shared).accentRoot()))
             host.translatesAutoresizingMaskIntoConstraints = false
             b.addSubview(host)
             NSLayoutConstraint.activate([
@@ -105,7 +124,8 @@ final class StatusController: NSObject, NSPopoverDelegate {
         popover.animates = false
         popover.appearance = NSAppearance(named: .darkAqua)
         popover.delegate = self
-        let root = PopoverView(model: model, showMenu: { [weak self] in self?.popUpMenuAtMouse() }).accentRoot()
+        let root = PopoverView(model: model, showMenu: { [weak self] in self?.popUpMenuAtMouse() },
+                               gate: { [weak self] g in self?.confirmGate(g) }).accentRoot()
         popover.contentViewController = NSHostingController(rootView: root)
 
         buildHouseWindow()
@@ -283,6 +303,20 @@ final class StatusController: NSObject, NSPopoverDelegate {
     @objc func openLicenses() { HouseHelp.open(HouseHelp.licenses) }
     @objc func quit() { NSApp.terminate(nil) }
 
+    /// "Gate this": ask first, in plain words (future runs wait; nothing running is touched), then one `rule add`.
+    func confirmGate(_ g: GateRequest) {
+        popover.performClose(nil)
+        let a = NSAlert()
+        a.messageText = g.title
+        a.informativeText = g.body
+        a.addButton(withTitle: g.confirm)
+        a.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard a.runModal() == .alertFirstButtonReturn else { AppLog.shared.info("agents", "gate \(g.comm): cancelled"); return }
+        AgentsModel.shared.gate(g)
+        showPopover()
+    }
+
     @objc func connectClaude() { ConnectModel.shared.run(.connect); showPopover() }
 
     @objc func disconnectClaude() {
@@ -335,7 +369,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
         let root = HouseHost(model: model)
             .accentRoot()
             .quickKeysSheet()
-            .reportSheet(extra: { [model] in model.summary })
+            .reportSheet(extra: { [model] in model.summary + AgentsModel.shared.summary })
             .uninstallSheet(what: "\(House.appName) (the app only; its Claude Code helper stays unless you Disconnect first)")
             .doctorSheet()
             .customizeSheet(preview: { [model] s in Previews.row(for: s, model: model) })
@@ -412,6 +446,14 @@ final class StatusController: NSObject, NSPopoverDelegate {
                 case let .failure(e): return .init(state: .fail, detail: e.description)
                 }
             },
+            DoctorCheck(name: "Process view") {
+                switch GuardCLI().procs() {
+                case let .success(p): return .init(state: .ok, detail: "\(p.agents.count) agents, \(p.other.count) other busy processes")
+                case let .failure(e) where e.isUnknownCommand:
+                    return .init(state: .warn, detail: "This cpu-guard has no procs command. Use Connect to Claude Code to update it.")
+                case let .failure(e): return .init(state: .fail, detail: e.description)
+                }
+            },
         ]
     }
 
@@ -422,8 +464,10 @@ final class StatusController: NSObject, NSPopoverDelegate {
 }
 
 /// The status-bar face: cores in use / pool. Lit (accent + house glow) only while a job runs.
+/// The number turns amber while any agent is hot (ungated CPU over its lane's cores for 30 s).
 struct StatusLabel: View {
     @ObservedObject var model: GuardModel
+    @ObservedObject var agents: AgentsModel
     @Environment(\.accent) private var theme
 
     var body: some View {
@@ -433,12 +477,13 @@ struct StatusLabel: View {
             Image(systemName: model.error != nil && s == nil ? "exclamationmark.triangle" : "cpu")
                 .font(.system(size: 12, weight: .medium))
             Text(text).font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .foregroundColor(agents.anyHot ? Color.orange : nil)
         }
         .foregroundColor(model.running ? theme.color : Color(nsColor: .labelColor))
         .accentGlow(HouseGlow.Full.litText, active: model.running)
         .fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(House.appName): \(text) cores in use")
+        .accessibilityLabel("\(House.appName): \(text) cores in use" + (agents.anyHot ? ", an agent is hot" : ""))
     }
 }
 

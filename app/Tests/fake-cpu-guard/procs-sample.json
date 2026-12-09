@@ -1,0 +1,14 @@
+{"at":"2026-12-08T21:20:00-08:00","logical_cpus":10,"load":[12.4,9.8,7.2],
+ "agents":[
+  {"claude_pid":31515,"folder":"~/goat-arc/obsidian-vault/goat-mind/10-dev/CPUsavior","lane":"CPUsavior","cpu":812.0,"rss_mb":2900,
+   "procs":86,"gated_cpu":0.0,"ungated_cpu":812.0,
+   "top":[{"comm":"Google Chrome","count":80,"cpu":740.0,"rss_mb":2600,"kind":"browser","gate_rule":null},
+          {"comm":"node","count":3,"cpu":64.0,"rss_mb":210,"kind":null,"gate_rule":null},
+          {"comm":"python3.9","count":2,"cpu":8.0,"rss_mb":60,"kind":null,"gate_rule":null}]},
+  {"claude_pid":28870,"folder":"~/dev/Jtools/Jtools","lane":"Jtools","cpu":396.0,"rss_mb":1800,
+   "procs":12,"gated_cpu":380.0,"ungated_cpu":16.0,
+   "top":[{"comm":"clang","count":4,"cpu":380.0,"rss_mb":1200,"kind":"build","gate_rule":"builtin:build","gated_cpu":380.0},
+          {"comm":"zsh","count":3,"cpu":0.4,"rss_mb":12,"kind":null,"gate_rule":null}]}
+ ],
+ "other":[{"pid":423,"comm":"WindowServer","cpu":28.7,"rss_mb":400},
+          {"pid":611,"comm":"mds_stores","cpu":12.2,"rss_mb":180}]}

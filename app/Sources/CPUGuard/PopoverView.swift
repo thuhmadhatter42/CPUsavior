@@ -1,14 +1,18 @@
 import SwiftUI
 
-// THE POPOVER: pool used / total, load, what runs, the line, and every lane with its three controls.
-// It only shows what `cpu-guard status --json` said and sends `lane set` / `pool set`; it owns no state of the guard.
+// THE POPOVER: pool used / total, load, what runs, the line, the agents (every process linked to its Claude session),
+// and every lane with its three controls. It only shows what `cpu-guard status --json` and `procs --json` said and sends
+// `lane set` / `pool set|auto` / `rule add`; it owns no state of the guard.
 
 struct PopoverView: View {
     @ObservedObject var model: GuardModel
+    @ObservedObject var agents: AgentsModel = .shared
     @ObservedObject private var customize = CustomizeCenter.shared
     @ObservedObject private var idle = IdleLanesState.shared
     @ObservedObject private var connect = ConnectModel.shared
     var showMenu: () -> Void = {}
+    /// "Gate this": the status controller asks J first (an alert), then calls agents.gate.
+    var gate: (GateRequest) -> Void = { _ in }
     @Environment(\.accent) private var theme
     @State private var contentHeight: CGFloat = 300
 
@@ -24,12 +28,13 @@ struct PopoverView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     runningSection
                     lineSection
+                    agentsSection
                     lanesSection
                 }
                 .padding(.horizontal, 16).padding(.vertical, 14)
                 .background(GeometryReader { g in Color.clear.preference(key: ContentHeight.self, value: g.size.height) })
             }
-            .frame(height: min(max(contentHeight, 60), 480))
+            .frame(height: min(max(contentHeight, 60), 540))
             .onPreferenceChange(ContentHeight.self) { contentHeight = $0 }
             Rule()
             footer.padding(.horizontal, 16).padding(.vertical, 10)
@@ -80,6 +85,9 @@ struct PopoverView: View {
                 CoreStepper(value: pool, range: model.poolRange, unit: "cores") { model.setPool($0) }
                     .disabled(s == nil)
                     .tip(HouseTips.pool)
+                PoolAutoButton(on: model.poolAuto, label: model.poolAutoLabel) { model.setPoolAuto() }
+                    .disabled(s == nil)
+                    .tip(HouseTips.poolAuto)
                 Spacer()
             }
         }
@@ -108,8 +116,16 @@ struct PopoverView: View {
             if q.isEmpty {
                 Empty(text: model.status == nil ? "No reading yet." : "No one in line.")
             } else if let store = customize.store("line") {
-                ForEach(q) { WaitingRow(job: $0, now: model.now, store: store) }
+                ForEach(q) { WaitingRow(job: $0, now: model.now, store: store, reason: model.status?.reason($0)) }
             }
+        }
+    }
+
+    // MARK: agents
+
+    @ViewBuilder private var agentsSection: some View {
+        if let store = customize.store("agents") {
+            AgentsSection(agents: agents, store: store, gate: gate)
         }
     }
 
@@ -195,6 +211,8 @@ struct WaitingRow: View {
     let job: GuardStatus.WaitingJob
     let now: Date
     @ObservedObject var store: CustomizeStore
+    /// The status's words for why it waits ("load 12.4, limit 11"); nil = the job's own.
+    var reason: String? = nil
 
     var body: some View {
         HStack(spacing: 10) {
@@ -205,7 +223,8 @@ struct WaitingRow: View {
                 if id == "why" {
                     HStack(spacing: 3) {
                         if job.blockedBy == "door closed" { Image(systemName: "lock.fill").font(.system(size: 9)) }
-                        Text(job.why)
+                        if job.blockedBy == "load" { Image(systemName: "gauge").font(.system(size: 9)) }
+                        Text(reason ?? job.why)
                     }
                     .font(.system(size: 12)).foregroundColor(.secondary).lineLimit(1)
                 } else {
@@ -432,10 +451,17 @@ enum Previews {
         case "lanes":
             let l = s?.lanes.first ?? GuardStatus.Lane(name: "Jtools", cores: 4, running: 1, waiting: 2)
             return AnyView(LaneRow(lane: l, model: model, store: store).disabled(true))
+        case "agents":
+            let a = AgentsModel.shared.agents.first ?? sampleAgent
+            return AnyView(AgentRow(agent: a, hot: false, advice: nil, laneCores: AgentsModel.shared.laneCores(a.lane),
+                                    expanded: false, store: store).disabled(true))
         default: return nil
         }
     }
 
+    private static let sampleAgent = ProcsSnapshot.Agent(
+        claudePid: 31515, folder: "~/dev/Jtools/Jtools", lane: "Jtools", cpu: 395, rssMB: 1800, procs: 12, gatedCPU: 380,
+        top: [.init(comm: "clang", count: 4, cpu: 380, rssMB: 1200, kind: "build", gateRule: "builtin:build", gatedCPU: 380)])
     private static let sampleRunning: GuardStatus.RunningJob? = try? JSONDecoder().decode(GuardStatus.RunningJob.self, from: Data(
         #"{"ticket":"t-1","lane":"Jtools","who":"54a32719","label":"waf build","cores":4,"pids":[12345],"since":"2026-12-08T15:01:02-08:00"}"#.utf8))
     private static let sampleWaiting: GuardStatus.WaitingJob? = try? JSONDecoder().decode(GuardStatus.WaitingJob.self, from: Data(
