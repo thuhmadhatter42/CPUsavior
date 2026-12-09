@@ -140,7 +140,7 @@ struct AgentRow: View {
                     if let k = g.kind, !k.isEmpty {
                         Text(k).font(.system(size: 10, weight: .semibold)).foregroundColor(.secondary)
                             .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(Capsule().fill(Color.white.opacity(0.06)))
+                            .background(Look.pill.fill(Color.white.opacity(0.06)))
                     }
                     Text(ProcText.cores(g.cpu)).font(.system(size: 11, design: .monospaced)).foregroundColor(.secondary)
                         .frame(minWidth: 70, alignment: .trailing)
@@ -158,8 +158,8 @@ struct HotBadge: View {
             .font(.system(size: 9, weight: .heavy)).tracking(0.8)
             .foregroundColor(Look.alarm)
             .padding(.horizontal, 5).padding(.vertical, 1.5)
-            .background(Capsule().fill(Look.alarm.opacity(0.16)))
-            .overlay(Capsule().strokeBorder(Look.alarm.opacity(0.55), lineWidth: 0.75))
+            .background(Look.pill.fill(Look.alarm.opacity(0.16)))
+            .overlay(Look.pill.strokeBorder(Look.alarm.opacity(0.55), lineWidth: 0.75))
             .accessibilityLabel("Hot")
     }
 }
@@ -233,9 +233,9 @@ struct PoolAutoButton: View {
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundColor(on ? theme.ink.color : theme.color)
                 .padding(.horizontal, 8).frame(height: 20)
-                .background(Capsule().fill(on ? theme.color : Color.clear))
-                .overlay(Capsule().strokeBorder(theme.color.opacity(on ? 0 : 0.55), lineWidth: 1))
-                .contentShape(Capsule())
+                .background(Look.pill.fill(on ? theme.color : Color.clear))
+                .overlay(Look.pill.strokeBorder(theme.color.opacity(on ? 0 : 0.55), lineWidth: 1))
+                .contentShape(Look.pill)
         }
         .buttonStyle(.plain)
         .opacity(enabled ? 1 : 0.4)

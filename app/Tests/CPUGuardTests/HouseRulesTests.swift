@@ -3,7 +3,7 @@ import XCTest
 
 /// The house kit's retrofit rules, held on the app's OWN files (the kit's module copies have their own tests):
 /// no literal amber or other literal colour outside Look.swift, every tip through the tip table, every chord through
-/// Quick Keys, no timed nudges, and the Customize table keeps today's view.
+/// Quick Keys, no timed nudges, every pill is Look.pill, and the Customize table keeps today's view.
 final class HouseRulesTests: XCTestCase {
     static let appOwned = ["AgentsModel", "AgentsView", "CPUGuardApp", "Connect", "CustomizeTable", "GuardCLI", "GuardModel",
                            "GuardStatus", "HouseConfig", "IdleLanes", "Look", "PopoverView", "Procs",
@@ -24,7 +24,7 @@ final class HouseRulesTests: XCTestCase {
         XCTAssertEqual(Set(files).subtracting(kit), Set(Self.appOwned), "a new app file: add it to appOwned")
     }
 
-    func testNoLiteralColoursNoLooseTipsNoLiteralChordsNoTimedNudges() throws {
+    func testNoLiteralColoursNoLooseTipsNoLiteralChordsNoTimedNudgesNoBareCapsules() throws {
         let rules: [(String, String)] = [
             (#"\.(orange|yellow|green|red|blue|purple|pink)\b"#, "a literal colour (the accent, or Look.alarm)"),
             (#"Color\((white|red):"#, "a literal colour (theme.ink for text on the accent)"),
@@ -32,6 +32,7 @@ final class HouseRulesTests: XCTestCase {
             (#"\.accessibilityHint\("#, "a loose hint (.tip() sets it)"),
             (#"keyEquivalent: "[^"]"#, "a literal chord (a Quick Keys row)"),
             (#"asyncAfter"#, "a timed nudge"),
+            (#"\bCapsule\("#, "a bare Capsule (Look.pill: the continuous one strokes a bar at each end)"),
         ]
         for name in Self.appOwned where name != "Look" {
             let text = try source(name)
