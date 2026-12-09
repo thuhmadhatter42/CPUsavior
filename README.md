@@ -64,7 +64,7 @@ must not retry.
   name, a bare `x.git` gives `x`), else the folder name. Read from git's own files (`.git`, `gitdir:`,
   `commondir`), no `git` process, one resolver for `enter`, `run`, the door and `procs`.
   Override with env `CPU_GUARD_LANE` or `CPU_GUARD_LANE=x make`.
-  A lane is created with its first job: 4 cores, `normal`, door `open`.
+  A lane is created with its first job: 4 cores (`status --json` sends it as `default_cores`), `normal`, door `open`.
 - **Cores** per lane = what each of its jobs gets (`-j<cores>`, capped at the pool).
 - **Priority** `high` / `normal` / `low`. **Door** `open` / `closed` (closed: its jobs wait, the
   running one is untouched).

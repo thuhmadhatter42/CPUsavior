@@ -810,6 +810,7 @@ def snapshot():
             "pool_mode": "set" if pool_is_set(config) else "auto", "pool_calculated": default_pool(),
             "logical_cpus": logical_cpus(), "load_limit": load_limit(config),
             "load_limit_mode": "set" if load_limit_is_set(config) else "auto",
+            "default_cores": LANE_DEFAULTS["cores"],
             "cores_in_use": sum(r["cores"] for r in running), "load": [round(x, 2) for x in load],
             "lanes": lanes, "running": running, "queue": queue}
 

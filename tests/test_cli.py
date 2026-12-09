@@ -56,6 +56,7 @@ class Surface(GuardCase):
         s = self.status()
         self.assertEqual(validate(s, schema()), [], s)
         self.assertEqual(set(s), set(sample))
+        self.assertEqual(set(s), set(schema()["properties"]))  # every key sent is in the schema, every schema key is sent
         self.assertEqual(set(s["running"][0]), set(sample["running"][0]))
         self.assertEqual(set(s["queue"][0]), set(sample["queue"][0]))
         self.assertEqual(set(s["lanes"][0]), set(sample["lanes"][0]))
@@ -73,6 +74,15 @@ class Surface(GuardCase):
         t = self.cli("status").stdout
         self.assertIn(os.path.join(self.home, "logs", "cpu-guard.log"), t)
         self.assertIn(os.path.join(self.home, "logs", "door-errors.log"), t)
+
+    def test_status_sends_the_lane_default_the_engine_uses(self):
+        # the app copied DEFAULT_CORES = 4 because status did not send it: two owners of one number
+        d = self.status()["default_cores"]
+        h = self.holder()
+        self.cli("enter", "--lane", "Fresh", "--holder", str(h.pid))
+        self.assertEqual(self.status()["lanes"][0]["cores"], d)
+        cg = helpers.load_cli_module()
+        self.assertEqual(d, cg.LANE_DEFAULTS["cores"])
 
     def test_lane_and_pool_admin(self):
         self.assertEqual(self.cli("pool", "set", "6").returncode, 0)
