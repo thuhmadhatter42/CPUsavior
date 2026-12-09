@@ -76,4 +76,5 @@ if [ "$ALL" = 1 ] && [ -d "$GUARD_HOME" ]; then
 elif [ -d "$GUARD_HOME" ]; then
   printf 'kept %s (config, state, logs); use --all to Trash it\n' "$GUARD_HOME"
 fi
-printf 'CPU Savior uninstalled. Next: ~/.claude/scripts/sync-claude-setup.sh\n'
+printf 'CPU Savior uninstalled.\n'
+if [ -x "$CLAUDE_DIR/scripts/sync-claude-setup.sh" ]; then printf 'Next: ~/.claude/scripts/sync-claude-setup.sh (carries it to the other accounts and Macs)\n'; fi

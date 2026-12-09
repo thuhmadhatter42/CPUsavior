@@ -71,4 +71,5 @@ with open(tmp, "w") as f:
 os.replace(tmp, path)
 print("registered %s in %s (backup %s)" % (hook, path, backup))
 PYEOF
-printf 'CPU Savior %s installed. Next: ~/.claude/scripts/sync-claude-setup.sh\n' "$VERSION"
+printf 'CPU Savior %s installed.\n' "$VERSION"
+if [ -x "$CLAUDE_DIR/scripts/sync-claude-setup.sh" ]; then printf 'Next: ~/.claude/scripts/sync-claude-setup.sh (carries it to the other accounts and Macs)\n'; fi
