@@ -2,7 +2,8 @@
 """CPU Savior door: PreToolUse Bash hook (PLAN-cpu-guard.md section 2).
 
 Reads the hook JSON on stdin. A heavy command (make, waf, xcodebuild, swift build, npm run build,
-build*.sh, headless-browser jobs: real-search render.py, playwright, puppeteer ...) is denied with the exact gated command to send instead:
+build*.sh, headless-browser jobs: real-search render.py, playwright, puppeteer ..., and any command
+matching a custom rule in config.json "rules", kind custom) is denied with the exact gated command to send instead:
 
     eval "$(cpu-guard enter --holder $$ --lane L --who S --label D)" && <original, -j capped>
 
@@ -325,8 +326,86 @@ def _browser_job(name, args, cdpath):
     return False
 
 
-def classify(seg, i, cdpath=None):
-    """-> (kind, tool_idx, sub_idx) when seg[i:] is a heavy command, else None. Indexes are into seg."""
+def valid_rules(raw, log=None):
+    """Custom rules (config.json "rules") that are well formed. A bad entry or a bad list is skipped and
+    logged, never raised: a broken rule must not break the door (fail open).
+    Entry: {"id": str, "comm": str} or {"id": str, "match": str}, optional "label"."""
+    out = []
+    if raw is None:
+        return out
+    if not isinstance(raw, list):
+        if log:
+            log("rules is not a list (%s); ignoring all custom rules" % type(raw).__name__)
+        return out
+    for n, r in enumerate(raw):
+        has_comm = isinstance(r, dict) and isinstance(r.get("comm"), str) and bool(r["comm"].strip())
+        has_match = isinstance(r, dict) and isinstance(r.get("match"), str) and bool(r["match"].strip())
+        ok = isinstance(r, dict) and isinstance(r.get("id"), str) and bool(r["id"]) and has_comm != has_match
+        if not ok:
+            if log:
+                log("rule #%d is malformed (%r); ignoring it" % (n, str(r)[:80]))
+            continue
+        d = {"id": r["id"], "label": r.get("label") if isinstance(r.get("label"), str) else ""}
+        if has_comm:
+            d["comm"] = r["comm"].strip()
+        else:
+            d["match"] = r["match"].strip()
+        out.append(d)
+    return out
+
+
+def read_rules(log=None):
+    """The valid custom rules from $CPU_GUARD_HOME/config.json. Any trouble -> [] and a log line."""
+    home = os.environ.get("CPU_GUARD_HOME") or os.path.expanduser("~/.cpu-guard")
+    try:
+        with open(os.path.join(home, "config.json")) as f:
+            txt = f.read()
+    except (IOError, OSError):
+        return []
+    try:
+        if not txt.strip():
+            return []
+        cfg = json.loads(txt)
+        if not isinstance(cfg, dict):
+            raise ValueError("config is not an object")
+        return valid_rules(cfg.get("rules"), log)
+    except Exception as e:
+        if log:
+            log("config.json unreadable for rules (%s: %s); custom rules off" % (type(e).__name__, e))
+        return []
+
+
+def rule_matches(rule, name, text):
+    """name = the command's program name, text = the whole command line (program + args, single spaces).
+    comm rule: program name equals it. match rule: fnmatch glob on the command line; a glob with no
+    wildcard characters is a substring match."""
+    if "comm" in rule:
+        return name == rule["comm"]
+    g = rule["match"]
+    if not any(c in g for c in "*?["):
+        g = "*" + g + "*"
+    return fnmatch.fnmatchcase(text, g)
+
+
+def custom_rule(name, text, rules):
+    for r in rules or ():
+        if rule_matches(r, name, text):
+            return r
+    return None
+
+
+def classify(seg, i, cdpath=None, rules=None):
+    """-> (kind, tool_idx, sub_idx) when seg[i:] is a heavy command, else None. Indexes are into seg.
+    rules = valid custom rules; a command matching one is kind "custom" (after the built-ins)."""
+    hit = _classify_builtin(seg, i, cdpath)
+    if hit is None and rules:
+        vals = [t.val for t in seg[i:]]
+        if vals and custom_rule(os.path.basename(vals[0]), " ".join(vals), rules):
+            return ("custom", i, i)
+    return hit
+
+
+def _classify_builtin(seg, i, cdpath=None):
     vals = [t.val for t in seg[i:]]
     if not vals:
         return None
@@ -375,7 +454,7 @@ def build_edits(seg, hit):
     """Text edits (start, end, new) that cap this heavy segment's parallelism. Never touches quoted text of other words."""
     kind, tool, sub = hit
     edits = []
-    if kind == "browser":
+    if kind in ("browser", "custom"):
         return edits  # no -j to cap: the line itself is the limit
     found = False
     k = tool + 1
@@ -415,7 +494,7 @@ def apply_edits(cmd, edits):
     return cmd
 
 
-def analyze(cmd):
+def analyze(cmd, rules=None):
     """-> (segments, hits) where each hit is (seg_index, (kind, tool, sub), env)."""
     segs = tokenize(cmd)
     hits = []
@@ -426,7 +505,7 @@ def analyze(cmd):
             continue
         if i + 1 < len(seg) and seg[i].val in ("cd", "pushd"):
             cdpath = seg[i + 1].val
-        c = classify(seg, i, cdpath)
+        c = classify(seg, i, cdpath, rules)
         if c:
             hits.append((si, c, env))
     return segs, hits
@@ -494,6 +573,24 @@ def door_error(cli, msg):
     emergency_log(msg)
 
 
+def _rules_log(msg):
+    """A bad rule is logged, but at most once every 5 minutes (the door runs on every Bash call)."""
+    try:
+        home = os.environ.get("CPU_GUARD_HOME") or os.path.expanduser("~/.cpu-guard")
+        stamp = os.path.join(home, "logs", ".rules-warned")
+        try:
+            if time.time() - os.path.getmtime(stamp) < 300:
+                return
+        except OSError:
+            pass
+        door_error(None, "door: " + msg)
+        os.makedirs(os.path.dirname(stamp), exist_ok=True)
+        with open(stamp, "w") as f:
+            f.write(msg[:200])
+    except Exception:
+        pass
+
+
 def display_path(p):
     home = os.path.expanduser("~")
     if p.startswith(home + os.sep):
@@ -518,9 +615,10 @@ def run():
         return None
     if "cpu-guard enter" in cmd or "cpu-guard run" in cmd:
         return None  # already gated
-    if not re.search(r"make|ninja|waf|xcodebuild|swift|cargo|cmake|ctest|go|npm|pnpm|yarn|bun|build|render|search|playwright|puppeteer", cmd):
+    rules = read_rules(_rules_log)
+    if not rules and not re.search(r"make|ninja|waf|xcodebuild|swift|cargo|cmake|ctest|go|npm|pnpm|yarn|bun|build|render|search|playwright|puppeteer", cmd):
         return None
-    segs, hits = analyze(cmd)
+    segs, hits = analyze(cmd, rules)
     if not hits:
         return None
 
@@ -556,7 +654,9 @@ def run():
             cli.reap(state, quiet=True)
             pool = cli.pool_size(config)
             probe = {"ticket": "~new", "seq": 10 ** 12, "lane": lane}
-            ahead = cli.ahead_of(config, state, probe, pool)
+            load1 = cli.current_load1()
+            ahead = cli.ahead_of(config, state, probe, pool, load1)
+            by_load = cli.blocked_by(config, state, probe, pool, load1) == "load"
             running = len(state["running"])
             cores = cli.lane_need(config, lane, pool)
         except Exception as e:
@@ -577,6 +677,10 @@ def run():
             ctx = ("%d ahead now (%d running). You are not in line until you send the gated command. "
                    "Once it is sent you are in line: do not retry it. Use run_in_background: true; "
                    "it prints \"in\" when your turn comes." % (ahead, running))
+        elif by_load:
+            ctx = ("0 ahead, but the machine load is high (load %.1f, limit %.1f): the gated command waits until it drops. "
+                   "You are not in line until you send it. Use run_in_background: true; do not retry it once sent."
+                   % (load1, cli.load_limit(config)))
         else:
             ctx = ("0 ahead now. You are not in line until you send the gated command; it starts at once. "
                    "Do not retry it once sent.")

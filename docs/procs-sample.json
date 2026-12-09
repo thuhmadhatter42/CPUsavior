@@ -1,0 +1,79 @@
+{
+ "at": "2026-12-08T21:20:00-08:00",
+ "logical_cpus": 10,
+ "load": [
+  9.1,
+  8.0,
+  7.5
+ ],
+ "agents": [
+  {
+   "claude_pid": 31515,
+   "folder": "~/goat-arc/obsidian-vault/goat-mind/10-dev/CPUsavior",
+   "lane": "CPUsavior",
+   "cpu": 412.0,
+   "rss_mb": 2900,
+   "procs": 84,
+   "gated_cpu": 0.0,
+   "ungated_cpu": 412.0,
+   "top": [
+    {
+     "pid": 40112,
+     "comm": "Google Chrome",
+     "count": 80,
+     "cpu": 380.0,
+     "rss_mb": 2600,
+     "kind": null,
+     "gate_rule": null
+    },
+    {
+     "pid": 40001,
+     "comm": "python3",
+     "count": 1,
+     "cpu": 20.0,
+     "rss_mb": 60,
+     "kind": "browser",
+     "gate_rule": "builtin:browser"
+    },
+    {
+     "pid": 31515,
+     "comm": "claude",
+     "count": 1,
+     "cpu": 8.0,
+     "rss_mb": 900,
+     "kind": "agent-runtime",
+     "gate_rule": null
+    }
+   ]
+  },
+  {
+   "claude_pid": 12809,
+   "folder": "~/dev/Jtools",
+   "lane": "Jtools",
+   "cpu": 380.0,
+   "rss_mb": 1200,
+   "procs": 40,
+   "gated_cpu": 360.0,
+   "ungated_cpu": 20.0,
+   "top": [
+    {
+     "pid": 51000,
+     "comm": "ffmpeg",
+     "count": 1,
+     "cpu": 20.0,
+     "rss_mb": 80,
+     "kind": "custom",
+     "gate_rule": "custom:r-1"
+    }
+   ]
+  }
+ ],
+ "other": [
+  {
+   "pid": 423,
+   "comm": "WindowServer",
+   "cpu": 28.7,
+   "rss_mb": 400
+  }
+ ]
+}

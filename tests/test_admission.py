@@ -97,10 +97,13 @@ class Admission(unittest.TestCase):
         new = {"ticket": "~n", "seq": 10 ** 9, "lane": "A"}
         self.assertEqual(cg.ahead_of(c, state(queue=[]), new, 8), 0)
 
-    def test_default_pool_is_physical_cores_minus_two(self):
-        n = int(subprocess.run(["sysctl", "-n", "hw.physicalcpu"], capture_output=True, text=True).stdout)
-        self.assertEqual(cg.default_pool(), max(1, n - 2))
-        self.assertEqual(cg.pool_size({"pool": None, "lanes": {}}), max(1, n - 2))
+    def test_default_pool_is_calculated_from_this_mac(self):
+        # live values: min(logical CPUs, floor(RAM GB / 2)), computed from sysctl here in the test
+        logical = int(subprocess.run(["sysctl", "-n", "hw.logicalcpu"], capture_output=True, text=True).stdout)
+        mem = int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True).stdout)
+        want = max(1, min(logical, (mem >> 30) // 2))
+        self.assertEqual(cg.default_pool(), want)
+        self.assertEqual(cg.pool_size({"pool": None, "lanes": {}}), want)
         self.assertEqual(cg.pool_size({"pool": 3, "lanes": {}}), 3)
 
     def test_lane_defaults(self):

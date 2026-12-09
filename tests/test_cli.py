@@ -27,18 +27,19 @@ class Surface(GuardCase):
             self.assertIn('__version__ = "%s"' % VERSION, f.read())
 
     def test_help_exists_for_every_command_and_follows_board_talk(self):
-        for args in ([], ["enter"], ["leave"], ["run"], ["status"], ["lane"], ["lane", "set"], ["lane", "rm"], ["pool"], ["pool", "set"]):
+        for args in ([], ["enter"], ["leave"], ["run"], ["status"], ["lane"], ["lane", "set"], ["lane", "rm"], ["pool"], ["pool", "set"], ["pool", "auto"], ["pool", "set-load"],
+                     ["procs"], ["rule"], ["rule", "add"], ["rule", "ls"], ["rule", "rm"]):
             r = self.cli(*(args + ["--help"]))
             self.assertEqual(r.returncode, 0, "%s: %s" % (args, r.stderr))
             low = r.stdout.lower()
             for w in BANNED:
                 self.assertNotIn(w, low, "%s help says %r" % (args, w))
         out = self.cli("--help").stdout
-        for sub in ("enter", "leave", "run", "status", "lane", "pool"):
+        for sub in ("enter", "leave", "run", "status", "lane", "pool", "procs", "rule"):
             self.assertIn(sub, out)
         # each one-line summary in the command list is a phrase, 60 characters at most
-        sub_lines = [l for l in out.splitlines() if re.match(r"^    (enter|leave|run|status|lane|pool) ", l)]
-        self.assertEqual(len(sub_lines), 6)
+        sub_lines = [l for l in out.splitlines() if re.match(r"^    (enter|leave|run|status|lane|pool|procs|rule) ", l)]
+        self.assertEqual(len(sub_lines), 8)
         for l in sub_lines:
             self.assertLessEqual(len(l.split(None, 1)[1].strip()), 60, l)
 
