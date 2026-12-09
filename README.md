@@ -196,6 +196,29 @@ app/build-pkg.sh          # that, then an UNSIGNED "CPU Savior-<version>.pkg" fo
   (compared as dotted numbers) or missing.
 - Not signed, not notarized (J, 2026-12-08). Store text and the "Open Anyway" steps: `docs/store-listing.md`.
 
+**Updates (Sparkle 2, from GitHub Releases).** The app's *Check for Updates…* and its daily silent check read
+`https://github.com/thuhmadhatter42/CPUsavior/releases/latest/download/appcast.xml`. Each release `cpu-guard-<version>` carries
+two assets: `appcast.xml` (one item) and `CPU-Savior-<version>.pkg` (byte-identical to the store's `CPU Savior-<version>.pkg`;
+the name has no space because GitHub renames spaces, and the enclosure URL must be the URL GitHub serves). The feed, Sparkle
+account (`cpusavior`) and public key are in `app/scripts/release.conf`; `build-app.sh` writes them into Info.plist.
+The EdDSA private key lives in the login keychain only. Sparkle's EdDSA signature is the trust; the app stays unsigned.
+
+```
+git tag cpu-guard-<version> && git push origin main cpu-guard-<version>    # the version is committed and tagged first
+app/build-pkg.sh                       # from THAT commit: the app's build number is the commit count
+app/scripts/publish.sh --dry-run       # checks + signs + writes the appcast, no GitHub write
+app/scripts/publish.sh                 # draft release -> checks names/sizes/digests -> latest -> both URLs must answer 200
+```
+
+- `publish.sh` refuses: a dirty tree; HEAD not at the tag, or the tag not on origin; a pkg that is another version, was built from
+  another commit, or whose app lacks this feed/key; a keychain key that is not the one the app embeds; a missing What's New
+  section; a release that already exists with anything but this exact pkg. Every step and failure is logged to
+  `$CPU_GUARD_BUILD/logs/publish-<version>.log`. Tests: `tests/test_publish_sh.py` (stand-ins for gh, curl and the keychain tools).
+- Sparkle's `generate_appcast` does not do `.pkg` ("does not support package-based (.pkg) updates"); `publish.sh` signs with
+  `sign_update` and writes the item. An update asks for the Mac's admin password (Sparkle runs `installer -pkg` as root).
+- A copy installed by this .pkg updates; a copy dragged into a folder (its Autoupdate helper owned by a user, not root) is
+  refused by Sparkle for package updates (`Autoupdate/SUInstaller.m`). Install from the .pkg.
+
 ## Tests
 
 `sh tests/run-all.sh` runs everything under each Python it finds (3.9 and the newest), prints

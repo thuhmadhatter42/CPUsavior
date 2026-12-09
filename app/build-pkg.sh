@@ -6,7 +6,7 @@
 # The package puts `CPU Savior.app` into /Applications (identifier com.jshriver.cpusavior.pkg, version = VERSION,
 # BundleIsRelocatable false: it always lands in /Applications, never next to a copy found elsewhere). It does not
 # run any script, install any command or touch ~/.claude: that is the app's own "Connect to Claude Code" button.
-# This script NEVER installs the package (that needs a password). It packages nothing from an app that fails the
+# Publishing it (the GitHub release + Sparkle feed) is app/scripts/publish.sh. This script NEVER installs the package (that needs a password). It packages nothing from an app that fails the
 # house-kit gate (scripts/release.sh --check-only).
 # NOTHING is written to the internal disk: output = $CPU_GUARD_BUILD (default /Volumes/J2023/10-dev/CPUsavior-build,
 # else $TMPDIR/CPUsavior-build). The package: "$CPU_GUARD_BUILD/CPU Savior-<version>.pkg". Log: $CPU_GUARD_BUILD/logs/build-pkg.log.

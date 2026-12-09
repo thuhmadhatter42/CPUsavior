@@ -8,7 +8,8 @@
 # copied from the repo's own files; the CLI's __version__ is stamped from VERSION first (one VERSION drives everything).
 # Parallelism: through the CPU door when the cpu-guard CLI is installed (dogfood: -j = the lane's cores),
 # else -j 2. Never more.
-# Release (Developer ID, notarize, DMG, Sparkle feed) is NOT here: that is house-kit modules/release, run at ship time.
+# Release is NOT here: the gate is house-kit scripts/release.sh --check-only (build-pkg.sh runs it); publishing a version to GitHub
+# (the Sparkle feed) is app/scripts/publish.sh. The Sparkle feed URL and public key come from scripts/release.conf, the one owner.
 set -eE -o pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
@@ -64,6 +65,11 @@ cp "$REPO/hooks/cpu-guard-door" "$REPO/hooks/cpu-guard-door.py" "$KIT/hooks/"
 chmod 755 "$KIT/install.sh" "$KIT/uninstall.sh" "$KIT/bin/cpu-guard" "$KIT/hooks/cpu-guard-door"
 [ -d "$BINDIR/Sparkle.framework" ] || die "Sparkle.framework is not in $BINDIR"
 ditto "$BINDIR/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
+# Sparkle's feed and public key: scripts/release.conf owns them (publish.sh signs with the matching private key)
+conf() { ( . "$HERE/scripts/release.conf" && eval "printf '%s' \"\${$1:-}\"" ); }
+GITHUB_REPO="$(conf GITHUB_REPO)"; SPARKLE_PUBLIC_KEY="$(conf SPARKLE_PUBLIC_KEY)"
+[ -n "$GITHUB_REPO" ] && [ -n "$SPARKLE_PUBLIC_KEY" ] || die "scripts/release.conf has no GITHUB_REPO / SPARKLE_PUBLIC_KEY"
+SU_FEED_URL="https://github.com/$GITHUB_REPO/releases/latest/download/appcast.xml"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -81,6 +87,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSRequiresAquaSystemAppearance</key><false/>
+  <key>SUFeedURL</key><string>$SU_FEED_URL</string>
+  <key>SUPublicEDKey</key><string>$SPARKLE_PUBLIC_KEY</string>
+  <key>SUEnableAutomaticChecks</key><true/>
+  <key>SUScheduledCheckInterval</key><integer>86400</integer>
 </dict></plist>
 PLIST
 ( cd "$REPO" && "$HERE/scripts/version.sh" --file "$REPO/VERSION" plist "$APP/Contents/Info.plist" ) >>"$LOG" 2>&1 || die "version stamp failed"
