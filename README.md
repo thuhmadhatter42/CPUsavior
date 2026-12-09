@@ -28,6 +28,9 @@ or `npx|pnpm exec playwright` with `test|screenshot|pdf|open|codegen|cr|ff|wk` (
 `install`, `--help`), `node` on a script path containing `puppeteer` or `playwright`. A `render.py`
 outside real-search, `echo render.py`, `grep playwright file` pass. No -j edits for these.
 
+Plus **custom rules** (`cpu-guard rule add`, below): any command that matches one is gated as kind `custom`
+by the same segment logic (first command word, after `nice`, `time`, `cd x &&`, pipes), with no -j edits.
+
 Not gated: `ssh` / `ssh-rc` (the work runs on the other Mac), anything inside quotes or heredoc
 text, commands that already carry `cpu-guard enter` / `cpu-guard run`.
 
@@ -45,8 +48,14 @@ must not retry.
 
 ## Lanes, cores, priority
 
-- **Pool** = cores the guard hands out. Default = physical cores minus 2 (MBP 8, Sofia 10).
-  `cpu-guard pool set N` (or `pool set default`).
+- **Pool** = cores the guard hands out. Default is calculated from the Mac: the smaller of logical
+  CPUs and floor(RAM in GB / 2) (MBP 10 threads, 32 GB = 10; Sofia 24 threads, 64 GB = 24).
+  `cpu-guard pool set N` sets it by hand, `cpu-guard pool auto` (or `pool set auto`) goes back to the
+  calculated value; `status` shows which one is in use (`auto` / `set`).
+- **Load gate** (like GNU make `-l`): the head of the line also waits while the 1 minute load average
+  is at or above logical CPUs + 1, so load the guard cannot see (browsers, apps) slows admission
+  instead of stacking on top. Nobody behind the head jumps ahead; `status` shows `blocked_by: "load"`.
+  `cpu-guard pool set-load N` (a number, 1 or more) or `pool set-load auto`.
 - **Lane** = one project or agent. Name = git repo name (a worktree gives its main repo's name),
   else the folder name. Override with env `CPU_GUARD_LANE` or `CPU_GUARD_LANE=x make`.
   A lane is created with its first job: 4 cores, `normal`, door `open`.
@@ -71,9 +80,37 @@ cpu-guard run [--lane L] -- CMD ...                               wait, run, giv
 cpu-guard status [--json]                                         pool, lanes, running, line, log paths
 cpu-guard lane set L [--cores N] [--priority high|normal|low] [--door open|closed]
 cpu-guard lane rm L
-cpu-guard pool set N|default
+cpu-guard pool set N|auto                                         cores the guard hands out (auto = calculated)
+cpu-guard pool auto                                               back to the calculated pool
+cpu-guard pool set-load N|auto                                    load the head of the line waits under (auto = logical CPUs + 1)
+cpu-guard procs [--json]                                          every process linked to the agent that started it
+cpu-guard rule add --comm NAME | --match GLOB [--label T]         gate one more command
+cpu-guard rule ls [--json]  |  rule rm ID
 cpu-guard --help | --version
 ```
+
+### procs: who is using the CPU
+
+`cpu-guard procs [--json]` is one read-only snapshot (it moves, pauses and stops nothing; it writes
+nothing; no sudo). Every process is attributed to the nearest `claude` process above it (one agent =
+one Claude Code session; the Chrome native host is not a session). Per agent: folder (its cwd, one
+`lsof` call), lane (same derivation as the door), CPU % summed, memory, process count, `gated_cpu`
+(inside an admitted job: the job's recorded pids and everything below them) and `ungated_cpu`, and `top`:
+its biggest process groups outside the line, each with `kind` / `gate_rule` from the door's own classifier
+(`builtin:make`, `builtin:browser`, `custom:r-1`, or null = the door would not gate it). `other` = the
+biggest processes that belong to no agent. Schema: `docs/procs-schema.json` (sample `docs/procs-sample.json`).
+It takes about 0.2 s. On any failure it still exits 0 and prints `{"error": "..."}` and logs the cause, so a
+poller never crashes. The app suggests gating a runaway group with `rule add --comm <name>`; nothing is
+gated until J says so.
+
+### rule: gate more than the built-in list
+
+`rule add --comm ffmpeg` gates every command whose program is `ffmpeg`; `rule add --match '*render-all*'`
+gates every command whose command line matches the glob (a glob with no `*?[` means "contains").
+Rules live in `config.json` under `rules` (the CLI is the only writer; the same rule twice is one rule;
+ids `r-1`, `r-2` are never reused). The door reads them on every Bash call. A malformed rule, a `rules`
+that is not a list, or an unreadable `config.json` is skipped and logged to `door-errors.log` (at most
+once every 5 minutes) and the command goes through: the door fails open.
 
 - `status --json` is frozen in `docs/status-schema.json` (sample: `docs/status-sample.json`).
   The menu-bar app only reads it and calls `lane set` / `pool set`.
@@ -88,15 +125,15 @@ cpu-guard --help | --version
 
 ## Data and logs
 
-All under `~/.cpu-guard/` (env `CPU_GUARD_HOME`): `config.json` (pool + lanes), `state.json`
-(running + line), `lock`. Only the CLI writes them, under `flock`, atomically. A corrupt file is
+All under `~/.cpu-guard/` (env `CPU_GUARD_HOME`): `config.json` (pool, load limit, lanes, rules), `state.json`
+(running + line), `lock`. `config.json` also holds `load_limit` and `rules`. Only the CLI writes them, under `flock`, atomically. A corrupt file is
 moved aside as `<name>.corrupt-<time>` and the guard starts fresh.
 
 Logs (house-kit `houselog.py`, local time, rotated at 5 MB x 3), `cpu-guard status` prints both paths:
 
 - `~/.cpu-guard/logs/cpu-guard.log`: CLI errors plus one line per event: `queued`, `admit`
   (waited, free cores before), `release` (held for), `cleanup` (dead holder or waiter), `lane set`,
-  `pool set`, `door: gated`.
+  `pool set`, `load limit set`, `rule added|removed`, `door: gated`.
 - `~/.cpu-guard/logs/door-errors.log`: anything the hook could not do (it then lets the command
   through ungated).
 

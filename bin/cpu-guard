@@ -9,7 +9,11 @@ Nothing here ever pauses, stops or kills a process. The guard only decides who g
     cpu-guard run -- CMD ...      wait, run CMD, give the slot back, pass its exit code on
     cpu-guard status [--json]     pool, lanes, running jobs, the line
     cpu-guard lane set|rm ...     lane cores, priority, door
-    cpu-guard pool set N          cores the guard hands out
+    cpu-guard pool set N|auto     cores the guard hands out (auto = calculated from this Mac)
+    cpu-guard pool auto           back to the calculated pool
+    cpu-guard pool set-load N|auto  the load the head of the line waits under (auto = logical CPUs + 1)
+    cpu-guard procs [--json]      every process linked to the agent (claude session) that started it
+    cpu-guard rule add|ls|rm      custom rules: commands the door gates as well
 
 Spec: PLAN-cpu-guard.md section 1 in the vault folder 10-dev/CPUsavior/.
 """
@@ -18,6 +22,8 @@ import contextlib
 import datetime
 import errno
 import fcntl
+import importlib.machinery
+import importlib.util
 import json
 import logging
 import os
@@ -37,7 +43,6 @@ PRIORITIES = ("high", "normal", "low")
 PRIO_RANK = {"high": 0, "normal": 1, "low": 2}
 DOORS = ("open", "closed")
 DEFAULT_CORES = 4
-POOL_RESERVE = 2
 SELF_PATH = os.path.realpath(__file__)
 
 # --------------------------------------------------------------------------------------------
@@ -173,7 +178,7 @@ def atomic_write(path, obj):
 
 
 def default_config():
-    return {"version": 1, "pool": None, "lanes": {}}
+    return {"version": 1, "pool": None, "load_limit": None, "lanes": {}, "rules": [], "rule_seq": 0}
 
 
 def default_state():
@@ -240,28 +245,90 @@ def load_state(heal=True):
 # pool, lanes, admission (pure functions; tested)
 # --------------------------------------------------------------------------------------------
 
-_POOL_DEFAULT = []
+_HW = {}
+
+
+def sysctl_int(name):
+    """One integer from sysctl. Tests inject CPU_GUARD_FAKE_SYSCTL="hw.logicalcpu=10,hw.memsize=34359738368"."""
+    fake = os.environ.get("CPU_GUARD_FAKE_SYSCTL")
+    try:
+        if fake is not None:
+            for kv in fake.split(","):
+                k, _, v = kv.partition("=")
+                if k.strip() == name and v.strip():
+                    return int(v)
+            return None
+        out = subprocess.run(["sysctl", "-n", name], capture_output=True, text=True, timeout=2)
+        return int(out.stdout.strip())
+    except Exception as e:
+        error("sysctl %s failed: %s: %s" % (name, type(e).__name__, e))
+        return None
+
+
+def _hw(name, fallback):
+    """One cached hardware number per (fake-sysctl setting, sysctl name)."""
+    ck = (os.environ.get("CPU_GUARD_FAKE_SYSCTL"), name)
+    if ck not in _HW:
+        _HW[ck] = sysctl_int(name) or fallback()
+    return _HW[ck]
+
+
+def logical_cpus():
+    return max(1, _hw("hw.logicalcpu", lambda: os.cpu_count() or 4))
+
+
+def ram_gb():
+    """RAM in GB (float), or None when it cannot be read."""
+    mem = _hw("hw.memsize", lambda: None)
+    return (mem / float(1 << 30)) if mem else None
 
 
 def default_pool():
-    if not _POOL_DEFAULT:
-        n = None
-        try:
-            out = subprocess.run(["sysctl", "-n", "hw.physicalcpu"], capture_output=True, text=True, timeout=2)
-            n = int(out.stdout.strip())
-        except Exception:
-            n = None
-        if not n:
-            n = max(1, (os.cpu_count() or 4) // 2)
-        _POOL_DEFAULT.append(max(1, n - POOL_RESERVE))
-    return _POOL_DEFAULT[0]
+    """The calculated pool: min(logical CPUs, floor(RAM GB / 2)). PLAN section 9."""
+    logical, gb = logical_cpus(), ram_gb()
+    if gb is None:
+        return logical
+    return max(1, min(logical, int(gb // 2)))
+
+
+def pool_is_set(config):
+    v = config.get("pool")
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 1
 
 
 def pool_size(config):
-    v = config.get("pool")
-    if isinstance(v, int) and not isinstance(v, bool) and v >= 1:
+    return config["pool"] if pool_is_set(config) else default_pool()
+
+
+def load_limit(config):
+    """Load average the head of the line must be under: config load_limit, else logical CPUs + 1."""
+    v = config.get("load_limit")
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 1:
         return v
-    return default_pool()
+    return logical_cpus() + 1
+
+
+def load_limit_is_set(config):
+    v = config.get("load_limit")
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 1
+
+
+def current_load1():
+    """1 minute load average. Tests inject CPU_GUARD_FAKE_LOAD."""
+    fake = os.environ.get("CPU_GUARD_FAKE_LOAD")  # a number, or @file holding one (changes while a waiter polls)
+    if fake is not None:
+        try:
+            if fake.startswith("@"):
+                with open(fake[1:]) as f:
+                    fake = f.read().strip()
+            return float(fake)
+        except (ValueError, IOError, OSError):
+            error("CPU_GUARD_FAKE_LOAD=%r is not a number" % fake)
+    try:
+        return os.getloadavg()[0]
+    except OSError as e:
+        error("getloadavg failed: %s" % e)
+        return 0.0
 
 
 def lane_cfg(config, name):
@@ -292,8 +359,9 @@ def free_cores(state, pool):
     return pool - sum(int(r.get("cores", 0)) for r in state["running"])
 
 
-def blocked_by(config, state, entry, pool):
-    """Why this job alone could not go in right now (ignores the line ahead of it), or None."""
+def blocked_by(config, state, entry, pool, load1=None):
+    """Why this job alone could not go in right now (ignores the line ahead of it), or None.
+    load1: current 1 minute load; None = the load gate is not applied (pure tests)."""
     lc = lane_cfg(config, entry["lane"])
     if lc["door"] == "closed":
         return "door closed"
@@ -301,29 +369,37 @@ def blocked_by(config, state, entry, pool):
         return "lane busy"
     if lane_need(config, entry["lane"], pool) > free_cores(state, pool):
         return "cores"
+    if load1 is not None and load1 >= load_limit(config):
+        return "load"
     return None
 
 
-def pick_head(config, state, pool):
+def pick_head(config, state, pool, load1=None):
     """The one job allowed in next, or None.
 
     Walk the line in service order, skipping only jobs whose lane already runs one (or whose door
     is closed). The first one left is the head. It goes in if its cores fit; if not, nobody behind
-    it jumps ahead."""
+    it jumps ahead. The head also waits while load1 >= the load limit (un-gated load slows
+    admission instead of stacking on top); nobody jumps ahead then either."""
     busy = set(r["lane"] for r in state["running"])
     free = free_cores(state, pool)
     for e in service_order(config, state["queue"]):
         if e["lane"] in busy or lane_cfg(config, e["lane"])["door"] == "closed":
             continue
-        return e if lane_need(config, e["lane"], pool) <= free else None
+        if lane_need(config, e["lane"], pool) > free:
+            return None
+        if load1 is not None and load1 >= load_limit(config):
+            return None
+        return e
     return None
 
 
-def ahead_of(config, state, entry, pool):
+def ahead_of(config, state, entry, pool, load1=None):
     """Jobs in front of this one: the waiting ones ahead, plus one if a running job (or a closed door) holds it."""
     order = service_order(config, state["queue"] + ([entry] if entry["ticket"] not in [q["ticket"] for q in state["queue"]] else []))
     idx = [e["ticket"] for e in order].index(entry["ticket"])
-    return idx + (1 if blocked_by(config, state, entry, pool) else 0)
+    why = blocked_by(config, state, entry, pool, load1)
+    return idx + (1 if why and why != "load" else 0)
 
 
 def pid_alive(pid):
@@ -475,7 +551,8 @@ def acquire(lane, who, label, holder, pids=None, announce=True):
                 if not mine:
                     raise GuardError("ticket %s vanished from the line" % ticket)
                 pool = pool_size(config)
-                head = pick_head(config, state, pool)
+                load1 = current_load1()
+                head = pick_head(config, state, pool, load1)
                 if head is not None and head["ticket"] == ticket:
                     need = lane_need(config, lane, pool)
                     free_before = free_cores(state, pool)
@@ -490,14 +567,17 @@ def acquire(lane, who, label, holder, pids=None, announce=True):
                         sys.stderr.write("cpu-guard: in — lane %s, %d cores, waited %s\n" % (lane, need, fmt_dur(time.time() - t0)))
                         sys.stderr.flush()
                     return run
-                ahead = ahead_of(config, state, mine[0], pool)
+                ahead = ahead_of(config, state, mine[0], pool, load1)
                 need = lane_need(config, lane, pool)
+                by_load = blocked_by(config, state, mine[0], pool, load1) == "load"
+                limit = load_limit(config)
                 if changed:
                     atomic_write(path_of("state.json"), state)
-            if announce and ahead != last_ahead:
-                sys.stderr.write("cpu-guard: waiting for a CPU slot (%d ahead, lane %s, %d cores). You're in line; don't retry.\n" % (ahead, lane, need))
+            if announce and (ahead, by_load) != last_ahead:
+                extra = (" Machine load %.1f is over %.1f; waiting for it to drop." % (load1, limit)) if by_load else ""
+                sys.stderr.write("cpu-guard: waiting for a CPU slot (%d ahead, lane %s, %d cores).%s You're in line; don't retry.\n" % (ahead, lane, need, extra))
                 sys.stderr.flush()
-                last_ahead = ahead
+                last_ahead = (ahead, by_load)
             time.sleep(poll)
     except BaseException:
         drop_ticket(ticket)
@@ -693,6 +773,7 @@ def snapshot():
         if reap(state):
             atomic_write(path_of("state.json"), state)
     pool = pool_size(config)
+    load1 = current_load1()
     names = []
     for n in list(config["lanes"].keys()) + [r["lane"] for r in state["running"]] + [q["lane"] for q in state["queue"]]:
         if n not in names:
@@ -709,13 +790,16 @@ def snapshot():
     queue = []
     for pos, q in enumerate(service_order(config, state["queue"]), 1):
         queue.append({"ticket": q["ticket"], "lane": q["lane"], "who": q.get("who", ""), "label": q.get("label", ""),
-                      "position": pos, "blocked_by": blocked_by(config, state, q, pool) or "cores",
+                      "position": pos, "blocked_by": blocked_by(config, state, q, pool, load1) or "cores",
                       "since": q.get("since", "")})
     try:
         load = [round(x, 2) for x in os.getloadavg()]
     except OSError:
         load = [0.0, 0.0, 0.0]
     return {"version": __version__, "host": host_name(), "pool": pool,
+            "pool_mode": "set" if pool_is_set(config) else "auto", "pool_calculated": default_pool(),
+            "logical_cpus": logical_cpus(), "load_limit": load_limit(config),
+            "load_limit_mode": "set" if load_limit_is_set(config) else "auto",
             "cores_in_use": sum(r["cores"] for r in running), "load": load,
             "lanes": lanes, "running": running, "queue": queue}
 
@@ -735,7 +819,8 @@ def cmd_status(args):
         return 0
     out = []
     out.append("CPU Savior %s · %s" % (s["version"], s["host"]))
-    out.append("pool %d · in use %d · load %s" % (s["pool"], s["cores_in_use"], " ".join("%.1f" % x for x in s["load"])))
+    out.append("pool %d (%s) · in use %d · load %s (door waits at %g, %s)" % (
+        s["pool"], s["pool_mode"], s["cores_in_use"], " ".join("%.1f" % x for x in s["load"]), s["load_limit"], s["load_limit_mode"]))
     out.append("")
     out.append("Lanes")
     if not s["lanes"]:
@@ -794,9 +879,413 @@ def cmd_lane(args):
 def cmd_pool(args):
     with locked():
         config = load_config()
-        config["pool"] = None if args.n == "default" else int(args.n)
+        if args.pool_cmd == "set-load":
+            config["load_limit"] = None if args.n == "auto" else args.n
+            atomic_write(path_of("config.json"), config)
+            info("load limit set %s" % ("auto" if config["load_limit"] is None else config["load_limit"]))
+            return 0
+        auto = args.pool_cmd == "auto" or args.n in ("auto", "default")
+        config["pool"] = None if auto else int(args.n)
         atomic_write(path_of("config.json"), config)
-        info("pool set %s" % config["pool"])
+        info("pool set %s" % ("auto (%d)" % default_pool() if auto else config["pool"]))
+    return 0
+
+
+# --------------------------------------------------------------------------------------------
+# the door's classifier (one source: hooks/cpu-guard-door.py), custom rules
+# --------------------------------------------------------------------------------------------
+
+_DOOR = []
+
+
+def load_door():
+    """The door hook module, loaded from beside this CLI (installed: ~/.claude/hooks, repo: ../hooks, app kit: same).
+    It holds the one classifier (tokenizer, built-in heavy list, custom rule matching). None if not found."""
+    if _DOOR:
+        return _DOOR[0]
+    here = os.path.dirname(SELF_PATH)
+    cands = [os.environ.get("CPU_GUARD_DOOR"), os.path.join(here, "..", "hooks", "cpu-guard-door.py"), os.path.join(here, "cpu-guard-door.py")]
+    mod = None
+    for c in cands:
+        if c and os.path.isfile(c):
+            try:
+                loader = importlib.machinery.SourceFileLoader("cpu_guard_door", os.path.abspath(c))
+                spec = importlib.util.spec_from_loader("cpu_guard_door", loader)
+                mod = importlib.util.module_from_spec(spec)
+                loader.exec_module(mod)
+                break
+            except Exception as e:
+                error("could not load the door classifier from %s: %s: %s" % (c, type(e).__name__, e))
+                mod = None
+    if mod is None:
+        error("door classifier not found (looked in %s)" % [c for c in cands if c])
+    _DOOR.append(mod)
+    return mod
+
+
+def config_rules(config):
+    """The well-formed custom rules in this config (bad ones are skipped and logged)."""
+    door = load_door()
+    if door is None:
+        return []
+    return door.valid_rules(config.get("rules"), lambda m: error("config: " + m))
+
+
+def cmd_rule(args):
+    if args.rule_cmd == "ls":
+        config = load_config()
+        raw = config.get("rules")
+        rules = config_rules(config)
+        if args.json:
+            sys.stdout.write(json.dumps({"rules": rules}) + "\n")
+            return 0
+        if not rules:
+            sys.stdout.write("(no custom rules)\n")
+        for r in rules:
+            what = ("comm " + r["comm"]) if "comm" in r else ("match " + r["match"])
+            sys.stdout.write("%-6s %s%s\n" % (r["id"], what, ("   # " + r["label"]) if r.get("label") else ""))
+        if isinstance(raw, list) and len(raw) != len(rules):
+            sys.stdout.write("(%d malformed rule(s) ignored, see %s)\n" % (len(raw) - len(rules), log_paths()[0]))
+        return 0
+    with locked():
+        config = load_config()
+        raw = config.get("rules")
+        rules = raw if isinstance(raw, list) else []
+        if args.rule_cmd == "rm":
+            keep = [r for r in rules if not (isinstance(r, dict) and r.get("id") == args.id)]
+            if len(keep) == len(rules):
+                sys.stderr.write("cpu-guard: no rule %s\n" % args.id)
+                return 1
+            config["rules"] = keep
+            atomic_write(path_of("config.json"), config)
+            info("rule removed %s" % args.id)
+            sys.stdout.write("removed %s\n" % args.id)
+            return 0
+        # add
+        kind, value = ("comm", args.comm) if args.comm is not None else ("match", args.match)
+        value = value.strip()
+        if not value:
+            sys.stderr.write("cpu-guard: rule add: the %s is empty\n" % kind)
+            return 2
+        for r in rules:
+            if isinstance(r, dict) and r.get(kind) == value and ("match" if kind == "comm" else "comm") not in r:
+                found = r  # same rule again: no duplicate (a double click is harmless)
+                break
+        else:
+            found = None
+        if found is None:
+            seq = config.get("rule_seq")
+            seq = (seq if isinstance(seq, int) and not isinstance(seq, bool) else 0) + 1
+            config["rule_seq"] = seq
+            found = {"id": "r-%d" % seq, kind: value, "label": (args.label or "").strip(), "added": now_iso()}
+            config["rules"] = rules + [found]
+            atomic_write(path_of("config.json"), config)
+            info("rule added %s %s=%r label=%r" % (found["id"], kind, value, found["label"]))
+        if args.json:
+            sys.stdout.write(json.dumps(found) + "\n")
+        else:
+            sys.stdout.write("%s\n" % found["id"])
+    return 0
+
+
+# --------------------------------------------------------------------------------------------
+# procs: every process linked to the agent (claude session) it came from (PLAN section 9)
+# --------------------------------------------------------------------------------------------
+
+PS_COLUMNS = "pid=,ppid=,pcpu=,rss=,etime=,args="
+_PS_LINE = re.compile(r"^\s*(\d+)\s+(\d+)\s+([\d.]+)\s+(\d+)\s+(\S+)\s+(.*)$")
+TOP_GROUPS = 5
+OTHER_ROWS = 8
+CLASSIFY_PER_GROUP = 12
+ARGS_CAP = 2000
+
+
+_VERSIONISH = re.compile(r"^\d+(\.\d+)+$")
+
+
+def readable_name(comm, args):
+    """The program name for people. ps -c gives it, except Claude Code's own binary, which is a file named
+    by its version (~/.local/share/claude/versions/2.1.335): comm is "2.1.335". A version-number name takes
+    the folder name above it from the executable path ("claude")."""
+    if _VERSIONISH.match(comm):
+        exe = args.split(" ", 1)[0]
+        parts = [x for x in exe.split("/") if x]
+        if "versions" in parts[:-1]:
+            k = len(parts) - 1 - parts[::-1].index("versions")
+            if k > 0:
+                return parts[k - 1]
+        base = os.path.basename(os.path.dirname(exe))
+        return base or comm
+    return comm
+
+
+def parse_ps(text):
+    """Table lines: `pid ppid pcpu rss etime NAME<TAB>ARGS` (NAME = the program name, may hold spaces)."""
+    rows = []
+    for line in text.splitlines():
+        m = _PS_LINE.match(line)
+        if not m:
+            continue
+        name, _, args = m.group(6).partition("\t")
+        name = name.strip()
+        if not name:
+            continue
+        args = args.strip()[:ARGS_CAP]
+        rows.append({"pid": int(m.group(1)), "ppid": int(m.group(2)), "cpu": float(m.group(3)), "rss_kb": int(m.group(4)),
+                     "etime": m.group(5), "name": readable_name(name, args), "args": args})
+    return rows
+
+
+def read_ps():
+    """The ps table as text in parse_ps's format. Live: two ps calls at once (full args; short program
+    names, because comm is cut to 16 characters next to args), joined by pid. Tests inject CPU_GUARD_FAKE_PS=<file>."""
+    fake = os.environ.get("CPU_GUARD_FAKE_PS")
+    if fake:
+        with open(fake) as f:
+            return f.read()
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        fa = ex.submit(subprocess.run, ["ps", "-wwAo", PS_COLUMNS], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=5)
+        fn = ex.submit(subprocess.run, ["ps", "-cAo", "pid=,comm="], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=5)
+        p_args, p_names = fa.result(), fn.result()
+    out_a, err_a, out_n = p_args.stdout, p_args.stderr, p_names.stdout
+    if p_args.returncode != 0 and not out_a:
+        raise GuardError("ps failed: %s" % err_a.strip()[:200])
+    names = {}
+    for line in out_n.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            names[int(parts[0])] = parts[1].strip()
+    lines = []
+    for line in out_a.splitlines():
+        m = _PS_LINE.match(line)
+        if not m:
+            continue
+        pid = int(m.group(1))
+        args = m.group(6).strip()
+        name = names.get(pid) or os.path.basename(args.split(" ", 1)[0]) or "?"
+        lines.append("%s %s %s %s %s %s\t%s" % (m.group(1), m.group(2), m.group(3), m.group(4), m.group(5), name.lstrip("-"), args))
+    return "\n".join(lines)
+
+
+def parse_lsof(text):
+    """lsof -Fn output (p<pid> then n<path>) -> {pid: path}."""
+    res, pid = {}, None
+    for line in text.splitlines():
+        if line.startswith("p") and line[1:].isdigit():
+            pid = int(line[1:])
+        elif line.startswith("n") and pid is not None and pid not in res:
+            res[pid] = line[1:]
+    return res
+
+
+def read_cwds(pids):
+    """cwd of each pid with one lsof call. Tests inject CPU_GUARD_FAKE_LSOF=<file>."""
+    if not pids:
+        return {}
+    fake = os.environ.get("CPU_GUARD_FAKE_LSOF")
+    try:
+        if fake:
+            with open(fake) as f:
+                return parse_lsof(f.read())
+        out = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fn", "-p", ",".join(str(p) for p in sorted(pids))],
+                             capture_output=True, text=True, timeout=5)
+        return parse_lsof(out.stdout)  # lsof exits 1 when some pid vanished; the rest is still good
+    except Exception as e:
+        error("procs: lsof failed (%s: %s); folders unknown" % (type(e).__name__, e))
+        return {}
+
+
+_RUNTIME_ARGS = re.compile(r"/claude/versions/|ClaudeCode\.app|modelcontextprotocol|chrome-devtools|(^|[\s/@-])mcp([@\s/.-]|$)|mcp-server|claude-in-chrome")
+
+
+def is_claude_binary(r):
+    """Claude Code's own program: named claude, started from .../claude/versions/<ver>, or node/bun running a script called claude.
+    Looked up by name AND executable path: the binary's comm is its version number."""
+    exe = r["args"].split(" ", 1)[0]
+    if r["name"] == "claude" or os.path.basename(exe) == "claude" or "/claude/versions/" in exe:
+        return True
+    if r["name"] in ("node", "bun", "nodejs"):
+        words = r["args"].split()
+        return len(words) > 1 and os.path.basename(words[1]) == "claude"
+    return False
+
+
+def is_agent_row(r):
+    """A Claude Code session. Not the Chrome native host and not the background session's pty host
+    (that one only launches the session binary below it)."""
+    if "--chrome-native-host" in r["args"] or "--bg-pty-host" in r["args"]:
+        return False
+    return is_claude_binary(r)
+
+
+def is_runtime_row(r):
+    """Part of Claude Code itself: its binaries, its MCP servers (npm exec / node helpers). Never a suggestion to gate."""
+    return is_claude_binary(r) or _RUNTIME_ARGS.search(r["args"]) is not None
+
+
+def tilde(path):
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
+
+
+def classify_proc(door, row, rules):
+    """(kind, gate_rule) of a process's command line by the door's classifier, else (None, None)."""
+    if door is None:
+        return None, None
+    try:
+        segs, hits = door.analyze(row["args"], rules)
+        if hits:
+            _, hit, _ = hits[0]
+            b = hit[0]
+            if b == "custom":
+                r = door.custom_rule(row["name"], row["args"], rules)
+                if r is None:  # the match was on the first word of a segment; find it the same way
+                    seg = segs[hits[0][0]]
+                    vals = [t.val for t in seg]
+                    r = door.custom_rule(os.path.basename(vals[0]) if vals else "", " ".join(vals), rules)
+                return "custom", "custom:%s" % (r["id"] if r else "?")
+            return ("browser" if b == "browser" else "build"), "builtin:%s" % b
+        r = door.custom_rule(row["name"], row["args"], rules)
+        if r is not None:
+            return "custom", "custom:%s" % r["id"]
+    except Exception as e:
+        error("procs: classify failed for pid %s (%s: %s)" % (row["pid"], type(e).__name__, e))
+    return None, None
+
+
+def held_tree(rows, running):
+    """Pids inside an admitted job: its recorded pids and everything below them."""
+    kids = {}
+    for r in rows:
+        kids.setdefault(r["ppid"], []).append(r["pid"])
+    seen = set()
+    stack = [p for run in running for p in run.get("pids", []) if isinstance(p, int)]
+    while stack:
+        p = stack.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        stack.extend(kids.get(p, ()))
+    return seen
+
+
+def build_procs(rows, cwds, running, rules, logical, load, lane_for, door=None, at=None):
+    """The procs JSON (docs/procs-schema.json) from a parsed ps table. Pure: every source is an argument."""
+    by_pid = dict((r["pid"], r) for r in rows)
+    agents = dict((r["pid"], r) for r in rows if is_agent_row(r))
+    owner = {}
+    for r in rows:
+        cur, hops = r, 0
+        while cur is not None and hops < 64:
+            if cur["pid"] in agents:
+                owner[r["pid"]] = cur["pid"]
+                break
+            cur = by_pid.get(cur["ppid"]) if cur["ppid"] != cur["pid"] else None
+            hops += 1
+    gated = held_tree(rows, running)
+    members = dict((a, []) for a in agents)
+    for r in rows:
+        if r["pid"] in owner:
+            members[owner[r["pid"]]].append(r)
+    out_agents = []
+    for apid, mem in members.items():
+        folder = cwds.get(apid, "")
+        gcpu = sum(m["cpu"] for m in mem if m["pid"] in gated)
+        ucpu = sum(m["cpu"] for m in mem if m["pid"] not in gated)
+        groups = {}
+        for m in mem:
+            if m["pid"] not in gated:
+                groups.setdefault((m["name"], is_runtime_row(m)), []).append(m)
+        top = []
+        for (name, runtime), g in groups.items():
+            g.sort(key=lambda m: (-m["cpu"], -m["rss_kb"]))
+            kind = rule = None
+            if runtime:
+                kind = "agent-runtime"  # Claude Code itself or its MCP servers: shown, never offered for gating
+            else:
+                for m in g[:CLASSIFY_PER_GROUP]:
+                    kind, rule = classify_proc(door, m, rules)
+                    if rule:
+                        break
+            top.append({"pid": g[0]["pid"], "comm": name, "count": len(g), "cpu": round(sum(m["cpu"] for m in g), 1),
+                        "rss_mb": int(sum(m["rss_kb"] for m in g) / 1024), "kind": kind, "gate_rule": rule})
+        top.sort(key=lambda t: (-t["cpu"], -t["rss_mb"]))
+        out_agents.append({"claude_pid": apid, "folder": tilde(folder) if folder else "", "lane": lane_for(folder) if folder else "",
+                           "cpu": round(gcpu + ucpu, 1), "rss_mb": int(sum(m["rss_kb"] for m in mem) / 1024), "procs": len(mem),
+                           "gated_cpu": round(gcpu, 1), "ungated_cpu": round(ucpu, 1), "top": top[:TOP_GROUPS]})
+    out_agents.sort(key=lambda a: (-a["cpu"], a["claude_pid"]))
+    others = sorted((r for r in rows if r["pid"] not in owner and r["cpu"] > 0), key=lambda r: (-r["cpu"], -r["rss_kb"]))
+    return {"at": at or now_iso(), "logical_cpus": logical, "load": load, "agents": out_agents,
+            "other": [{"pid": r["pid"], "comm": r["name"], "cpu": round(r["cpu"], 1), "rss_mb": int(r["rss_kb"] / 1024)}
+                      for r in others[:OTHER_ROWS]]}
+
+
+def collect_procs():
+    """One live snapshot. Reads state without writing it (the app polls this)."""
+    rows = parse_ps(read_ps())
+    agent_pids = [r["pid"] for r in rows if is_agent_row(r)]
+    cwds = read_cwds(agent_pids)
+    running = []
+    try:
+        state = load_state(heal=False)
+        reap(state, quiet=True)
+        running = state["running"]
+    except Exception as e:
+        error("procs: could not read the line (%s: %s); every process counts as ungated" % (type(e).__name__, e))
+    rules = []
+    try:
+        rules = config_rules(load_config(heal=False))
+    except Exception as e:
+        error("procs: could not read config rules (%s: %s)" % (type(e).__name__, e))
+    folders = sorted(set(p for p in cwds.values() if p))
+    lanes = {}
+    if folders:
+        try:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(8, len(folders))) as ex:
+                for f, l in zip(folders, ex.map(lambda p: derive_lane(p, git_timeout=1.0), folders)):
+                    lanes[f] = l
+        except Exception as e:
+            error("procs: lane lookup failed (%s: %s)" % (type(e).__name__, e))
+    try:
+        load = [round(x, 2) for x in os.getloadavg()]
+    except OSError:
+        load = [0.0, 0.0, 0.0]
+    return build_procs(rows, cwds, running, rules, logical_cpus(), load,
+                       lambda folder: lanes.get(folder) or os.path.basename(folder.rstrip("/")), load_door())
+
+
+def cmd_procs(args):
+    try:
+        data = collect_procs()
+    except BaseException as e:  # the app polls this: an error is JSON, never a crash
+        if isinstance(e, (KeyboardInterrupt, SystemExit)):
+            raise
+        error("procs failed: %s: %s" % (type(e).__name__, e))
+        msg = "%s: %s" % (type(e).__name__, e)
+        if args.json:
+            sys.stdout.write(json.dumps({"error": msg}) + "\n")
+        else:
+            sys.stderr.write("cpu-guard: procs failed: %s\nLog: %s\n" % (msg, log_paths()[0]))
+        return 0
+    if args.json:
+        sys.stdout.write(json.dumps(data) + "\n")
+        return 0
+    out = ["CPU Savior procs · %d logical CPUs · load %s" % (data["logical_cpus"], " ".join("%.1f" % x for x in data["load"])), ""]
+    out.append("Agents (a Claude session and everything it started)")
+    if not data["agents"]:
+        out.append("  (none)")
+    for a in data["agents"]:
+        out.append("  %6d  %-12s %6.0f%% cpu (%.0f in line, %.0f outside)  %5d MB  %3d procs  %s" % (
+            a["claude_pid"], a["lane"] or "-", a["cpu"], a["gated_cpu"], a["ungated_cpu"], a["rss_mb"], a["procs"], a["folder"] or "-"))
+        for t in a["top"][:3]:
+            out.append("          %-28s x%-3d %6.0f%%  %5d MB  %s" % (t["comm"][:28], t["count"], t["cpu"], t["rss_mb"], t["gate_rule"] or ("Claude Code itself" if t["kind"] == "agent-runtime" else "not gated")))
+    out.append("")
+    out.append("Everything else")
+    for o in data["other"]:
+        out.append("  %6d  %-28s %6.1f%%  %5d MB" % (o["pid"], o["comm"][:28], o["cpu"], o["rss_mb"]))
+    sys.stdout.write("\n".join(out) + "\n")
     return 0
 
 
@@ -816,7 +1305,19 @@ def _posint(s):
 
 
 def _pool_arg(s):
-    return "default" if s == "default" else str(_posint(s))
+    return "auto" if s in ("auto", "default") else str(_posint(s))
+
+
+def _load_arg(s):
+    if s == "auto":
+        return "auto"
+    try:
+        v = float(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError("a number, 1 or more, or auto")
+    if not (1 <= v <= 4096):
+        raise argparse.ArgumentTypeError("a number from 1 to 4096, or auto")
+    return int(v) if v == int(v) else v
 
 
 def build_parser():
@@ -853,10 +1354,32 @@ def build_parser():
     lr = lsub.add_parser("rm", help="Remove a lane", description="Remove a lane. It comes back with defaults on its next job.")
     lr.add_argument("name", help="Lane name")
 
-    pl = sub.add_parser("pool", help="Set the pool", description="Cores the guard hands out.")
+    pl = sub.add_parser("pool", help="Set the pool and the load gate", description="Cores the guard hands out, and the load the head of the line waits under.")
     psub = pl.add_subparsers(dest="pool_cmd", metavar="ACTION")
-    ps = psub.add_parser("set", help="Set the pool size", description="Pool size, or 'default' (physical cores minus 2).")
-    ps.add_argument("n", type=_pool_arg, metavar="N", help="Cores, or default")
+    ps = psub.add_parser("set", help="Set the pool size", description="Pool size, or 'auto' (the calculated pool: the smaller of logical CPUs and RAM in GB / 2).")
+    ps.add_argument("n", type=_pool_arg, metavar="N", help="Cores, or auto")
+    psub.add_parser("auto", help="Back to the calculated pool", description="Clear an explicit pool; use min(logical CPUs, floor(RAM GB / 2)).")
+    pg = psub.add_parser("set-load", help="Set the load gate", description="The head of the line waits while the 1 minute load average is at or above N. auto = logical CPUs + 1.")
+    pg.add_argument("n", type=_load_arg, metavar="N", help="Load average, or auto")
+    pr = sub.add_parser("procs", help="Processes linked to the agent that started them",
+                        description="One snapshot: every process attributed to the nearest claude process above it (one agent), "
+                                    "with its folder, lane, CPU, memory, and how much of it runs inside an admitted job (in line) "
+                                    "or outside. Read only. --json is the machine view (docs/procs-schema.json).")
+    pr.add_argument("--json", action="store_true", help="Machine view, one JSON line")
+
+    ru = sub.add_parser("rule", help="Custom rules: more commands the door gates",
+                        description="Commands that match a rule wait in line like a build (kind custom). Stored in config.json; this is the only writer.")
+    rsub = ru.add_subparsers(dest="rule_cmd", metavar="ACTION")
+    ra = rsub.add_parser("add", help="Gate a command", description="Gate every command whose program is NAME, or whose command line matches GLOB (no wildcard = contains).")
+    g = ra.add_mutually_exclusive_group(required=True)
+    g.add_argument("--comm", metavar="NAME", help="Program name, e.g. ffmpeg")
+    g.add_argument("--match", metavar="GLOB", help="Glob on the command line, e.g. '*render.py*'")
+    ra.add_argument("--label", help="A note about why")
+    ra.add_argument("--json", action="store_true", help="Print the rule as JSON")
+    rl = rsub.add_parser("ls", help="List rules", description="List the custom rules.")
+    rl.add_argument("--json", action="store_true", help="Machine view")
+    rr = rsub.add_parser("rm", help="Remove a rule", description="Remove a custom rule by id (see rule ls).")
+    rr.add_argument("id", help="Rule id, e.g. r-1")
     return p
 
 
@@ -875,6 +1398,8 @@ def main(argv=None):
         parser.parse_args(["lane", "--help"])
     if args.cmd == "pool" and not args.pool_cmd:
         parser.parse_args(["pool", "--help"])
+    if args.cmd == "rule" and not args.rule_cmd:
+        parser.parse_args(["rule", "--help"])
     try:
         if args.cmd == "enter":
             return cmd_enter(args)
@@ -891,6 +1416,10 @@ def main(argv=None):
             return cmd_lane(args)
         if args.cmd == "pool":
             return cmd_pool(args)
+        if args.cmd == "procs":
+            return cmd_procs(args)
+        if args.cmd == "rule":
+            return cmd_rule(args)
     except SystemExit:
         raise
     except BaseException as e:

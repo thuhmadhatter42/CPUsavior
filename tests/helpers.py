@@ -48,14 +48,16 @@ def validate(inst, schema, path="$"):
     """Tiny JSON-Schema subset: type, required, properties, items, enum, minimum, minItems, maxItems."""
     errs = []
     t = schema.get("type")
-    types = {"object": dict, "array": list, "string": str, "integer": int, "number": (int, float)}
+    types = {"object": dict, "array": list, "string": str, "integer": int, "number": (int, float), "null": type(None)}
     if t:
-        ok = isinstance(inst, types[t]) and not (t in ("integer", "number") and isinstance(inst, bool))
-        if not ok:
-            return ["%s: expected %s, got %r" % (path, t, inst)]
+        allowed = t if isinstance(t, list) else [t]
+        match = [one for one in allowed if isinstance(inst, types[one]) and not (one in ("integer", "number") and isinstance(inst, bool))]
+        if not match:
+            return ["%s: expected %s, got %r" % (path, "/".join(allowed), inst)]
+        t = match[0]
     if "enum" in schema and inst not in schema["enum"]:
         errs.append("%s: %r not in %r" % (path, inst, schema["enum"]))
-    if "minimum" in schema and inst < schema["minimum"]:
+    if "minimum" in schema and isinstance(inst, (int, float)) and inst < schema["minimum"]:
         errs.append("%s: %r < minimum" % (path, inst))
     if t == "object":
         for k in schema.get("required", []):
@@ -83,6 +85,7 @@ class GuardCase(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("CPU_GUARD_")}
         self.env["CPU_GUARD_HOME"] = self.home
         self.env["CPU_GUARD_POLL"] = self.poll
+        self.env["CPU_GUARD_FAKE_LOAD"] = "0"  # the machine's real load must never gate a test; load tests set their own
         self.env["PATH"] = py_bin_dir() + os.pathsep + self.env.get("PATH", "")
         self.env["HOME"] = os.environ.get("HOME", "")
         self.procs = []
