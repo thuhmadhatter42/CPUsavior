@@ -431,7 +431,7 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
 }
 
 /// The status-bar face: cores in use / pool. Lit (accent + house glow) only while a job runs.
-/// The number turns amber while any agent is hot (ungated CPU over its lane's cores for 30 s).
+/// The number turns red (Look.alarm) while any agent is hot (ungated CPU over its lane's cores for 30 s).
 struct StatusLabel: View {
     @ObservedObject var model: GuardModel
     @ObservedObject var agents: AgentsModel
@@ -444,7 +444,7 @@ struct StatusLabel: View {
             Image(systemName: model.error != nil && s == nil ? "exclamationmark.triangle" : "cpu")
                 .font(.system(size: 12, weight: .medium))
             Text(text).font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundColor(agents.anyHot ? Color.orange : nil)
+                .foregroundColor(agents.anyHot ? Look.alarm : nil)
         }
         .foregroundColor(model.running ? theme.color : Color(nsColor: .labelColor))
         .accentGlow(HouseGlow.Full.litText, active: model.running)

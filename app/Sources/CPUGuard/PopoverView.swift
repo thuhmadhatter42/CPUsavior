@@ -26,10 +26,10 @@ struct PopoverView: View {
             Rule()
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 16) {
-                    runningSection
-                    lineSection
-                    agentsSection
-                    lanesSection
+                    part("running") { runningSection }
+                    part("line") { lineSection }
+                    part("agents") { agentsSection }
+                    part("lanes") { lanesSection }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 14)
                 .background(GeometryReader { g in Color.clear.preference(key: ContentHeight.self, value: g.size.height) })
@@ -52,6 +52,7 @@ struct PopoverView: View {
                 Text(h).font(.system(size: 11)).foregroundColor(.secondary.opacity(0.7)).lineLimit(1)
             }
             Spacer()
+            CustomizeButton("popover")
             IconButton(symbol: "arrow.clockwise", label: "Refresh") { model.refresh() }.tip(HouseTips.refresh)
             ReportButton().tip(HouseTips.report)
             IconButton(symbol: "ellipsis.circle", label: "More") { showMenu() }.tip(HouseTips.menu)
@@ -72,25 +73,36 @@ struct PopoverView: View {
                     .font(.system(size: 20, weight: .semibold, design: .monospaced)).foregroundColor(.secondary)
                 Text("cores in use").font(.system(size: 12)).foregroundColor(.secondary).padding(.leading, 4)
                 Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("LOAD").font(.system(size: 9, weight: .bold)).tracking(1.2).foregroundColor(.secondary)
-                    Text(s?.loadText ?? "–").font(.system(size: 12, design: .monospaced)).foregroundColor(.primary)
+                part("load") {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("LOAD").font(.system(size: 9, weight: .bold)).tracking(1.2).foregroundColor(.secondary)
+                        Text(s?.loadText ?? "–").font(.system(size: 12, design: .monospaced)).foregroundColor(.primary)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .tip(HouseTips.load)
                 }
-                .accessibilityElement(children: .combine)
-                .help("Load average: 1, 5 and 15 minutes.")
             }
-            CoreBar(inUse: inUse, pool: pool)
-            HStack(spacing: 8) {
-                Text("POOL").font(.system(size: 10, weight: .bold)).tracking(1.2).foregroundColor(.secondary)
-                CoreStepper(value: pool, range: model.poolRange, unit: "cores") { model.setPool($0) }
-                    .disabled(s == nil)
-                    .tip(HouseTips.pool)
-                PoolAutoButton(on: model.poolAuto, label: model.poolAutoLabel) { model.setPoolAuto() }
-                    .disabled(s == nil)
-                    .tip(HouseTips.poolAuto)
-                Spacer()
-            }
+            part("bar") { CoreBar(inUse: inUse, pool: pool) }
+            part("pool") { poolRow(enabled: s != nil, pool: pool) }
         }
+    }
+
+    private func poolRow(enabled: Bool, pool: Int) -> some View {
+        HStack(spacing: 8) {
+            Text("POOL").font(.system(size: 10, weight: .bold)).tracking(1.2).foregroundColor(.secondary)
+            CoreStepper(value: pool, range: model.poolRange, unit: "cores") { model.setPool($0) }
+                .disabled(!enabled)
+                .tip(HouseTips.pool)
+            PoolAutoButton(on: model.poolAuto, label: model.poolAutoLabel) { model.setPoolAuto() }
+                .disabled(!enabled)
+                .tip(HouseTips.poolAuto)
+            Spacer()
+        }
+    }
+
+    /// One part Customize can hide (area "popover").
+    @ViewBuilder private func part<C: View>(_ id: String, @ViewBuilder _ content: @escaping () -> C) -> some View {
+        if let s = customize.store("popover") { CustomizePart(store: s, id: id, content: content) }
     }
 
     // MARK: running
@@ -156,12 +168,12 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 6) {
             if let e = model.error {
                 HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
-                    Text(e.short).foregroundColor(.orange)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundColor(Look.alarm)
+                    Text(e.short).foregroundColor(Look.alarm)
                     Text("Help › Show Log").foregroundColor(.secondary)
                 }
                 .font(.system(size: 11))
-                .help(e.description)
+                .tip(HouseTips.inLog)
             }
             HStack {
                 Text("Changes apply to the next job in. Running jobs keep going.")
@@ -280,7 +292,7 @@ struct LaneRow: View {
                     Toggle("Door", isOn: Binding(get: { model.doorOpen(lane) }, set: { model.setDoor(lane.name, open: $0) }))
                         .toggleStyle(.switch).controlSize(.mini).labelsHidden().tint(theme.color)
                     Text(model.doorOpen(lane) ? "Open" : "Closed")
-                        .font(.system(size: 11)).foregroundColor(model.doorOpen(lane) ? .secondary : .orange)
+                        .font(.system(size: 11)).foregroundColor(model.doorOpen(lane) ? .secondary : theme.color)
                         .frame(width: 42, alignment: .leading)
                 }
                 .tip(HouseTips.door)
@@ -311,7 +323,7 @@ struct IdleLanesRow: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Idle lanes, \(count)")
         .accessibilityValue(state.expanded ? "shown" : "hidden")
-        .accessibilityHint("Shows or hides the lanes with nothing running or waiting")
+        .tip(HouseTips.idleLanes)
     }
 }
 
@@ -379,7 +391,7 @@ struct CoreBar: View {
                 let lit = i < inUse
                 let over = i >= pool
                 RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(lit ? (over ? Color.orange : theme.color) : Color.white.opacity(0.07))
+                    .fill(lit ? (over ? Look.alarm : theme.color) : Color.white.opacity(0.07))
                     .frame(height: 8)
                     .accentGlow(HouseGlow.Full.led, active: lit)
             }
@@ -387,6 +399,14 @@ struct CoreBar: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(inUse) of \(pool) cores in use")
     }
+}
+
+/// Shows its content only while its field in `store` is on; follows the switch live.
+struct CustomizePart<Content: View>: View {
+    @ObservedObject var store: CustomizeStore
+    let id: String
+    @ViewBuilder let content: () -> Content
+    var body: some View { if store.shows(id) { content() } }
 }
 
 struct SectionHead: View {

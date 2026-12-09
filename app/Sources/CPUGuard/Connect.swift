@@ -225,19 +225,19 @@ struct ConnectCard: View {
         HStack {
             Button(model.busy ? "Connecting…" : "Connect to Claude Code") { model.run(.connect) }
                 .disabled(!model.state.canConnect || model.busy)
-                .buttonStyle(.borderedProminent).tint(theme.color).controlSize(.small)
+                .buttonStyle(.accent)
             if model.busy { ProgressView().controlSize(.small) }
         }
     }
 
     private func outcomeRow(_ o: ConnectOutcome) -> some View {
         HStack(alignment: .top, spacing: 6) {
-            Image(systemName: o.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").foregroundColor(o.ok ? .green : .orange)
-            Text(o.message).font(.system(size: 11)).foregroundColor(o.ok ? .primary : .orange).fixedSize(horizontal: false, vertical: true)
+            Image(systemName: o.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").foregroundColor(o.ok ? theme.color : Look.alarm)
+            Text(o.message).font(.system(size: 11)).foregroundColor(o.ok ? .primary : Look.alarm).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Button("OK") { model.dismissOutcome() }.buttonStyle(.plain).font(.system(size: 11, weight: .semibold)).foregroundColor(theme.color)
         }
-        .help(o.detail.isEmpty ? "" : o.detail)
+        .tip(HouseTips.inLog)
     }
 
     static func title(_ s: ConnectState) -> String {

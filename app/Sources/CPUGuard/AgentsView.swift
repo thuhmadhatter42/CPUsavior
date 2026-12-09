@@ -1,8 +1,8 @@
 import SwiftUI
 
 // THE AGENTS SECTION: every Claude session's processes, linked to it (cpu-guard procs --json), most CPU first.
-// A hot agent (ungated CPU over its lane's cores for 30 s) gets an amber badge and one line naming what runs outside
-// the line, plus "Gate this" when no rule would gate it. Gate this only asks the CLI to make FUTURE runs wait
+// A hot agent (ungated CPU over its lane's cores for 30 s) gets a red HOT badge (Look.alarm) and one line naming what
+// runs outside the line, plus "Gate this" when no rule would gate it. Gate this only asks the CLI to make FUTURE runs wait
 // (`rule add`); nothing here pauses, stops or kills a process.
 
 struct AgentsSection: View {
@@ -28,8 +28,8 @@ struct AgentsSection: View {
                              toggle: { if open.contains(a.id) { open.remove(a.id) } else { open.insert(a.id) } },
                              gate: gate)
                 }
-                if !s.other.isEmpty {
-                    OtherRow(other: s.other, expanded: otherOpen) { otherOpen.toggle() }
+                if !s.other.isEmpty, let parts = CustomizeCenter.shared.store("popover") {
+                    CustomizePart(store: parts, id: "other") { OtherRow(other: s.other, expanded: otherOpen) { otherOpen.toggle() } }
                 }
                 if let e = agents.error { StaleNote(error: e) }
             } else if let e = agents.error {
@@ -61,7 +61,7 @@ struct AgentRow: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(agent.name), \(ProcText.cores(agent.cpu))\(hot ? ", hot" : "")")
                 .accessibilityValue(expanded ? "processes shown" : "processes hidden")
-                .accessibilityHint("Shows or hides the agent's biggest processes")
+                .tip(HouseTips.agent)
             if hot { hotLine.padding(.leading, 18) }        // under the name: chevron 10 + spacing 8
             if expanded { groups.padding(.leading, 18) }
         }
@@ -99,8 +99,8 @@ struct AgentRow: View {
         case "cpu":
             Text(ProcText.cores(agent.cpu))
                 .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundColor(hot ? .orange : .primary)
-                .help("\(ProcText.cores(agent.ungatedCPU)) outside the line, \(ProcText.cores(agent.gatedCPU)) inside. Lane cores: \(laneCores).")
+                .foregroundColor(hot ? Look.alarm : .primary)
+                .tip(HouseTips.agentCPU(outside: agent.ungatedCPU, inside: agent.gatedCPU, laneCores: laneCores))
         case "memory": Fact(text: ProcText.memory(agent.rssMB))
         case "procs": Fact(text: "\(agent.procs) procs")
         default: EmptyView()
@@ -110,21 +110,21 @@ struct AgentRow: View {
     @ViewBuilder private var hotLine: some View {
         if let a = advice {
             VStack(alignment: .leading, spacing: 4) {
-                Text(a.line).font(.system(size: 12, weight: .medium)).foregroundColor(.orange).lineLimit(2)
+                Text(a.line).font(.system(size: 12, weight: .medium)).foregroundColor(Look.alarm).lineLimit(2)
                 HStack(spacing: 8) {
                     if a.action == .gate {
                         Button(gating ? "Gating…" : "Gate this") { gate(GateRequest(agent: agent, advice: a)) }
-                            .buttonStyle(GateButtonStyle())
+                            .buttonStyle(.accent)
                             .disabled(gating)
                             .tip(HouseTips.gateThis)
                     }
                     Text(gateError.map { "Not gated: \($0)" } ?? a.note)
-                        .font(.system(size: 11)).foregroundColor(gateError == nil ? .secondary : .orange).lineLimit(2)
+                        .font(.system(size: 11)).foregroundColor(gateError == nil ? .secondary : Look.alarm).lineLimit(2)
                 }
             }
         } else {
             Text("\(ProcText.cores(agent.ungatedCPU)) outside the line")
-                .font(.system(size: 12, weight: .medium)).foregroundColor(.orange)
+                .font(.system(size: 12, weight: .medium)).foregroundColor(Look.alarm)
         }
     }
 
@@ -151,29 +151,16 @@ struct AgentRow: View {
     }
 }
 
-/// The amber "HOT" chip beside a hot agent's name.
+/// The red "HOT" chip beside a hot agent's name (Look.alarm: never the accent, which means "running").
 struct HotBadge: View {
     var body: some View {
         Text("HOT")
             .font(.system(size: 9, weight: .heavy)).tracking(0.8)
-            .foregroundColor(.orange)
+            .foregroundColor(Look.alarm)
             .padding(.horizontal, 5).padding(.vertical, 1.5)
-            .background(Capsule().fill(Color.orange.opacity(0.16)))
-            .overlay(Capsule().strokeBorder(Color.orange.opacity(0.55), lineWidth: 0.75))
+            .background(Capsule().fill(Look.alarm.opacity(0.16)))
+            .overlay(Capsule().strokeBorder(Look.alarm.opacity(0.55), lineWidth: 0.75))
             .accessibilityLabel("Hot")
-    }
-}
-
-struct GateButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundColor(Color(white: 0.08))
-            .padding(.horizontal, 9).padding(.vertical, 3)
-            .background(Capsule().fill(Color.orange.opacity(configuration.isPressed ? 0.75 : 1)))
-            .opacity(enabled ? 1 : 0.5)
     }
 }
 
@@ -227,8 +214,8 @@ struct StaleNote: View {
             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9))
             Text("Process view: \(error.short)")
         }
-        .font(.system(size: 11)).foregroundColor(.orange)
-        .help(error.description)
+        .font(.system(size: 11)).foregroundColor(Look.alarm)
+        .tip(HouseTips.inLog)
     }
 }
 
@@ -244,7 +231,7 @@ struct PoolAutoButton: View {
         Button { if !on { action() } } label: {
             Text(label)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundColor(on ? Color(white: 0.08) : theme.color)
+                .foregroundColor(on ? theme.ink.color : theme.color)
                 .padding(.horizontal, 8).frame(height: 20)
                 .background(Capsule().fill(on ? theme.color : Color.clear))
                 .overlay(Capsule().strokeBorder(theme.color.opacity(on ? 0 : 0.55), lineWidth: 1))
@@ -254,6 +241,5 @@ struct PoolAutoButton: View {
         .opacity(enabled ? 1 : 0.4)
         .accessibilityLabel(label)
         .accessibilityValue(on ? "on" : "off")
-        .accessibilityHint("Sets the pool to the value worked out from this Mac's cores and memory")
     }
 }

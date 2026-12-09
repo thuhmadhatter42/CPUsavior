@@ -11,7 +11,17 @@ extension HouseTips {
     static let refresh = HouseTip("REFRESH", "Read the guard now.")
     static let poolAuto = HouseTip("AUTO", "Pool worked out from this Mac's cores and memory.")
     static let gateThis = HouseTip("GATE THIS", "Future runs wait in line. Running ones keep going.")
+    static let load = HouseTip("LOAD", "Load average: 1, 5 and 15 minutes.")
+    static let idleLanes = HouseTip("IDLE LANES", "Show or hide lanes with nothing running or waiting.")
+    static let agent = HouseTip("AGENT", "Show or hide its biggest processes.")
+    static let inLog = HouseTip("DETAILS", "The whole message is in the log: Help, Show Log.")
 
     /// Every tip above, for the launch check and the test. A tip left out of this list is not checked.
-    static let all: [HouseTip] = [report, accent, highContrast, pool, cores, priority, door, menu, refresh, poolAuto, gateThis]
+    static let all: [HouseTip] = [report, accent, highContrast, pool, cores, priority, door, menu, refresh, poolAuto, gateThis,
+                                  load, idleLanes, agent, inLog]
+
+    /// An agent's CPU, split at the line. Built per row, so not in `all`: its test checks the widest numbers.
+    static func agentCPU(outside: Double, inside: Double, laneCores: Int) -> HouseTip {
+        HouseTip("CPU", "\(ProcText.cores(outside)) outside the line, \(String(format: "%.1f", max(0, inside) / 100)) inside. Lane: \(laneCores) cores.")
+    }
 }
