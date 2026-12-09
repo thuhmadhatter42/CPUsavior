@@ -125,6 +125,13 @@ final class AgentsTests: XCTestCase {
         XCTAssertFalse(t.isHot(1, at: t0 + 95), "no reading for 14 s: not called hot on old data")
     }
 
+    func testNoKnownLaneCoresNoLineNeverHot() {
+        var t = HotTracker()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        for s in stride(from: 0.0, through: 60, by: 3) { t.step([agent(900)], laneCores: { _ in nil }, at: t0 + s) }
+        XCTAssertFalse(t.isHot(1, at: t0 + 60), "no cores known for its lane: no line to be over")
+    }
+
     func testGatedCPUDoesNotCountAndLaneCoresComeFromTheLane() {
         var t = HotTracker()
         let t0 = Date(timeIntervalSince1970: 1_000_000)
@@ -205,7 +212,7 @@ final class AgentsTests: XCTestCase {
         XCTAssertEqual(noLimit.reason(head), "load 12.4")
         var half = s; half.loadLimit = 10.5
         XCTAssertEqual(half.reason(head), "load 12.4, limit 10.5")
-        let old = try GuardStatus.decode(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("status-sample.json")))
+        let old = try GuardStatus.decode(Data(GuardTests.planExample.utf8))
         XCTAssertNil(old.poolAuto, "an older CLI sends none of the three")
         XCTAssertNil(old.poolMode)
         XCTAssertNil(old.poolCalculated)
@@ -274,7 +281,7 @@ final class AgentsTests: XCTestCase {
             waitUntil("first procs read") { m.snapshot != nil }
             XCTAssertEqual(m.agents.map(\.lane), ["CPUsavior", "Jtools"])
             XCTAssertTrue(m.hot.isEmpty, "one reading is not 30 s")
-            XCTAssertEqual(m.laneCores("anything"), GuardStatus.Lane.defaultCores)
+            XCTAssertNil(m.laneCores("anything"), "no status: no line, never a made-up number")
             let a = m.agents[0]
             let g = GateRequest(agent: a, advice: try XCTUnwrap(m.advice(a)))
             m.gate(g)
@@ -323,8 +330,8 @@ final class AgentsTests: XCTestCase {
             let m = GuardModel(cli: cli)
             m.refresh()
             waitUntil("first status") { m.status != nil }
-            XCTAssertFalse(m.poolAuto)
-            XCTAssertEqual(m.poolAutoLabel, "Auto", "the old sample sends no mode and no calculated pool")
+            XCTAssertFalse(m.poolAuto, "the sample's pool was set by hand")
+            XCTAssertEqual(m.poolAutoLabel, "Auto (10)", "the calculated pool, as the CLI sends it")
             m.setPoolAuto()
             XCTAssertTrue(m.poolAuto, "shown at once")
             waitUntil("pool auto confirmed") { m.status?.poolAuto == true && m.pendingPoolAuto == nil }
@@ -338,6 +345,20 @@ final class AgentsTests: XCTestCase {
             XCTAssertEqual(calls, "pool auto\npool set 7\n")
             let log = (try? String(contentsOf: AppLog.shared.fileURL, encoding: .utf8)) ?? ""
             XCTAssertTrue(log.contains("pool auto: exit 0"), "every change's exit is in the log")
+        }
+    }
+
+    /// A CLI before 0.1.3 sends no mode and no calculated pool: the button says plain "Auto".
+    @MainActor func testPoolAutoLabelWithAnOlderCLI() throws {
+        let old = FileManager.default.temporaryDirectory.appendingPathComponent("status-old-\(UUID().uuidString).json")
+        try Data(GuardTests.planExample.utf8).write(to: old)
+        defer { try? FileManager.default.removeItem(at: old) }
+        try withFake(["FAKE_CPU_GUARD_SAMPLE": old.path]) { cli, _ in
+            let m = GuardModel(cli: cli)
+            m.refresh()
+            waitUntil("first status") { m.status != nil }
+            XCTAssertFalse(m.poolAuto)
+            XCTAssertEqual(m.poolAutoLabel, "Auto")
         }
     }
 }

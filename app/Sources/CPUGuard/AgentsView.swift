@@ -46,7 +46,7 @@ struct AgentRow: View {
     let agent: ProcsSnapshot.Agent
     let hot: Bool
     let advice: HotAdvice?
-    let laneCores: Int
+    let laneCores: Int?
     var gating = false
     var gateError: String?
     let expanded: Bool

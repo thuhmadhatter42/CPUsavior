@@ -15,11 +15,11 @@ final class IdleLanesTests: XCTestCase {
     override func tearDown() async throws { defaults.removePersistentDomain(forName: suite) }
 
     private let lanes: [GuardStatus.Lane] = [
-        .init(name: "idle-a", running: 0, waiting: 0),
-        .init(name: "runs", running: 1, waiting: 0),
-        .init(name: "idle-b", running: 0, waiting: 0),
-        .init(name: "waits", running: 0, waiting: 2),
-        .init(name: "both", running: 1, waiting: 1),
+        .init(name: "idle-a", cores: 2, running: 0, waiting: 0),
+        .init(name: "runs", cores: 2, running: 1, waiting: 0),
+        .init(name: "idle-b", cores: 2, running: 0, waiting: 0),
+        .init(name: "waits", cores: 2, running: 0, waiting: 2),
+        .init(name: "both", cores: 2, running: 1, waiting: 1),
     ]
 
     func testSplitIsRunningPlusWaitingZero() {
@@ -38,8 +38,8 @@ final class IdleLanesTests: XCTestCase {
     }
 
     func testAClosedDoorWithNothingQueuedIsStillIdle() {
-        XCTAssertTrue(GuardStatus.Lane(name: "x", door: "closed").isIdle)
-        XCTAssertFalse(GuardStatus.Lane(name: "x", door: "closed", waiting: 1).isIdle)
+        XCTAssertTrue(GuardStatus.Lane(name: "x", cores: 2, door: "closed").isIdle)
+        XCTAssertFalse(GuardStatus.Lane(name: "x", cores: 2, door: "closed", waiting: 1).isIdle)
     }
 
     func testTheSampleSplit() throws {

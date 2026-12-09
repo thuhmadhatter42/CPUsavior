@@ -21,7 +21,9 @@ extension HouseTips {
                                   load, idleLanes, agent, inLog]
 
     /// An agent's CPU, split at the line. Built per row, so not in `all`: its test checks the widest numbers.
-    static func agentCPU(outside: Double, inside: Double, laneCores: Int) -> HouseTip {
-        HouseTip("CPU", "\(ProcText.cores(outside)) outside the line, \(String(format: "%.1f", max(0, inside) / 100)) inside. Lane: \(laneCores) cores.")
+    /// nil lane cores (not known yet): the lane sentence is left out, never filled with a guess.
+    static func agentCPU(outside: Double, inside: Double, laneCores: Int?) -> HouseTip {
+        HouseTip("CPU", "\(ProcText.cores(outside)) outside the line, \(String(format: "%.1f", max(0, inside) / 100)) inside."
+                 + (laneCores.map { " Lane: \($0) cores." } ?? ""))
     }
 }

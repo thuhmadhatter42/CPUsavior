@@ -1,17 +1,16 @@
-{"version":"0.1.3","host":"js-macbook-pro","pool":10,"cores_in_use":6,"load":[12.4,9.8,7.2],
- "pool_mode":"auto","pool_calculated":10,"logical_cpus":10,"load_limit":11,"load_limit_mode":"auto",
+{"version":"0.1.3","host":"js-macbook-pro","pool":10,"pool_mode":"auto","pool_calculated":10,"logical_cpus":10,"load_limit":11,"load_limit_mode":"auto","default_cores":4,"cores_in_use":6,"load":[12.4,9.8,7.2],
  "lanes":[
-  {"name": "Jtools", "cores": 4, "priority": "normal", "door": "open", "running": 1, "waiting": 1},
-  {"name": "cpu-guard", "cores": 2, "priority": "high", "door": "open", "running": 1, "waiting": 0},
-  {"name": "beat-key", "cores": 4, "priority": "low", "door": "closed", "running": 0, "waiting": 1},
-  {"name": "CPUsavior", "cores": 4, "priority": "normal", "door": "open", "running": 0, "waiting": 1}
+  {"name":"Jtools","cores":4,"priority":"normal","door":"open","running":1,"waiting":1},
+  {"name":"cpu-guard","cores":2,"priority":"high","door":"open","running":1,"waiting":0},
+  {"name":"beat-key","cores":4,"priority":"low","door":"closed","running":0,"waiting":1},
+  {"name":"CPUsavior","cores":4,"priority":"normal","door":"open","running":0,"waiting":1}
  ],
  "running":[
-  {"ticket": "t-17", "lane": "Jtools", "who": "54a32719", "label": "waf build", "cores": 4, "pids": [12345], "since": "2026-12-08T15:01:02-08:00"},
-  {"ticket": "t-20", "lane": "cpu-guard", "who": "0b9e44c1", "label": "swift build -c release", "cores": 2, "pids": [12400, 12401], "since": "2026-12-08T15:09:40-08:00"}
+  {"ticket":"t-17","lane":"Jtools","who":"54a32719","label":"waf build","cores":4,"pids":[12345],"since":"2026-12-08T15:01:02-08:00"},
+  {"ticket":"t-20","lane":"cpu-guard","who":"0b9e44c1","label":"swift build -c release","cores":2,"pids":[12400,12401],"since":"2026-12-08T15:09:40-08:00"}
  ],
  "queue":[
-  {"ticket": "t-22", "lane": "CPUsavior", "who": "a992219a", "label": "swift build", "position": 1, "blocked_by": "load", "since": "2026-12-08T15:11:30-08:00"},
-  {"ticket": "t-18", "lane": "Jtools", "who": "54a32719", "label": "waf build", "position": 2, "blocked_by": "lane busy", "since": "2026-12-08T15:01:10-08:00"},
-  {"ticket": "t-21", "lane": "beat-key", "who": "e3f0d812", "label": "xcodebuild", "position": 3, "blocked_by": "door closed", "since": "2026-12-08T15:10:01-08:00"}
+  {"ticket":"t-22","lane":"CPUsavior","who":"a992219a","label":"swift build","position":1,"blocked_by":"load","since":"2026-12-08T15:11:30-08:00"},
+  {"ticket":"t-18","lane":"Jtools","who":"54a32719","label":"waf build","position":2,"blocked_by":"lane busy","since":"2026-12-08T15:01:10-08:00"},
+  {"ticket":"t-21","lane":"beat-key","who":"e3f0d812","label":"xcodebuild","position":3,"blocked_by":"door closed","since":"2026-12-08T15:10:01-08:00"}
  ]}

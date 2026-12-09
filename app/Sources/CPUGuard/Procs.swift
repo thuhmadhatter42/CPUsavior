@@ -162,10 +162,11 @@ struct HotTracker: Equatable {
     /// Over the line: ungated CPU above the lane's cores (in percent).
     static func over(ungatedCPU: Double, laneCores: Int) -> Bool { ungatedCPU > Double(max(laneCores, 1)) * 100 }
 
-    /// One reading. `laneCores` answers for each agent's lane.
-    mutating func step(_ agents: [ProcsSnapshot.Agent], laneCores: (String) -> Int, at now: Date) {
+    /// One reading. `laneCores` answers for each agent's lane; an agent whose lane has no known cores has no line, so it
+    /// is never over it.
+    mutating func step(_ agents: [ProcsSnapshot.Agent], laneCores: (String) -> Int?, at now: Date) {
         var next: [Int: Streak] = [:]
-        for a in agents where Self.over(ungatedCPU: a.ungatedCPU, laneCores: laneCores(a.lane)) {
+        for a in agents where laneCores(a.lane).map({ Self.over(ungatedCPU: a.ungatedCPU, laneCores: $0) }) ?? false {
             if let s = streaks[a.id], now.timeIntervalSince(s.last) <= Self.maxGap, now >= s.last {
                 next[a.id] = Streak(since: s.since, last: now)
             } else {

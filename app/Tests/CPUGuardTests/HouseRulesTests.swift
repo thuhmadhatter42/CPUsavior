@@ -52,6 +52,7 @@ final class HouseRulesTests: XCTestCase {
         let wide = HouseTips.agentCPU(outside: 12800, inside: 12800, laneCores: 128)
         XCTAssertEqual(HouseTips.problems([wide]), [], wide.body)
         XCTAssertEqual(HouseTips.agentCPU(outside: 740, inside: 380, laneCores: 4).body, "7.4 cores outside the line, 3.8 inside. Lane: 4 cores.")
+        XCTAssertEqual(HouseTips.agentCPU(outside: 740, inside: 380, laneCores: nil).body, "7.4 cores outside the line, 3.8 inside.")
     }
 
     /// SOP retrofit 5a: today's view stays. Every part of the popover it shows today starts on; Agents can be hidden.

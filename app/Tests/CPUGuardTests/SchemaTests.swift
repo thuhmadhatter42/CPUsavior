@@ -33,6 +33,21 @@ final class SchemaTests: XCTestCase {
         return out
     }
 
+    /// The full shape: every key a document sends is documented, and every documented key is sent (what the engine's
+    /// own test holds its status output to). For the samples, which stand in for what today's CLI prints.
+    private func shapeProblems(_ value: Any, _ schema: [String: Any], _ path: String = "$") -> [String] {
+        var out: [String] = []
+        if let obj = value as? [String: Any], let props = schema["properties"] as? [String: [String: Any]] {
+            for k in obj.keys.sorted() where props[k] == nil { out.append("\(path): \(k) is not in the schema") }
+            for k in props.keys.sorted() where obj[k] == nil { out.append("\(path): \(k) is not sent") }
+            for (k, sub) in props { if let v = obj[k] { out += shapeProblems(v, sub, "\(path).\(k)") } }
+        }
+        if let arr = value as? [Any], let items = schema["items"] as? [String: Any] {
+            for (i, v) in arr.enumerated() { out += shapeProblems(v, items, "\(path)[\(i)]") }
+        }
+        return out
+    }
+
     private func check(_ sample: URL, against schemaName: String) throws {
         let schema = try XCTUnwrap(try json(Self.docs.appendingPathComponent(schemaName)) as? [String: Any])
         XCTAssertEqual(problems(try json(sample), schema), [], sample.lastPathComponent)
@@ -53,10 +68,21 @@ final class SchemaTests: XCTestCase {
     }
 
     func testStatusSamplesKeepTheContract() throws {
-        for f in ["status-sample.json", "status-idle-sample.json", "status-load-sample.json"] {
-            try check(GuardTests.fakeDir.appendingPathComponent(f), against: "status-schema.json")
+        let schema = try XCTUnwrap(try json(Self.docs.appendingPathComponent("status-schema.json")) as? [String: Any])
+        let samples = ["status-sample.json", "status-idle-sample.json", "status-load-sample.json"].map { GuardTests.fakeDir.appendingPathComponent($0) }
+            + [Self.docs.appendingPathComponent("status-sample.json")]
+        for url in samples {
+            try check(url, against: "status-schema.json")
+            XCTAssertEqual(shapeProblems(try json(url), schema), [], "\(url.lastPathComponent): not the shape today's CLI sends")
         }
-        try check(Self.docs.appendingPathComponent("status-sample.json"), against: "status-schema.json")
+    }
+
+    func testTheShapeCheckCatchesAnUndocumentedAndAnUnsentKey() throws {
+        let schema = try XCTUnwrap(try json(Self.docs.appendingPathComponent("status-schema.json")) as? [String: Any])
+        var doc = try XCTUnwrap(try json(GuardTests.fakeDir.appendingPathComponent("status-sample.json")) as? [String: Any])
+        doc["default_cores"] = nil
+        doc["made_up"] = 1
+        XCTAssertEqual(shapeProblems(doc, schema), ["$: made_up is not in the schema", "$: default_cores is not sent"])
     }
 
     /// What the fake answers after a rule is added still keeps the contract (gate_rule custom:r-<n>, kind custom).

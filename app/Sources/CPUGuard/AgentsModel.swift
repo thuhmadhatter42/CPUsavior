@@ -62,10 +62,9 @@ final class AgentsModel: ObservableObject {
         }
     }
 
-    /// The lane's cores as the guard has them (the hot line is cores × 100).
-    func laneCores(_ lane: String) -> Int {
-        guardModel?.status?.lanes.first { $0.name == lane }?.cores ?? GuardStatus.Lane.defaultCores
-    }
+    /// The lane's cores as the guard has them (the hot line is cores × 100). nil before the first status, or when the
+    /// CLI does not send default_cores for a lane it has not seen.
+    func laneCores(_ lane: String) -> Int? { guardModel?.status?.cores(forLane: lane) }
 
     func advice(_ a: ProcsSnapshot.Agent) -> HotAdvice? { HotAdvice.make(a, gatedHere: gatedHere) }
 
@@ -101,7 +100,7 @@ final class AgentsModel: ObservableObject {
 
     private func logHotChanges(from before: Set<Int>, in s: ProcsSnapshot) {
         for a in s.agents where hot.contains(a.id) && !before.contains(a.id) {
-            AppLog.shared.warn("agents", "\(a.name) (claude \(a.claudePid)) hot: \(advice(a)?.line ?? ProcText.cores(a.ungatedCPU) + " outside the line"), lane cores \(laneCores(a.lane))")
+            AppLog.shared.warn("agents", "\(a.name) (claude \(a.claudePid)) hot: \(advice(a)?.line ?? ProcText.cores(a.ungatedCPU) + " outside the line"), lane cores \(laneCores(a.lane).map(String.init) ?? "unknown")")
         }
         for id in before.subtracting(hot) {
             let name = s.agents.first { $0.id == id }?.name ?? "claude \(id) (gone)"

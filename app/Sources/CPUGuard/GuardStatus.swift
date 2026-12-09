@@ -4,7 +4,8 @@ import Foundation
 // The app is a view: it decodes this and never reads or writes ~/.cpu-guard/ itself.
 // Decoding follows the schema exactly: every required key must be there (a missing one is a logged decode failure,
 // never a made-up default); keys a newer CLI adds are ignored (the contract: keys may be added, never removed).
-// The keys §9 added (CLI 0.1.3) are optional in the schema, so an older CLI's status still reads.
+// The keys §9 added (CLI 0.1.3) and default_cores (0.1.4) are optional in the schema, so an older CLI's status still
+// reads; the app never fills one in with a number of its own (a CLI older than the app is what Connect's card is for).
 
 struct GuardStatus: Decodable, Equatable {
     var version: String = ""
@@ -22,6 +23,8 @@ struct GuardStatus: Decodable, Equatable {
     var poolCalculated: Int?
     /// The 1-minute load at which the head of the line waits (blocked_by "load").
     var loadLimit: Double?
+    /// Cores a lane starts with (the engine's one default, LANE_DEFAULTS["cores"]; CLI 0.1.4). Shown, never copied.
+    var defaultCores: Int?
 
     enum Priority: String, CaseIterable, Identifiable {
         case high, normal, low
@@ -30,10 +33,8 @@ struct GuardStatus: Decodable, Equatable {
     }
 
     struct Lane: Decodable, Equatable, Identifiable {
-        /// What the CLI gives a lane it has not seen a job from yet (the engine's DEFAULT_CORES; status does not send it).
-        static let defaultCores = 4
         var name: String
-        var cores: Int = 4
+        var cores: Int
         var priority: String = "normal"
         var door: String = "open"
         var running: Int = 0
@@ -44,7 +45,7 @@ struct GuardStatus: Decodable, Equatable {
         var isIdle: Bool { running + waiting == 0 }
 
         enum CodingKeys: String, CodingKey { case name, cores, priority, door, running, waiting }
-        init(name: String, cores: Int = Lane.defaultCores, priority: String = "normal", door: String = "open", running: Int = 0, waiting: Int = 0) {
+        init(name: String, cores: Int, priority: String = "normal", door: String = "open", running: Int = 0, waiting: Int = 0) {
             self.name = name; self.cores = cores; self.priority = priority; self.door = door; self.running = running; self.waiting = waiting
         }
         init(from d: Decoder) throws {
@@ -118,6 +119,7 @@ struct GuardStatus: Decodable, Equatable {
     enum CodingKeys: String, CodingKey {
         case version, host, pool, load, lanes, running, queue
         case coresInUse = "cores_in_use", poolMode = "pool_mode", poolCalculated = "pool_calculated", loadLimit = "load_limit"
+        case defaultCores = "default_cores"
     }
 
     init() {}
@@ -134,7 +136,12 @@ struct GuardStatus: Decodable, Equatable {
         poolMode = try c.decodeIfPresent(String.self, forKey: .poolMode)                // optional since 0.1.3
         poolCalculated = try c.decodeIfPresent(Int.self, forKey: .poolCalculated)
         loadLimit = try c.decodeIfPresent(Double.self, forKey: .loadLimit)
+        defaultCores = try c.decodeIfPresent(Int.self, forKey: .defaultCores)          // optional since 0.1.4
     }
+
+    /// A lane's cores as the guard has them: the lane's own, or for a lane with no job yet what it will start with.
+    /// nil = not known (a CLI before 0.1.4 does not send its default): then no line is drawn and nothing is called hot.
+    func cores(forLane lane: String) -> Int? { lanes.first { $0.name == lane }?.cores ?? defaultCores }
 
     /// The pool follows the calculated value. nil = the CLI does not say (older than 0.1.3).
     var poolAuto: Bool? { poolMode.map { $0 == "auto" } }

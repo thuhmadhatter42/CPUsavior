@@ -11,9 +11,15 @@ final class GuardTests: XCTestCase {
 
     func sample() throws -> Data { try Data(contentsOf: Self.fakeDir.appendingPathComponent("status-sample.json")) }
 
+    /// The plan's own example: a status as a CLI before 0.1.3 sends it (none of the optional keys).
+    static let planExample = #"{"version":"0.1.0","host":"js-macbook-pro","pool":8,"cores_in_use":4,"load":[5.1,6.0,7.2],"lanes":[{"name":"Jtools","cores":4,"priority":"normal","door":"open","running":1,"waiting":2}],"running":[{"ticket":"t-17","lane":"Jtools","who":"54a32719","label":"waf build","cores":4,"pids":[12345],"since":"2026-12-08T15:01:02-08:00"}],"queue":[{"ticket":"t-18","lane":"Jtools","who":"54a32719","label":"waf build","position":1,"blocked_by":"cores","since":"2026-12-08T15:01:10-08:00"}]}"#
+
     func testSampleDecodes() throws {
         let s = try GuardStatus.decode(sample())
         XCTAssertEqual(s.pool, 8)
+        XCTAssertEqual(s.poolMode, "set")
+        XCTAssertEqual(s.poolCalculated, 10)
+        XCTAssertEqual(s.defaultCores, 4)
         XCTAssertEqual(s.coresInUse, 6)
         XCTAssertEqual(s.load, [5.1, 6.0, 7.2])
         XCTAssertEqual(s.lanes.map(\.name), ["Jtools", "cpu-guard", "beat-key"])
@@ -23,8 +29,7 @@ final class GuardTests: XCTestCase {
     }
 
     func testThePlansOwnExampleDecodes() throws {
-        let plan = #"{"version":"0.1.0","host":"js-macbook-pro","pool":8,"cores_in_use":4,"load":[5.1,6.0,7.2],"lanes":[{"name":"Jtools","cores":4,"priority":"normal","door":"open","running":1,"waiting":2}],"running":[{"ticket":"t-17","lane":"Jtools","who":"54a32719","label":"waf build","cores":4,"pids":[12345],"since":"2026-12-08T15:01:02-08:00"}],"queue":[{"ticket":"t-18","lane":"Jtools","who":"54a32719","label":"waf build","position":1,"blocked_by":"cores","since":"2026-12-08T15:01:10-08:00"}]}"#
-        let s = try GuardStatus.decode(Data(plan.utf8))
+        let s = try GuardStatus.decode(Data(Self.planExample.utf8))
         XCTAssertEqual(s.queue.first?.why, "needs cores")
         XCTAssertEqual(s.running.first?.cores, 4)
     }
@@ -37,6 +42,7 @@ final class GuardTests: XCTestCase {
         XCTAssertEqual(s.pool, 6)
         XCTAssertEqual(s.lanes.first?.cores, 2)
         XCTAssertNil(s.poolMode, "an older CLI's status reads without the 0.1.3 keys")
+        XCTAssertNil(s.defaultCores, "and without 0.1.4's default_cores")
         for drop in [#""cores":2,"#, #""host":"h","#, #","running":[]"#, #""cores_in_use":0,"#] {
             let bad = good.replacingOccurrences(of: drop, with: "")
             XCTAssertNotEqual(bad, good, drop)
@@ -105,9 +111,24 @@ final class GuardTests: XCTestCase {
         }
     }
 
+    /// A lane's cores: its own, else the engine's default_cores for a lane with no job yet, else not known (never 4).
+    func testLaneCoresComeFromTheLaneOrTheEnginesDefault() throws {
+        var s = try GuardStatus.decode(sample())
+        s.defaultCores = 6
+        XCTAssertEqual(s.cores(forLane: "cpu-guard"), 2)
+        XCTAssertEqual(s.cores(forLane: "a-new-lane"), 6)
+        s.defaultCores = nil
+        XCTAssertEqual(s.cores(forLane: "Jtools"), 4)
+        XCTAssertNil(s.cores(forLane: "a-new-lane"), "a CLI before 0.1.4: not known, not made up")
+    }
+
     func testAFailingCLIIsAnErrorWithItsStderr() throws {
         try withFake { cli, _ in
             setenv("FAKE_CPU_GUARD_FAIL", "1", 1)
+            // status exits 1 when it cannot read the machine (sysctl, 0.1.4): an error with its words, never a status
+            guard case let .failure(.exit(_, src, serr)) = cli.status() else { return XCTFail("status should fail") }
+            XCTAssertEqual(src, 1)
+            XCTAssertTrue(serr.contains("told to fail"))
             guard case let .failure(e) = cli.run(.laneCores("Jtools", 2)) else { return XCTFail("should fail") }
             guard case let .exit(cmd, rc, err) = e else { return XCTFail("wrong error \(e)") }
             XCTAssertEqual(rc, 1)
