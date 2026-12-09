@@ -1,7 +1,8 @@
 import Foundation
 import SwiftUI
 
-// The app's one model: the last status the CLI gave, the last error, and the changes J makes.
+// The app's model of the guard: the last status the CLI gave, the last error, and the changes J makes.
+// (Its sibling AgentsModel reads `procs --json` on its own 3 s clock for the Agents section.)
 // Reads every House.pollSeconds; one CLI call at a time on a serial queue (a change, then a fresh read).
 // A change shows at once (pending) and is replaced by the CLI's answer on the next read.
 // Every change applies to the NEXT admission only; nothing running is touched (the CLI's rule, and this app has
@@ -20,6 +21,7 @@ final class GuardModel: ObservableObject {
     @Published private(set) var pendingPriority: [String: GuardStatus.Priority] = [:]
     @Published private(set) var pendingDoor: [String: Bool] = [:]
     @Published private(set) var pendingPool: Int?
+    @Published private(set) var pendingPoolAuto: Bool?
 
     let cli: GuardCLI
     private let queue = DispatchQueue(label: "cpu-guard.cli")
@@ -87,6 +89,7 @@ final class GuardModel: ObservableObject {
         for (l, v) in pendingPriority where s.lanes.first(where: { $0.name == l })?.priority == v.rawValue { pendingPriority[l] = nil }
         for (l, v) in pendingDoor where s.lanes.first(where: { $0.name == l })?.doorOpen == v { pendingDoor[l] = nil }
         if let p = pendingPool, s.pool == p { pendingPool = nil }
+        if let a = pendingPoolAuto, s.poolAuto == a { pendingPoolAuto = nil }
     }
 
     // MARK: what the popover shows (a pending change wins until the CLI confirms it)
@@ -97,6 +100,14 @@ final class GuardModel: ObservableObject {
     }
     func doorOpen(_ lane: GuardStatus.Lane) -> Bool { pendingDoor[lane.name] ?? lane.doorOpen }
     var pool: Int { pendingPool ?? status?.pool ?? 0 }
+    /// The pool follows the calculated value (the CLI says so in status; an older CLI never does).
+    var poolAuto: Bool { pendingPoolAuto ?? status?.poolAuto ?? false }
+    /// "Auto (10)": the calculated pool, when the CLI sends it, or the pool itself while it is in auto mode.
+    var poolAutoLabel: String {
+        if let n = status?.poolCalculated { return "Auto (\(n))" }
+        if status?.poolAuto == true, let n = status?.pool { return "Auto (\(n))" }
+        return "Auto"
+    }
     var poolRange: ClosedRange<Int> { 1...max(physicalCores, status?.pool ?? 1, 1) }
     func coresRange() -> ClosedRange<Int> { 1...max(pool, 1) }
 
@@ -105,7 +116,13 @@ final class GuardModel: ObservableObject {
     func setCores(_ lane: String, _ n: Int) { pendingCores[lane] = n; send(.laneCores(lane, n)) }
     func setPriority(_ lane: String, _ p: GuardStatus.Priority) { pendingPriority[lane] = p; send(.lanePriority(lane, p)) }
     func setDoor(_ lane: String, open: Bool) { pendingDoor[lane] = open; send(.laneDoor(lane, open: open)) }
-    func setPool(_ n: Int) { pendingPool = n; send(.pool(n)) }
+    func setPool(_ n: Int) { pendingPool = n; pendingPoolAuto = false; send(.pool(n)) }
+    /// Back to the calculated pool (`pool auto`). Running jobs keep their cores.
+    func setPoolAuto() {
+        pendingPoolAuto = true
+        if let n = status?.poolCalculated { pendingPool = n }
+        send(.poolAuto)
+    }
 
     private func send(_ cmd: GuardCommand) {
         let cli = self.cli
@@ -118,11 +135,14 @@ final class GuardModel: ObservableObject {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.dropPending(cmd)
-                    if case let .failure(e) = r {
+                    switch r {
+                    case let .failure(e):
                         AppLog.shared.error("change", e.description)
                         self.error = e
                         if case let .success(st) = s { self.status = st; self.lastRead = Date() }
-                    } else {
+                    case let .success(res):
+                        // the command, its exit and what it printed on stderr: every change is in the log either way
+                        AppLog.shared.info("change", "\(cli.display(cmd)): exit 0" + (res.stderr.isEmpty ? "" : ", stderr: \(res.stderr)"))
                         self.took(s, own: true)
                     }
                 }
@@ -136,8 +156,11 @@ final class GuardModel: ObservableObject {
         case let .laneCores(l, n): if pendingCores[l] == n { pendingCores[l] = nil }
         case let .lanePriority(l, p): if pendingPriority[l] == p { pendingPriority[l] = nil }
         case let .laneDoor(l, o): if pendingDoor[l] == o { pendingDoor[l] = nil }
-        case let .pool(n): if pendingPool == n { pendingPool = nil }
-        case .status: break
+        case let .pool(n): if pendingPool == n { pendingPool = nil }; if pendingPoolAuto == false { pendingPoolAuto = nil }
+        case .poolAuto:
+            if pendingPoolAuto == true { pendingPoolAuto = nil }
+            if pendingPool == status?.poolCalculated { pendingPool = nil }
+        case .status, .procs, .ruleAdd: break
         }
     }
 

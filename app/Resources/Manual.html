@@ -5,14 +5,24 @@
 and goes in when its turn comes. The guard is a door, not a bouncer: <b>nothing running is ever paused or killed</b>,
 and this app has no control that does that.</p>
 <h2>The menu-bar item</h2>
-<p>Cores in use / pool, e.g. <code>4/8</code>. It glows in the accent only while a job runs. Click it for the popover;
+<p>Cores in use / pool, e.g. <code>4/8</code>. It glows in the accent only while a job runs; the number turns amber while
+any agent is <i>hot</i> (see Agents). Click it for the popover;
 right-click (or the &hellip; button) for Settings, Quick Keys, Help and Quit.</p>
 <h2>The popover</h2>
 <ul>
-<li><b>Pool</b>: how many cores the guard hands out, all lanes together. Default: physical cores minus 2.</li>
+<li><b>Pool</b>: how many cores the guard hands out, all lanes together. <b>Auto (N)</b> sets it to the value worked out
+from this Mac (its CPUs, capped at half its memory in GB); stepping the number by hand ends Auto until you click it again.</li>
 <li><b>Running</b>: each job inside, its lane, what it is, its cores and how long it has run.</li>
 <li><b>The line</b>: waiting jobs in order, and why each waits: <i>lane busy</i> (its lane already runs one),
-<i>cores</i> (not enough free), <i>door closed</i> (you closed that lane's door).</li>
+<i>cores</i> (not enough free), <i>load</i> (the Mac is already busy outside the line: the load and its limit are shown,
+and the first job waits until the load drops), <i>door closed</i> (you closed that lane's door).</li>
+<li><b>Agents</b>: every Claude Code session and everything it started (builds, browsers, node, anything), most CPU first.
+Click an agent to see its biggest process groups. Busy processes no agent started sit in the collapsed
+<i>Not from an agent</i> row. An agent is <b>hot</b> when its processes outside the line use more than its lane's cores for
+30 seconds: it gets an amber HOT badge and one line naming what runs outside the line (e.g. <i>80 Google Chrome, 7.4 cores,
+outside the line</i>). <b>Gate this</b> asks first, then makes future runs of that program wait in line like builds do
+(<code>cpu-guard rule add</code>). Nothing running is touched: the ones already open keep going until they end.
+<i>Escaped the line</i> means a rule would gate it, but these started before CPU Savior or through a wrapper.</li>
 <li><b>Lanes</b>: one row per project/agent. Cores stepper (1 &hellip; pool), priority (high / normal / low), door open/closed.</li>
 </ul>
 <p><b>Every change applies to the next job let in.</b> A job already running keeps its cores until it ends.</p>
@@ -29,8 +39,10 @@ runs before every Bash command. The app carries both. When they are missing (or 
 Your lanes and the queue (<code>~/.cpu-guard</code>) stay. Open Claude Code sessions may need a restart to notice either change.</p>
 <h2>How it works</h2>
 <p>The app never writes the guard's files. It runs the <code>cpu-guard</code> command
-(<code>~/.claude/scripts/cpu-guard</code>): <code>status --json</code> every 2 seconds to read, and
-<code>lane set &lt;lane&gt; --cores N | --priority P | --door open|closed</code> and <code>pool set N</code> to change.</p>
+(<code>~/.claude/scripts/cpu-guard</code>): <code>status --json</code> every 2 seconds and <code>procs --json</code> every
+3 seconds to read, and <code>lane set &lt;lane&gt; --cores N | --priority P | --door open|closed</code>,
+<code>pool set N</code>, <code>pool auto</code> and <code>rule add --comm &lt;program&gt;</code> to change.
+An older <code>cpu-guard</code> without <code>procs</code> leaves the Agents section saying so; Connect to Claude Code updates it.</p>
 <h2>Problems</h2>
 <p>Help &rsaquo; Run Doctor checks the app and the command. Help &rsaquo; Send Report&hellip; mails the log.
 The log: <code>~/Library/Logs/CPU Savior/cpu-savior.log</code>. Every failed command is in it with its output, and every Connect or Disconnect run (the command, its exit code and what it printed). The door's own log is <code>~/.cpu-guard/logs/cpu-guard.log</code>.</p>

@@ -27,6 +27,10 @@ enum Smoke {
             case let .success(s): check("cli status", s.pool > 0, "pool \(s.pool), \(s.lanes.count) lanes, \(s.running.count) running, \(s.queue.count) waiting")
             case let .failure(e): check("cli status", false, e.description)
             }
+            switch GuardCLI().procs() {
+            case let .success(p): check("cli procs", !p.agents.isEmpty, "\(p.agents.count) agents, \(p.other.count) other")
+            case let .failure(e): check("cli procs", false, e.description)
+            }
         }
         // the bundled uninstaller, asked two questions that move nothing
         if let s = HouseUninstall.scriptURL, let m = HouseUninstall.manifestURL {

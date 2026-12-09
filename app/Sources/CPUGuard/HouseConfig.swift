@@ -18,12 +18,15 @@ enum House {
     static let logFolder = appName
     /// Environment variable that points the log somewhere else (tests, a second copy).   CHANGE
     static let logDirEnv = "CPU_GUARD_APP_LOG_DIR"
-    /// CPU SAVIOR (the CLI keeps its name, cpu-guard): the one writer of ~/.cpu-guard/ is this CLI. The app only runs it (status --json, lane set, pool set).
+    /// CPU SAVIOR (the CLI keeps its name, cpu-guard): the one writer of ~/.cpu-guard/ is this CLI. The app only runs it
+    /// (status --json, procs --json, lane set, pool set|auto, rule add).
     /// Override for tests and a fake: env CPU_GUARD_CLI, or `defaults write com.jshriver.cpusavior cliPath <path>`.
     static let cliDefault = "~/.claude/scripts/cpu-guard"
     static let cliEnv = "CPU_GUARD_CLI"
     /// How often the popover and the status item re-read `cpu-guard status --json` (J's spec: every 2 s).
     static let pollSeconds: TimeInterval = 2
+    /// How often the Agents section re-reads `cpu-guard procs --json` (plan §9 brief: every 3 s; the CLI's read is < 300 ms).
+    static let procsPollSeconds: TimeInterval = 3
     /// Who made it, on the About panel.
     static let maker = "Four Letter Records"
 
