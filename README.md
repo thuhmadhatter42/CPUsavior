@@ -4,7 +4,7 @@ One door every heavy job waits at. Agents queue instead of blasting the Mac.
 
 A security guard at the door, not a bouncer: it decides who goes in next. It never pauses
 (SIGSTOP), stops or kills anything that is already running. Spec: `PLAN-cpu-guard.md` in the vault
-folder `06-ai/claude-code/cpu-guard/`.
+folder `10-dev/CPUsavior/`.
 
 ## What it gates
 
