@@ -102,8 +102,8 @@ its biggest process groups outside the line, each with `kind` / `gate_rule` from
 (`builtin:make`, `builtin:browser`, `custom:r-1`, or null = the door would not gate it). `other` = the
 biggest processes that belong to no agent. Schema: `docs/procs-schema.json` (sample `docs/procs-sample.json`).
 It takes about 0.2 s. On any failure it still exits 0 and prints `{"error": "..."}` and logs the cause, so a
-poller never crashes. The app suggests gating a runaway group with `rule add --comm <name>`; nothing is
-gated until J says so.
+poller never crashes. The app suggests gating a runaway group with `rule add --comm <name>` (never a `kind`
+`agent-runtime` group: Claude Code itself); nothing is gated until J says so.
 
 ### rule: gate more than the built-in list
 
@@ -115,7 +115,7 @@ that is not a list, or an unreadable `config.json` is skipped and logged to `doo
 once every 5 minutes) and the command goes through: the door fails open.
 
 - `status --json` is frozen in `docs/status-schema.json` (sample: `docs/status-sample.json`).
-  The menu-bar app only reads it and calls `lane set` / `pool set`.
+  The menu-bar app reads it and `procs --json` and runs only `lane set`, `pool set`, `pool auto` and `rule add`.
 - Nested call with `CPU_GUARD_HELD=1` goes straight through (no second slot).
 - `enter` fails open: any internal error prints nothing to stdout, logs it, exits 0, and the job runs
   ungated. If a waiting `enter` is interrupted it prints `exit 130`/`143` so the shell cancels the
@@ -161,6 +161,10 @@ installed copies. Env for tests: `CPU_GUARD_CLAUDE_DIR`, `CPU_GUARD_SETTINGS`, `
 app/build-app.sh          # CPU Savior.app, universal, smoke-tested (output on /Volumes/J2023/10-dev/CPUsavior-build)
 app/build-pkg.sh          # that, then an UNSIGNED "CPU Savior-<version>.pkg" for goatdapps.com (installs into /Applications)
 ```
+
+- `build-pkg.sh` packages nothing from an app that fails the house-kit gate: `app/scripts/release.sh --check-only
+  --app-path <app>` (the kit's Release module, copied as is; `app/scripts/release.conf` is this app's). Signing,
+  notarizing and the DMG in that script are never run for this app.
 
 - The app carries this repo's CLI, lib, hook, `install.sh`, `uninstall.sh` and `VERSION` in `Contents/Resources/claude-connect/`
   (copied by `build-app.sh`; one source). A friend who installs only the .pkg gets a **Connect to Claude Code** card in the popover
