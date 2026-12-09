@@ -2,8 +2,9 @@ import Foundation
 
 // THE CONTRACT: `cpu-guard status --json` (frozen in the plan §1 and the repo's docs/status-schema.json).
 // The app is a view: it decodes this and never reads or writes ~/.cpu-guard/ itself.
-// Decoding is lenient on purpose: a field the CLI adds later is ignored, a field it drops falls back to a default,
-// so a newer CLI never blanks the popover. A body that is not this shape at all is a logged decode failure.
+// Decoding follows the schema exactly: every required key must be there (a missing one is a logged decode failure,
+// never a made-up default); keys a newer CLI adds are ignored (the contract: keys may be added, never removed).
+// The keys §9 added (CLI 0.1.3) are optional in the schema, so an older CLI's status still reads.
 
 struct GuardStatus: Decodable, Equatable {
     var version: String = ""
@@ -29,7 +30,7 @@ struct GuardStatus: Decodable, Equatable {
     }
 
     struct Lane: Decodable, Equatable, Identifiable {
-        /// What the CLI gives a lane it has not seen a job from yet (plan §1: default 4).
+        /// What the CLI gives a lane it has not seen a job from yet (the engine's DEFAULT_CORES; status does not send it).
         static let defaultCores = 4
         var name: String
         var cores: Int = 4
@@ -49,11 +50,11 @@ struct GuardStatus: Decodable, Equatable {
         init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self)
             name = try c.decode(String.self, forKey: .name)
-            cores = (try? c.decodeIfPresent(Int.self, forKey: .cores)) ?? Lane.defaultCores
-            priority = (try? c.decodeIfPresent(String.self, forKey: .priority)) ?? "normal"
-            door = (try? c.decodeIfPresent(String.self, forKey: .door)) ?? "open"
-            running = (try? c.decodeIfPresent(Int.self, forKey: .running)) ?? 0
-            waiting = (try? c.decodeIfPresent(Int.self, forKey: .waiting)) ?? 0
+            cores = try c.decode(Int.self, forKey: .cores)
+            priority = try c.decode(String.self, forKey: .priority)
+            door = try c.decode(String.self, forKey: .door)
+            running = try c.decode(Int.self, forKey: .running)
+            waiting = try c.decode(Int.self, forKey: .waiting)
         }
     }
 
@@ -71,12 +72,12 @@ struct GuardStatus: Decodable, Equatable {
         init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self)
             ticket = try c.decode(String.self, forKey: .ticket)
-            lane = (try? c.decodeIfPresent(String.self, forKey: .lane)) ?? ""
-            who = (try? c.decodeIfPresent(String.self, forKey: .who)) ?? ""
-            label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
-            cores = (try? c.decodeIfPresent(Int.self, forKey: .cores)) ?? 0
-            pids = (try? c.decodeIfPresent([Int].self, forKey: .pids)) ?? []
-            since = (try? c.decodeIfPresent(String.self, forKey: .since)) ?? ""
+            lane = try c.decode(String.self, forKey: .lane)
+            who = try c.decode(String.self, forKey: .who)
+            label = try c.decode(String.self, forKey: .label)
+            cores = try c.decode(Int.self, forKey: .cores)
+            pids = try c.decode([Int].self, forKey: .pids)
+            since = try c.decode(String.self, forKey: .since)
         }
     }
 
@@ -94,12 +95,12 @@ struct GuardStatus: Decodable, Equatable {
         init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self)
             ticket = try c.decode(String.self, forKey: .ticket)
-            lane = (try? c.decodeIfPresent(String.self, forKey: .lane)) ?? ""
-            who = (try? c.decodeIfPresent(String.self, forKey: .who)) ?? ""
-            label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
-            position = (try? c.decodeIfPresent(Int.self, forKey: .position)) ?? 0
-            blockedBy = (try? c.decodeIfPresent(String.self, forKey: .blockedBy)) ?? ""
-            since = (try? c.decodeIfPresent(String.self, forKey: .since)) ?? ""
+            lane = try c.decode(String.self, forKey: .lane)
+            who = try c.decode(String.self, forKey: .who)
+            label = try c.decode(String.self, forKey: .label)
+            position = try c.decode(Int.self, forKey: .position)
+            blockedBy = try c.decode(String.self, forKey: .blockedBy)
+            since = try c.decode(String.self, forKey: .since)
         }
 
         /// Why it waits, in J's words.
@@ -109,7 +110,6 @@ struct GuardStatus: Decodable, Equatable {
             case "cores": return "needs cores"
             case "door closed": return "door closed"
             case "load": return "load high"
-            case "": return "in line"
             default: return blockedBy
             }
         }
@@ -123,17 +123,17 @@ struct GuardStatus: Decodable, Equatable {
     init() {}
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
-        version = (try? c.decodeIfPresent(String.self, forKey: .version)) ?? ""
-        host = (try? c.decodeIfPresent(String.self, forKey: .host)) ?? ""
-        pool = try c.decode(Int.self, forKey: .pool)            // no pool = not the status document
-        coresInUse = (try? c.decodeIfPresent(Int.self, forKey: .coresInUse)) ?? 0
-        load = (try? c.decodeIfPresent([Double].self, forKey: .load)) ?? []
-        lanes = try c.decodeIfPresent([Lane].self, forKey: .lanes) ?? []
-        running = try c.decodeIfPresent([RunningJob].self, forKey: .running) ?? []
-        queue = try c.decodeIfPresent([WaitingJob].self, forKey: .queue) ?? []
-        poolMode = (try? c.decodeIfPresent(String.self, forKey: .poolMode)) ?? nil
-        poolCalculated = try? c.decodeIfPresent(Int.self, forKey: .poolCalculated)
-        loadLimit = try? c.decodeIfPresent(Double.self, forKey: .loadLimit)
+        version = try c.decode(String.self, forKey: .version)
+        host = try c.decode(String.self, forKey: .host)
+        pool = try c.decode(Int.self, forKey: .pool)
+        coresInUse = try c.decode(Int.self, forKey: .coresInUse)
+        load = try c.decode([Double].self, forKey: .load)
+        lanes = try c.decode([Lane].self, forKey: .lanes)
+        running = try c.decode([RunningJob].self, forKey: .running)
+        queue = try c.decode([WaitingJob].self, forKey: .queue)
+        poolMode = try c.decodeIfPresent(String.self, forKey: .poolMode)                // optional since 0.1.3
+        poolCalculated = try c.decodeIfPresent(Int.self, forKey: .poolCalculated)
+        loadLimit = try c.decodeIfPresent(Double.self, forKey: .loadLimit)
     }
 
     /// The pool follows the calculated value. nil = the CLI does not say (older than 0.1.3).

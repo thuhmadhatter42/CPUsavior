@@ -1,7 +1,7 @@
 import XCTest
 @testable import CPUGuard
 
-/// The Agents section (plan §9): the procs contract decodes leniently, the hot rule (30 s over the lane's cores,
+/// The Agents section (plan §9): the procs contract decodes to the schema (error key first), the hot rule (30 s over the lane's cores,
 /// ungated only), what a hot row says and offers, what Gate this and Auto run, the "load" reason, and real round trips
 /// through the fake CLI (rule add, pool auto, an older CLI with no procs).
 final class AgentsTests: XCTestCase {
@@ -21,31 +21,47 @@ final class AgentsTests: XCTestCase {
         XCTAssertEqual(hot.claudePid, 31515)
         XCTAssertEqual(hot.ungatedCPU, 812)
         XCTAssertEqual(hot.top.first?.comm, "Google Chrome")
+        XCTAssertEqual(hot.top.first?.pid, 40112)
         XCTAssertEqual(hot.top.first?.count, 80)
         XCTAssertNil(hot.top.first?.gateRule)
-        XCTAssertEqual(p.agents[1].top.first?.gateRule, "builtin:build")
-        XCTAssertEqual(p.agents[1].top.first?.ungatedCPU, 0, "gated_cpu on a group")
+        XCTAssertEqual(hot.top.filter(\.isAgentRuntime).map(\.comm), ["claude"])
+        XCTAssertEqual(p.agents[1].gatedCPU, 380, "the calm agent's build runs inside the line: not in top")
+        XCTAssertEqual(p.agents[1].top.map(\.comm), ["claude", "zsh"])
         XCTAssertEqual(p.other.map(\.comm), ["WindowServer", "mds_stores"])
     }
 
-    func testThePlansOwnExampleDecodes() throws {
-        let plan = #"{"at":"2026-12-08T21:20:00-08:00","logical_cpus":10,"load":[9.1,8.0,7.5],"agents":[{"claude_pid":31515,"folder":"~/goat-arc/…/10-dev/CPUsavior","lane":"CPUsavior","cpu":412.0,"rss_mb":2900,"procs":84,"gated_cpu":0.0,"ungated_cpu":412.0,"top":[{"comm":"Google Chrome","count":80,"cpu":380.0,"rss_mb":2600,"kind":"browser","gate_rule":"builtin:browser"}]}],"other":[{"pid":423,"comm":"WindowServer","cpu":28.7,"rss_mb":400}]}"#
-        let p = try ProcsSnapshot.decode(Data(plan.utf8))
-        XCTAssertEqual(p.agents.first?.top.first?.gateRule, "builtin:browser")
+    /// The CLI's own frozen sample (docs/procs-sample.json) reads.
+    func testTheEnginesSampleDecodes() throws {
+        let p = try ProcsSnapshot.decode(Data(contentsOf: SchemaTests.docs.appendingPathComponent("procs-sample.json")))
+        XCTAssertEqual(p.agents.first?.top.map(\.gateRule), [nil, "builtin:browser", nil])
         XCTAssertEqual(p.agents.first?.rssMB, 2900)
         XCTAssertEqual(ProcText.tail(p.agents[0].folder), "10-dev/CPUsavior")
+        XCTAssertEqual(p.agents[1].top.first?.kind, "custom")
     }
 
-    func testLenient() throws {
-        // one bad agent and one bad group are dropped, not the list; missing ungated_cpu = cpu - gated_cpu
-        let body = #"{"agents":[{"lane":"no pid"},{"claude_pid":7,"cpu":300,"gated_cpu":100,"top":[{"count":2},{"comm":"make","new":1}]}],"other":[{"comm":"no pid"}],"extra":true}"#
-        let p = try ProcsSnapshot.decode(Data(body.utf8))
-        XCTAssertEqual(p.agents.count, 1)
+    /// The schema's required keys are required: a missing one is a decode failure, never a made-up default.
+    func testAMissingRequiredKeyIsADecodeError() throws {
+        let good = #"{"at":"t","logical_cpus":4,"load":[1,1,1],"agents":[{"claude_pid":7,"folder":"","lane":"","cpu":300,"rss_mb":1,"procs":2,"gated_cpu":100,"ungated_cpu":200,"top":[{"pid":8,"comm":"make","count":2,"cpu":200,"rss_mb":1,"kind":null,"gate_rule":null}]}],"other":[],"extra":true}"#
+        let p = try ProcsSnapshot.decode(Data(good.utf8))
         XCTAssertEqual(p.agents[0].ungatedCPU, 200)
-        XCTAssertEqual(p.agents[0].top.map(\.comm), ["make"])
-        XCTAssertEqual(p.agents[0].top[0].count, 1)
-        XCTAssertTrue(p.other.isEmpty)
         XCTAssertEqual(p.agents[0].name, "claude 7", "no lane, no folder: the pid")
+        for drop in [#""ungated_cpu":200,"#, #""pid":8,"#, #","kind":null"#, #","gate_rule":null"#, #""logical_cpus":4,"#, #","other":[]"#] {
+            let bad = good.replacingOccurrences(of: drop, with: "")
+            XCTAssertNotEqual(bad, good, drop)
+            XCTAssertThrowsError(try ProcsSnapshot.decode(Data(bad.utf8)), "without \(drop)")
+        }
+    }
+
+    /// On failure the CLI exits 0 and prints {"error": "..."}: the app reports the CLI's words, not "does not read".
+    func testTheCLIsErrorDocumentIsItsMessage() {
+        XCTAssertThrowsError(try ProcsSnapshot.decode(Data(#"{"error":"ps failed"}"#.utf8))) { e in
+            XCTAssertEqual(e as? ProcsSnapshot.Reported, .init(message: "ps failed"))
+        }
+        withFake(["FAKE_CPU_GUARD_PROCS_ERROR": "ps failed"]) { cli, _ in
+            guard case let .failure(e) = cli.procs() else { return XCTFail("should fail") }
+            XCTAssertEqual(e, .reported(cli.display(.procs), "ps failed"))
+            XCTAssertEqual(e.description, cli.display(.procs) + " reported: ps failed")
+        }
     }
 
     func testNotTheProcsDocumentIsAnError() {
@@ -112,7 +128,7 @@ final class AgentsTests: XCTestCase {
     func testGatedCPUDoesNotCountAndLaneCoresComeFromTheLane() {
         var t = HotTracker()
         let t0 = Date(timeIntervalSince1970: 1_000_000)
-        let building = ProcsSnapshot.Agent(claudePid: 1, lane: "big", cpu: 900, gatedCPU: 880)      // its own gated build
+        let building = ProcsSnapshot.Agent(claudePid: 1, lane: "big", cpu: 900, gatedCPU: 880, ungatedCPU: 20)   // its own gated build
         let small = agent(300, lane: "small", pid: 2)
         let cores: (String) -> Int = { $0 == "small" ? 2 : 8 }
         for s in stride(from: 0.0, through: 30, by: 3) { t.step([building, small], laneCores: cores, at: t0 + s) }
@@ -130,14 +146,20 @@ final class AgentsTests: XCTestCase {
         XCTAssertEqual(a.comm, "Google Chrome")
         XCTAssertEqual(a.action, .gate)
         XCTAssertEqual(a.line, "80 Google Chrome, 7.4 cores, outside the line")
-        // the calm agent's clang is all gated: the advice names the ungated zsh, never the gated build
-        XCTAssertEqual(HotAdvice.make(p.agents[1])?.comm, "zsh")
         XCTAssertNil(HotAdvice.make(.init(claudePid: 1, cpu: 500)), "no groups: no advice")
     }
 
+    /// The contract: suggest gating only groups whose kind is not agent-runtime. Claude Code itself is never named.
+    func testClaudeItselfIsNeverOfferedForGating() throws {
+        let p = try procsSample()
+        XCTAssertEqual(HotAdvice.make(p.agents[1])?.comm, "zsh", "claude (15.6%) is bigger, but it is the agent's own runtime")
+        let mcp = ProcsSnapshot.Group(pid: 2, comm: "node", count: 4, cpu: 900, kind: "agent-runtime")
+        XCTAssertNil(HotAdvice.make(.init(claudePid: 1, cpu: 900, ungatedCPU: 900, top: [mcp])), "only its runtime: nothing to offer")
+    }
+
     func testARuleThatExistsButDidNotCatchItIsEscaped() {
-        let g = ProcsSnapshot.Group(comm: "Google Chrome", count: 80, cpu: 740, kind: "browser", gateRule: "builtin:browser")
-        let a = ProcsSnapshot.Agent(claudePid: 1, cpu: 740, top: [g])
+        let g = ProcsSnapshot.Group(pid: 5, comm: "Google Chrome", count: 80, cpu: 740, kind: "browser", gateRule: "builtin:browser")
+        let a = ProcsSnapshot.Agent(claudePid: 1, cpu: 740, ungatedCPU: 740, top: [g])
         let adv = HotAdvice.make(a)
         XCTAssertEqual(adv?.action, .escaped)
         XCTAssertEqual(adv?.line, "80 Google Chrome, 7.4 cores, escaped the line")
@@ -211,7 +233,8 @@ final class AgentsTests: XCTestCase {
             guard case let .success(r) = cli.run(GateRequest(agent: p.agents[0], advice: adv).command) else { return XCTFail("rule add failed") }
             XCTAssertTrue(r.stderr.contains("rule added"))
             guard case let .success(after) = cli.procs() else { return XCTFail("procs failed") }
-            XCTAssertEqual(after.agents[0].top[0].gateRule, "user:Google Chrome")
+            XCTAssertEqual(after.agents[0].top[0].gateRule, "custom:r-1")
+            XCTAssertEqual(after.agents[0].top[0].kind, "custom")
             XCTAssertEqual(HotAdvice.make(after.agents[0])?.action, .escaped, "the 80 already running still run outside the line")
             guard case .success = cli.run(.pool(6)) else { return XCTFail("pool set failed") }
             guard case let .success(st1) = cli.status() else { return XCTFail("status failed") }

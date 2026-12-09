@@ -460,8 +460,8 @@ enum Previews {
     }
 
     private static let sampleAgent = ProcsSnapshot.Agent(
-        claudePid: 31515, folder: "~/dev/Jtools/Jtools", lane: "Jtools", cpu: 395, rssMB: 1800, procs: 12, gatedCPU: 380,
-        top: [.init(comm: "clang", count: 4, cpu: 380, rssMB: 1200, kind: "build", gateRule: "builtin:build", gatedCPU: 380)])
+        claudePid: 31515, folder: "~/dev/Jtools/Jtools", lane: "Jtools", cpu: 395, rssMB: 1800, procs: 12, gatedCPU: 380, ungatedCPU: 15,
+        top: [.init(pid: 31515, comm: "claude", count: 1, cpu: 15, rssMB: 600, kind: "agent-runtime")])
     private static let sampleRunning: GuardStatus.RunningJob? = try? JSONDecoder().decode(GuardStatus.RunningJob.self, from: Data(
         #"{"ticket":"t-1","lane":"Jtools","who":"54a32719","label":"waf build","cores":4,"pids":[12345],"since":"2026-12-08T15:01:02-08:00"}"#.utf8))
     private static let sampleWaiting: GuardStatus.WaitingJob? = try? JSONDecoder().decode(GuardStatus.WaitingJob.self, from: Data(

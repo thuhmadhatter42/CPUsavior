@@ -29,11 +29,25 @@ final class GuardTests: XCTestCase {
         XCTAssertEqual(s.running.first?.cores, 4)
     }
 
-    func testANewerCLIsExtraFieldsAndMissingOnesDoNotBreakIt() throws {
-        let s = try GuardStatus.decode(Data(#"{"pool":6,"extra":{"x":1},"lanes":[{"name":"a","new":true}]}"#.utf8))
+    /// Keys a newer CLI adds are ignored; a required key that is missing is a decode failure, never a made-up
+    /// default (a lane with no cores used to read as 4 cores).
+    func testAddedKeysAreIgnoredAndMissingRequiredOnesAreAnError() throws {
+        let good = #"{"version":"0.1.0","host":"h","pool":6,"cores_in_use":0,"load":[1,1,1],"extra":{"x":1},"lanes":[{"name":"a","cores":2,"priority":"normal","door":"open","running":0,"waiting":0,"new":true}],"running":[],"queue":[]}"#
+        let s = try GuardStatus.decode(Data(good.utf8))
         XCTAssertEqual(s.pool, 6)
-        XCTAssertEqual(s.lanes.first?.cores, 4)
-        XCTAssertTrue(s.running.isEmpty)
+        XCTAssertEqual(s.lanes.first?.cores, 2)
+        XCTAssertNil(s.poolMode, "an older CLI's status reads without the 0.1.3 keys")
+        for drop in [#""cores":2,"#, #""host":"h","#, #","running":[]"#, #""cores_in_use":0,"#] {
+            let bad = good.replacingOccurrences(of: drop, with: "")
+            XCTAssertNotEqual(bad, good, drop)
+            XCTAssertThrowsError(try GuardStatus.decode(Data(bad.utf8)), "without \(drop)")
+        }
+    }
+
+    /// The CLI's own frozen sample (docs/status-sample.json) reads.
+    func testTheEnginesSampleDecodes() throws {
+        let s = try GuardStatus.decode(Data(contentsOf: SchemaTests.docs.appendingPathComponent("status-sample.json")))
+        XCTAssertFalse(s.lanes.isEmpty)
     }
 
     func testSomethingElseIsADecodeError() {

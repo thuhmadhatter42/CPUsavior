@@ -123,6 +123,7 @@ enum CLIError: Error, Equatable, CustomStringConvertible {
     case exit(String, Int32, String)
     case timeout(String, TimeInterval)
     case decode(String, String)
+    case reported(String, String)      // the CLI ran and answered with its own {"error": "..."} document
 
     /// The CLI is older than the app: it has no such command (argparse: exit 2, "invalid choice").
     var isUnknownCommand: Bool {
@@ -137,6 +138,7 @@ enum CLIError: Error, Equatable, CustomStringConvertible {
         case let .exit(cmd, rc, err): return "\(cmd) exited \(rc)" + (err.isEmpty ? "" : ": \(err)")
         case let .timeout(cmd, t): return "\(cmd) gave no answer in \(Int(t)) s"
         case let .decode(cmd, why): return "\(cmd) printed something that does not read: \(why)"
+        case let .reported(cmd, why): return "\(cmd) reported: \(why)"
         }
     }
 
@@ -148,6 +150,7 @@ enum CLIError: Error, Equatable, CustomStringConvertible {
         case let .exit(_, rc, _): return "cpu-guard failed (exit \(rc))."
         case .timeout: return "cpu-guard gave no answer."
         case .decode: return "cpu-guard's answer did not read."
+        case .reported: return "cpu-guard could not take a reading."
         }
     }
 }
@@ -191,6 +194,7 @@ final class GuardCLI: @unchecked Sendable {
         case let .failure(e): return .failure(e)
         case let .success(r):
             do { return .success(try decode(r.stdout)) }
+            catch let e as ProcsSnapshot.Reported { return .failure(.reported(display(cmd), e.message)) }
             catch {
                 let head = String(data: r.stdout.prefix(200), encoding: .utf8) ?? "\(r.stdout.count) bytes"
                 return .failure(.decode(display(cmd), "\(error) — got: \(head)"))
