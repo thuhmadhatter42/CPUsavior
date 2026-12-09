@@ -42,7 +42,7 @@ __version__ = "0.1.3"  # keep equal to VERSION (a test checks)
 PRIORITIES = ("high", "normal", "low")
 PRIO_RANK = {"high": 0, "normal": 1, "low": 2}
 DOORS = ("open", "closed")
-DEFAULT_CORES = 4
+LANE_DEFAULTS = {"cores": 4, "priority": "normal", "door": "open"}  # a lane's settings until J changes them
 SELF_PATH = os.path.realpath(__file__)
 
 # --------------------------------------------------------------------------------------------
@@ -185,12 +185,36 @@ def default_state():
     return {"version": 1, "seq": 0, "running": [], "queue": []}
 
 
+def _is_count(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 1
+
+
 def _check_config(c):
-    if not isinstance(c, dict) or not isinstance(c.get("lanes", {}), dict):
+    """config.json as the one writer writes it. An absent key means its default; a value of the wrong kind
+    is a corrupt file (the writer moves it aside, a reader refuses it), never quietly read as a default."""
+    if not isinstance(c, dict):
         raise ValueError("config shape")
+    if c.get("pool") is not None and not _is_count(c["pool"]):
+        raise ValueError("pool %r" % (c["pool"],))
+    ll = c.get("load_limit")
+    if ll is not None and not (isinstance(ll, (int, float)) and not isinstance(ll, bool) and ll >= 1):
+        raise ValueError("load_limit %r" % (ll,))
+    if not isinstance(c.get("lanes", {}), dict):
+        raise ValueError("lanes is not an object")
     for k, v in c.get("lanes", {}).items():
         if not isinstance(v, dict):
             raise ValueError("lane %r not an object" % k)
+        if "cores" in v and not _is_count(v["cores"]):
+            raise ValueError("lane %r cores %r" % (k, v["cores"]))
+        if "priority" in v and v["priority"] not in PRIORITIES:
+            raise ValueError("lane %r priority %r" % (k, v["priority"]))
+        if "door" in v and v["door"] not in DOORS:
+            raise ValueError("lane %r door %r" % (k, v["door"]))
+    if not isinstance(c.get("rules", []), list):
+        raise ValueError("rules is not a list")  # its entries are the door's to judge (valid_rules), one by one
+    seq = c.get("rule_seq", 0)
+    if not (isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0):
+        raise ValueError("rule_seq %r" % (seq,))
     return c
 
 
@@ -292,8 +316,7 @@ def default_pool():
 
 
 def pool_is_set(config):
-    v = config.get("pool")
-    return isinstance(v, int) and not isinstance(v, bool) and v >= 1
+    return config.get("pool") is not None
 
 
 def pool_size(config):
@@ -301,8 +324,7 @@ def pool_size(config):
 
 
 def load_limit_is_set(config):
-    v = config.get("load_limit")
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 1
+    return config.get("load_limit") is not None
 
 
 def load_limit(config):
@@ -325,17 +347,9 @@ def load_avg():
 
 
 def lane_cfg(config, name):
+    """A lane's settings: what config.json says (checked at load), the defaults for what it does not."""
     d = config.get("lanes", {}).get(name, {})
-    cores = d.get("cores", DEFAULT_CORES)
-    if not isinstance(cores, int) or isinstance(cores, bool) or cores < 1:
-        cores = DEFAULT_CORES
-    prio = d.get("priority", "normal")
-    if prio not in PRIORITIES:
-        prio = "normal"
-    door = d.get("door", "open")
-    if door not in DOORS:
-        door = "open"
-    return {"cores": cores, "priority": prio, "door": door}
+    return dict((k, d.get(k, v)) for k, v in LANE_DEFAULTS.items())
 
 
 def lane_need(config, lane, pool):
@@ -549,9 +563,9 @@ def acquire(lane, who, label, holder, pids=None, announce=True):
         state = load_state()
         reap(state)
         if lane not in config["lanes"]:
-            config["lanes"][lane] = {"cores": DEFAULT_CORES, "priority": "normal", "door": "open"}
+            config["lanes"][lane] = dict(LANE_DEFAULTS)
             atomic_write(path_of("config.json"), config)
-            info("lane created %s (defaults: %d cores, normal, open)" % (lane, DEFAULT_CORES))
+            info("lane created %s (defaults: %d cores, %s, %s)" % (lane, LANE_DEFAULTS["cores"], LANE_DEFAULTS["priority"], LANE_DEFAULTS["door"]))
         state["seq"] += 1
         ticket = "t-%d" % state["seq"]
         entry = {"ticket": ticket, "seq": state["seq"], "lane": lane, "who": who or "", "label": label or "",
@@ -880,7 +894,7 @@ def cmd_lane(args):
                 sys.stderr.write("cpu-guard: no lane %s\n" % args.name)
                 return 1
             return 0
-        lane = config["lanes"].setdefault(args.name, {"cores": DEFAULT_CORES, "priority": "normal", "door": "open"})
+        lane = config["lanes"].setdefault(args.name, dict(LANE_DEFAULTS))
         if args.cores is not None:
             lane["cores"] = args.cores
         if args.priority is not None:
@@ -900,8 +914,8 @@ def cmd_pool(args):
             atomic_write(path_of("config.json"), config)
             info("load limit set %s" % ("auto" if config["load_limit"] is None else config["load_limit"]))
             return 0
-        auto = args.pool_cmd == "auto" or args.n in ("auto", "default")
-        config["pool"] = None if auto else int(args.n)
+        auto = args.pool_cmd == "auto" or args.n == "auto"
+        config["pool"] = None if auto else args.n
         atomic_write(path_of("config.json"), config)
         info("pool set %s" % ("auto (%d)" % default_pool() if auto else config["pool"]))
     return 0
@@ -950,7 +964,6 @@ def config_rules(config):
 def cmd_rule(args):
     if args.rule_cmd == "ls":
         config = load_config()
-        raw = config.get("rules")
         rules = config_rules(config)
         if args.json:
             sys.stdout.write(json.dumps({"rules": rules}) + "\n")
@@ -960,13 +973,12 @@ def cmd_rule(args):
         for r in rules:
             what = ("comm " + r["comm"]) if "comm" in r else ("match " + r["match"])
             sys.stdout.write("%-6s %s%s\n" % (r["id"], what, ("   # " + r["label"]) if r.get("label") else ""))
-        if isinstance(raw, list) and len(raw) != len(rules):
-            sys.stdout.write("(%d malformed rule(s) ignored, see %s)\n" % (len(raw) - len(rules), log_paths()[0]))
+        if len(config["rules"]) != len(rules):
+            sys.stdout.write("(%d malformed rule(s) ignored, see %s)\n" % (len(config["rules"]) - len(rules), log_paths()[0]))
         return 0
     with locked():
         config = load_config()
-        raw = config.get("rules")
-        rules = raw if isinstance(raw, list) else []
+        rules = config["rules"]  # a list (checked at load); its entries may be malformed by hand, and rm still takes them
         if args.rule_cmd == "rm":
             keep = [r for r in rules if not (isinstance(r, dict) and r.get("id") == args.id)]
             if len(keep) == len(rules):
@@ -983,17 +995,13 @@ def cmd_rule(args):
         if not value:
             sys.stderr.write("cpu-guard: rule add: the %s is empty\n" % kind)
             return 2
-        for r in rules:
-            if isinstance(r, dict) and r.get(kind) == value and ("match" if kind == "comm" else "comm") not in r:
-                found = r  # same rule again: no duplicate (a double click is harmless)
-                break
-        else:
-            found = None
+        # the same rule again is the same rule (a double click is harmless); judged among the well-formed ones
+        same = [v["id"] for v in config_rules(config) if v.get(kind) == value]
+        found = [r for r in rules if isinstance(r, dict) and same and r.get("id") == same[0]][:1]
+        found = found[0] if found else None
         if found is None:
-            seq = config.get("rule_seq")
-            seq = (seq if isinstance(seq, int) and not isinstance(seq, bool) else 0) + 1
-            config["rule_seq"] = seq
-            found = {"id": "r-%d" % seq, kind: value, "label": (args.label or "").strip(), "added": now_iso()}
+            config["rule_seq"] += 1
+            found = {"id": "r-%d" % config["rule_seq"], kind: value, "label": (args.label or "").strip(), "added": now_iso()}
             config["rules"] = rules + [found]
             atomic_write(path_of("config.json"), config)
             info("rule added %s %s=%r label=%r" % (found["id"], kind, value, found["label"]))
@@ -1304,7 +1312,7 @@ def _posint(s):
 
 
 def _pool_arg(s):
-    return "auto" if s in ("auto", "default") else str(_posint(s))
+    return "auto" if s == "auto" else _posint(s)
 
 
 def _load_arg(s):

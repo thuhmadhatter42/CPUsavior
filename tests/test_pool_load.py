@@ -79,7 +79,7 @@ class PoolMath(GuardCase):
         self.cli("pool", "set", "5", env=env)
         self.assertEqual(self.cli("pool", "set", "auto", env=env).returncode, 0)  # set auto = the same thing
         self.assertEqual(json.loads(self.cli("status", "--json", env=env).stdout)["pool_mode"], "auto")
-        self.assertEqual(self.cli("pool", "set", "default", env=env).returncode, 0)  # old spelling still works
+        self.assertEqual(self.cli("pool", "set", "default", env=env).returncode, 2)  # one spelling: auto (0.1.0's "default" is gone)
 
 
 class LoadGate(GuardCase):
@@ -145,8 +145,8 @@ class LoadGate(GuardCase):
             self.assertIsNone(self.head(c, st, 5.0))
             c["load_limit"] = 12.5
             self.assertEqual(cg.load_limit(c), 12.5)
-            c["load_limit"] = 0.2  # nonsense falls back to auto
-            self.assertEqual(cg.load_limit(c), 5)
+            with self.assertRaises(ValueError):  # nonsense never reads as auto: the file is refused at load
+                cg._check_config({"load_limit": 0.2})
 
     def test_one_load_reading_for_admission_status_and_procs(self):
         # status shows the very load the line is judged by (it read os.getloadavg a second time, so a fake never showed)

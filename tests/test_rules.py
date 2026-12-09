@@ -58,6 +58,23 @@ class RuleAdmin(GuardCase):
         self.cli("pool", "set", "6")  # other writers keep the rules
         self.assertEqual(len(self.rules()), 1)
 
+    def test_rules_that_are_not_a_list_are_kept_aside_never_overwritten(self):
+        # rule add used to replace a non-list "rules" with [new rule], silently dropping what was there
+        with open(os.path.join(self.home, "config.json"), "w") as f:
+            json.dump({"lanes": {}, "rules": "oops"}, f)
+        self.assertEqual(self.cli("rule", "add", "--comm", "sox").stdout.strip(), "r-1")
+        aside = [n for n in os.listdir(self.home) if n.startswith("config.json.corrupt-")]
+        self.assertEqual(len(aside), 1)
+        with open(os.path.join(self.home, aside[0])) as f:
+            self.assertEqual(json.load(f)["rules"], "oops")
+        self.assertIn("rules is not a list", self.log_text())
+
+    def test_a_malformed_entry_never_answers_for_a_new_rule(self):
+        with open(os.path.join(self.home, "config.json"), "w") as f:
+            json.dump({"lanes": {}, "rules": [{"comm": "ffmpeg"}], "rule_seq": 4}, f)  # no id: malformed
+        r = self.cli("rule", "add", "--comm", "ffmpeg")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "r-5"), r.stderr)
+
     def test_corrupt_rules_are_ignored_by_ls_not_fatal(self):
         cfg = {"version": 1, "pool": None, "lanes": {}, "rules": [{"id": "r-1", "comm": "ffmpeg"}, "garbage", {"id": "r-3"}, {"id": "r-4", "comm": "a", "match": "b"}]}
         with open(os.path.join(self.home, "config.json"), "w") as f:

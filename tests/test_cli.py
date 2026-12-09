@@ -85,9 +85,9 @@ class Surface(GuardCase):
         self.assertEqual((lane["cores"], lane["priority"], lane["door"]), (2, "low", "open"))
         self.assertEqual(self.cli("lane", "rm", "X").returncode, 0)
         self.assertEqual(self.status()["lanes"], [])
-        self.assertEqual(self.cli("pool", "set", "default").returncode, 0)
+        self.assertEqual(self.cli("pool", "set", "auto").returncode, 0)
         self.assertGreaterEqual(self.status()["pool"], 1)
-        for bad in (["pool", "set", "0"], ["pool", "set", "x"], ["lane", "set", "X", "--cores", "0"],
+        for bad in (["pool", "set", "0"], ["pool", "set", "x"], ["pool", "set", "default"], ["lane", "set", "X", "--cores", "0"],
                     ["lane", "set", "X", "--priority", "urgent"], ["lane", "set", "X", "--door", "ajar"], ["lane", "rm", "nope"]):
             self.assertNotEqual(self.cli(*bad).returncode, 0, bad)
         for line in ("pool set", "lane set X"):
@@ -215,6 +215,25 @@ class FailOpen(GuardCase):
             json.dump({"running": "nope", "queue": []}, f)
         self.assertEqual(self.status()["running"], [])
         self.assertTrue([n for n in os.listdir(self.home) if n.startswith("state.json.corrupt-")])
+
+    def test_a_wrong_value_is_a_corrupt_file_never_a_quiet_default(self):
+        # hand-edited values the one writer never writes: before, each read as its default and the file kept the lie
+        for cfg, why in (({"lanes": {"X": {"cores": "8"}}}, "lane 'X' cores"), ({"lanes": {"X": {"door": "ajar"}}}, "lane 'X' door"),
+                         ({"lanes": {"X": {"priority": "urgent"}}}, "lane 'X' priority"), ({"pool": 0}, "pool 0"),
+                         ({"pool": True}, "pool True"), ({"load_limit": 0.2}, "load_limit 0.2"), ({"rule_seq": "3"}, "rule_seq")):
+            with open(os.path.join(self.home, "config.json"), "w") as f:
+                json.dump(cfg, f)
+            s = self.status()
+            self.assertEqual(s["lanes"], [], cfg)
+            self.assertIn(why, self.log_text())
+            aside = [n for n in os.listdir(self.home) if n.startswith("config.json.corrupt-")]
+            self.assertTrue(aside, cfg)
+            for n in aside:
+                os.rename(os.path.join(self.home, n), os.path.join(self.work, n + str(time.time())))
+        # absent keys are defaults, not errors
+        with open(os.path.join(self.home, "config.json"), "w") as f:
+            json.dump({"lanes": {"X": {"cores": 2}}}, f)
+        self.assertEqual(self.status()["lanes"][0], {"name": "X", "cores": 2, "priority": "normal", "door": "open", "running": 0, "waiting": 0})
 
     def test_admin_commands_fail_loudly_with_the_log_path(self):
         blocker = self.write("not-a-dir2", "x")
