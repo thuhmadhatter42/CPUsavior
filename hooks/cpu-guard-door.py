@@ -642,7 +642,7 @@ def line_now(cli, lane):
     cli.reap(state, quiet=True)
     pool = cli.pool_size(config)
     probe = {"ticket": "~new", "seq": 10 ** 12, "lane": lane}
-    load1 = cli.current_load1()
+    load1 = cli.load_avg()[0]
     return {"ahead": cli.ahead_of(config, state, probe, pool, load1), "running": len(state["running"]),
             "by_load": cli.blocked_by(config, state, probe, pool, load1) == "load",
             "cores": cli.lane_need(config, lane, pool), "load1": load1, "limit": cli.load_limit(config)}

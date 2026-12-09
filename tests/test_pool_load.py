@@ -148,6 +148,16 @@ class LoadGate(GuardCase):
             c["load_limit"] = 0.2  # nonsense falls back to auto
             self.assertEqual(cg.load_limit(c), 5)
 
+    def test_one_load_reading_for_admission_status_and_procs(self):
+        # status shows the very load the line is judged by (it read os.getloadavg a second time, so a fake never showed)
+        for env in ({"CPU_GUARD_FAKE_LOAD": "50"}, {"CPU_GUARD_FAKE_LOAD": "50", "CPU_GUARD_FAKE_PS": self.write("ps.txt", "1 0 0.0 100 1:00 launchd\t/sbin/launchd")}):
+            out = self.cli("procs" if "CPU_GUARD_FAKE_PS" in env else "status", "--json", env=env).stdout
+            self.assertEqual(json.loads(out)["load"], [50.0, 50.0, 50.0], out)
+        # a fake that is not a number is a broken setup: it fails loud, never a quiet switch to the real load
+        r = self.cli("status", "--json", env={"CPU_GUARD_FAKE_LOAD": "lots"})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("could not convert", r.stderr)
+
     def test_set_load_cli(self):
         env = {"CPU_GUARD_FAKE_SYSCTL": fake_sysctl(10, 32)}
         d = json.loads(self.cli("status", "--json", env=env).stdout)

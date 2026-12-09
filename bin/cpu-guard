@@ -300,35 +300,28 @@ def pool_size(config):
     return config["pool"] if pool_is_set(config) else default_pool()
 
 
-def load_limit(config):
-    """Load average the head must be under while a job is running: config load_limit, else logical CPUs + 1."""
-    v = config.get("load_limit")
-    if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 1:
-        return v
-    return logical_cpus() + 1
-
-
 def load_limit_is_set(config):
     v = config.get("load_limit")
     return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 1
 
 
-def current_load1():
-    """1 minute load average. Tests inject CPU_GUARD_FAKE_LOAD."""
-    fake = os.environ.get("CPU_GUARD_FAKE_LOAD")  # a number, or @file holding one (changes while a waiter polls)
-    if fake is not None:
-        try:
-            if fake.startswith("@"):
-                with open(fake[1:]) as f:
-                    fake = f.read().strip()
-            return float(fake)
-        except (ValueError, IOError, OSError):
-            error("CPU_GUARD_FAKE_LOAD=%r is not a number" % fake)
-    try:
-        return os.getloadavg()[0]
-    except OSError as e:
-        error("getloadavg failed: %s" % e)
-        return 0.0
+def load_limit(config):
+    """Load average the head must be under while a job is running: config load_limit, else logical CPUs + 1."""
+    return config["load_limit"] if load_limit_is_set(config) else logical_cpus() + 1
+
+
+def load_avg():
+    """The 1, 5 and 15 minute load averages: the one reading of the machine's load (admission, status, procs,
+    the door). Tests inject CPU_GUARD_FAKE_LOAD: a number, or @file holding one (it can change while a waiter
+    polls); the fake stands for all three. A fake that is not a number raises, like a failed real reading."""
+    fake = os.environ.get("CPU_GUARD_FAKE_LOAD")
+    if fake is None:
+        return list(os.getloadavg())
+    if fake.startswith("@"):
+        with open(fake[1:]) as f:
+            fake = f.read().strip()
+    v = float(fake)
+    return [v, v, v]
 
 
 def lane_cfg(config, name):
@@ -384,16 +377,11 @@ def pick_head(config, state, pool, load1=None):
     for load1 to drop below the load limit (un-gated load slows admission instead of stacking on top;
     nobody jumps ahead then either). With nothing running the head goes in whatever the load is, so
     load from outside the guard can never starve the line."""
-    busy = set(r["lane"] for r in state["running"])
-    free = free_cores(state, pool)
     for e in service_order(config, state["queue"]):
-        if e["lane"] in busy or lane_cfg(config, e["lane"])["door"] == "closed":
+        why = blocked_by(config, state, e, pool, load1)
+        if why in ("lane busy", "door closed"):
             continue
-        if lane_need(config, e["lane"], pool) > free:
-            return None
-        if load1 is not None and state["running"] and load1 >= load_limit(config):
-            return None
-        return e
+        return None if why else e  # cores or load: the head waits, and nobody behind it jumps ahead
     return None
 
 
@@ -582,7 +570,7 @@ def acquire(lane, who, label, holder, pids=None, announce=True):
                 if not mine:
                     raise GuardError("ticket %s vanished from the line" % ticket)
                 pool = pool_size(config)
-                load1 = current_load1()
+                load1 = load_avg()[0]
                 head = pick_head(config, state, pool, load1)
                 if head is not None and head["ticket"] == ticket:
                     need = lane_need(config, lane, pool)
@@ -804,7 +792,8 @@ def snapshot():
         if reap(state):
             atomic_write(path_of("state.json"), state)
     pool = pool_size(config)
-    load1 = current_load1()
+    load = load_avg()
+    load1 = load[0]
     names = []
     for n in list(config["lanes"].keys()) + [r["lane"] for r in state["running"]] + [q["lane"] for q in state["queue"]]:
         if n not in names:
@@ -823,15 +812,11 @@ def snapshot():
         queue.append({"ticket": q["ticket"], "lane": q["lane"], "who": q.get("who", ""), "label": q.get("label", ""),
                       "position": pos, "blocked_by": blocked_by(config, state, q, pool, load1) or "cores",
                       "since": q.get("since", "")})
-    try:
-        load = [round(x, 2) for x in os.getloadavg()]
-    except OSError:
-        load = [0.0, 0.0, 0.0]
     return {"version": __version__, "host": host_name(), "pool": pool,
             "pool_mode": "set" if pool_is_set(config) else "auto", "pool_calculated": default_pool(),
             "logical_cpus": logical_cpus(), "load_limit": load_limit(config),
             "load_limit_mode": "set" if load_limit_is_set(config) else "auto",
-            "cores_in_use": sum(r["cores"] for r in running), "load": load,
+            "cores_in_use": sum(r["cores"] for r in running), "load": [round(x, 2) for x in load],
             "lanes": lanes, "running": running, "queue": queue}
 
 
@@ -1266,11 +1251,7 @@ def collect_procs():
         rules = config_rules(load_config(heal=False))
     except Exception as e:
         error("procs: could not read config rules (%s: %s)" % (type(e).__name__, e))
-    try:
-        load = [round(x, 2) for x in os.getloadavg()]
-    except OSError:
-        load = [0.0, 0.0, 0.0]
-    return build_procs(rows, cwds, running, rules, logical_cpus(), load,
+    return build_procs(rows, cwds, running, rules, logical_cpus(), [round(x, 2) for x in load_avg()],
                        derive_lane, load_door())
 
 
