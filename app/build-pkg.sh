@@ -6,7 +6,8 @@
 # The package puts `CPU Savior.app` into /Applications (identifier com.jshriver.cpusavior.pkg, version = VERSION,
 # BundleIsRelocatable false: it always lands in /Applications, never next to a copy found elsewhere). It does not
 # run any script, install any command or touch ~/.claude: that is the app's own "Connect to Claude Code" button.
-# This script NEVER installs the package (that needs a password).
+# This script NEVER installs the package (that needs a password). It packages nothing from an app that fails the
+# house-kit gate (scripts/release.sh --check-only).
 # NOTHING is written to the internal disk: output = $CPU_GUARD_BUILD (default /Volumes/J2023/10-dev/CPUsavior-build,
 # else $TMPDIR/CPUsavior-build). The package: "$CPU_GUARD_BUILD/CPU Savior-<version>.pkg". Log: $CPU_GUARD_BUILD/logs/build-pkg.log.
 set -eE -o pipefail
@@ -35,6 +36,16 @@ CPU_GUARD_BUILD="$OUT" "$HERE/build-app.sh" ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"} 
 APP="$OUT/app/$NAME.app"
 [ -d "$APP" ] || die "no app at $APP"
 [ "$(defaults read "$APP/Contents/Info" CFBundleShortVersionString)" = "$VERSION" ] || die "the app's version is not $VERSION"
+
+# The house-kit gate (scripts/release.sh --check-only, the kit's Release module): no package from an app that fails it.
+GATE_LOG="$OUT/logs/house-gate.log"
+if ! "$HERE/scripts/release.sh" --check-only --app-path "$APP" >"$GATE_LOG" 2>&1; then
+  cat "$GATE_LOG" >>"$LOG"
+  while IFS= read -r l; do say "$l"; done < <(grep -F '[FAIL]' "$GATE_LOG" || true)
+  die "the house-kit gate failed on $APP (lines above; all of it in $GATE_LOG)"
+fi
+cat "$GATE_LOG" >>"$LOG"
+say "house-kit gate OK"
 
 ROOT="$OUT/pkgroot"; WORK="$OUT/pkgwork"
 rm -rf "$ROOT" "$WORK"; mkdir -p "$ROOT/Applications" "$WORK"
