@@ -8,8 +8,6 @@ enum House {
     static let appName = "CPU Savior"
     /// The bundle identifier (also the OSLog subsystem and the UserDefaults domain).     CHANGE
     static let bundleID = "com.jshriver.cpusavior"
-    /// The bundle id this app had before the rename (0.1.2). Its defaults are copied once at first launch (LegacyDefaults).
-    static let legacyBundleID = "com.jshriver.cpuguard"
     /// Where a Report goes. One constant, two legal values:                               CHANGE
     ///   an app other people use  -> "contact@fourletterrecords.com"
     ///   an internal app (J only) -> "js-claude@agentmail.to"

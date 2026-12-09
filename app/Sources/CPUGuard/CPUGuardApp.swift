@@ -14,7 +14,6 @@ import SwiftUI
 enum Main {
     @MainActor static func main() {
         let args = CommandLine.arguments
-        LegacyDefaults.migrateOnce()   // before anything reads a default (accent, quick keys, customize)
         if let i = args.firstIndex(of: "--smoke-test"), args.indices.contains(i + 1) {
             exit(Smoke.run(output: URL(fileURLWithPath: args[i + 1])))
         }

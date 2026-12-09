@@ -6,7 +6,7 @@ import XCTest
 /// Quick Keys, no timed nudges, and the Customize table keeps today's view.
 final class HouseRulesTests: XCTestCase {
     static let appOwned = ["AgentsModel", "AgentsView", "CPUGuardApp", "Connect", "CustomizeTable", "GuardCLI", "GuardModel",
-                           "GuardStatus", "HouseConfig", "IdleLanes", "LegacyDefaults", "Look", "PopoverView", "Procs",
+                           "GuardStatus", "HouseConfig", "IdleLanes", "Look", "PopoverView", "Procs",
                            "QuickKeyTable", "Smoke", "TipTable"]
 
     private func source(_ name: String) throws -> String {

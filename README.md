@@ -174,7 +174,6 @@ app/build-pkg.sh          # that, then an UNSIGNED "CPU Savior-<version>.pkg" fo
   (`app/scripts/version.sh cli`). The card shows when the installed `cpu-guard --version` is older than the bundled `VERSION`
   (compared as dotted numbers) or missing.
 - Not signed, not notarized (J, 2026-12-08). Store text and the "Open Anyway" steps: `docs/store-listing.md`.
-- First launch copies any settings from the old `com.jshriver.cpuguard` defaults once (log line `[migrate]`).
 
 ## Tests
 
