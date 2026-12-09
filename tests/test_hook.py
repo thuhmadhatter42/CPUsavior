@@ -193,9 +193,9 @@ class Fixtures(DoorCase):
         self.assertTrue(out["hookSpecificOutput"]["permissionDecisionReason"].endswith(" && zzqq all"))
 
     def test_not_a_bash_call_is_ignored(self):
-        data = {"tool_name": "Read", "tool_input": {"command": "make"}}
-        r = self.door("x", stdin=json.dumps(data))
-        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        for data in ({"tool_name": "Read", "tool_input": {"command": "make"}}, {"tool_input": {"command": "make"}}):
+            r = self.door("x", stdin=json.dumps(data))
+            self.assertEqual((r.returncode, r.stdout), (0, ""), data)
 
 
 class LineLength(DoorCase):
@@ -311,9 +311,44 @@ class FailOpen(DoorCase):
         self.assertEqual((r.returncode, r.stdout), (0, ""))
 
     def test_missing_cli_passes_and_is_logged(self):
-        r = self.door("make", env={"CPU_GUARD_CLI": "/no/such/cpu-guard", "CPU_GUARD_HOME": self.home})
-        # the repo copy beside the hook is found as the fallback, so this is a normal deny
-        self.assertIsNotNone(r.out)
+        lone = os.path.join(self.work, "lone", "hooks")  # the hook with no CLI beside it, in neither layout
+        os.makedirs(lone)
+        for f in ("cpu-guard-door", "cpu-guard-door.py"):
+            shutil.copy(os.path.join(ROOT, "hooks", f), lone)
+        data = {"tool_name": "Bash", "session_id": SESSION, "cwd": self.work, "tool_input": {"command": "make"}}
+        r = subprocess.run(["/bin/sh", os.path.join(lone, "cpu-guard-door")], input=json.dumps(data), capture_output=True, text=True, env=self.env)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        err = self.log_text("door-errors.log")
+        self.assertIn("cpu-guard CLI not found beside the hook", err)
+        self.assertIn("house log unavailable", err)
+
+    def test_the_cli_is_the_one_beside_the_hook_never_an_env_override(self):
+        other = self.write("other-cli", "#!/bin/sh\nexit 0\n", 0o755)
+        line, _ = self.gated("make", env={"CPU_GUARD_CLI": other})
+        self.assertNotIn(other, line)
+        self.assertIn(os.path.join("bin", "cpu-guard") + " enter", line)
+
+    def test_door_errors_go_through_the_house_log(self):
+        with open(os.path.join(self.home, "config.json"), "w") as f:
+            json.dump({"rules": ["garbage"]}, f)
+        self.passes("echo hi")
+        line = [l for l in self.log_text("door-errors.log").splitlines() if "malformed" in l][0]
+        # houselog's line: local time with milliseconds and a colon offset, then the level
+        self.assertRegex(line, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d ERROR door: rule #0 is malformed")
+
+    def test_door_and_cli_agree_on_the_data_folder(self):
+        door = helpers.load_module(os.path.join(ROOT, "hooks", "cpu-guard-door.py"), "door_home")
+        cli = helpers.load_cli_module()
+        saved = os.environ.get("CPU_GUARD_HOME")
+        try:
+            os.environ["CPU_GUARD_HOME"] = self.home
+            self.assertEqual(door.guard_home(), cli.guard_home())
+            os.environ.pop("CPU_GUARD_HOME")
+            self.assertEqual(door.guard_home(), cli.guard_home())
+            self.assertEqual(door.guard_home(), os.path.expanduser("~/.cpu-guard"))
+        finally:
+            if saved is not None:
+                os.environ["CPU_GUARD_HOME"] = saved
 
     def test_unwritable_home_passes_the_command(self):
         blocker = self.write("blocker", "x")

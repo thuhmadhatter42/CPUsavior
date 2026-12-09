@@ -26,6 +26,12 @@ sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 
+
+def guard_home():
+    """The guard's data folder. Same rule as the CLI's guard_home() (a test holds them equal): the door reads
+    config.json for custom rules before it loads the CLI, so plain Bash calls never pay the ~30 ms CLI load."""
+    return os.environ.get("CPU_GUARD_HOME") or os.path.expanduser("~/.cpu-guard")
+
 # --------------------------------------------------------------------------------------------
 # tokenizer: words with their spans in the original text. Quotes, heredoc bodies, comments never
 # yield words, so "echo make" and "git commit -m 'run make'" are not heavy.
@@ -356,12 +362,15 @@ def valid_rules(raw, log=None):
 
 
 def read_rules(log=None):
-    """The valid custom rules from $CPU_GUARD_HOME/config.json. Any trouble -> [] and a log line."""
-    home = os.environ.get("CPU_GUARD_HOME") or os.path.expanduser("~/.cpu-guard")
+    """The valid custom rules from config.json, read only. No file = no rules; any other trouble -> [] and a log line."""
     try:
-        with open(os.path.join(home, "config.json")) as f:
+        with open(os.path.join(guard_home(), "config.json")) as f:
             txt = f.read()
-    except (IOError, OSError):
+    except FileNotFoundError:
+        return []
+    except (IOError, OSError) as e:
+        if log:
+            log("config.json unreadable for rules (%s: %s); custom rules off" % (type(e).__name__, e))
         return []
     try:
         if not txt.strip():
@@ -552,30 +561,38 @@ def effective_cwd(segs, upto, cwd):
 # --------------------------------------------------------------------------------------------
 
 
-def find_cli():
-    cands = []
-    if os.environ.get("CPU_GUARD_CLI"):
-        cands.append(os.environ["CPU_GUARD_CLI"])
-    cands.append(os.path.join(HERE, "..", "scripts", "cpu-guard"))
-    cands.append(os.path.join(HERE, "..", "bin", "cpu-guard"))
-    for c in cands:
+CLI_LAYOUTS = (os.path.join("..", "scripts", "cpu-guard"),  # installed: ~/.claude/hooks + ~/.claude/scripts
+               os.path.join("..", "bin", "cpu-guard"))      # this repo, and the app's claude-connect kit
+_CLI = []
+
+
+def cli_path():
+    """The CLI beside this hook, in one of its two layouts, or None."""
+    for rel in CLI_LAYOUTS:
+        c = os.path.join(HERE, rel)
         if os.path.isfile(c):
             return os.path.abspath(c)
     return None
 
 
-def load_cli(path):
-    loader = importlib.machinery.SourceFileLoader("cpu_guard_cli", path)
-    spec = importlib.util.spec_from_loader("cpu_guard_cli", loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
+def cli_module():
+    """The CLI, loaded once (it owns state, lanes, admission and the house log). Raises when it is not there."""
+    if not _CLI:
+        path = cli_path()
+        if path is None:
+            raise RuntimeError("cpu-guard CLI not found beside the hook (looked for %s)" % ", ".join(CLI_LAYOUTS))
+        loader = importlib.machinery.SourceFileLoader("cpu_guard_cli", path)
+        spec = importlib.util.spec_from_loader("cpu_guard_cli", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        _CLI.append(mod)
+    return _CLI[0]
 
 
 def emergency_log(msg):
-    """The last resort when the CLI itself cannot load: one plain line."""
+    """The last resort, only when the CLI (and with it the house log) cannot load: one plain line."""
     try:
-        d = os.path.join(os.environ.get("CPU_GUARD_HOME") or os.path.expanduser("~/.cpu-guard"), "logs")
+        d = os.path.join(guard_home(), "logs")
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, "door-errors.log"), "a") as f:
             f.write("%s ERROR %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S%z"), msg))
@@ -583,27 +600,24 @@ def emergency_log(msg):
         pass
 
 
-def door_error(cli, msg):
+def door_error(msg):
+    """Every door failure goes to door-errors.log through the house log (houselog, via the CLI)."""
     try:
-        if cli is not None:
-            cli.get_log("door-errors").error(msg)
-            return
-    except Exception:
-        pass
-    emergency_log(msg)
+        cli_module().get_log("door-errors").error(msg)
+    except Exception as e:
+        emergency_log("%s (house log unavailable: %s: %s)" % (msg, type(e).__name__, e))
 
 
 def _rules_log(msg):
     """A bad rule is logged, but at most once every 5 minutes (the door runs on every Bash call)."""
     try:
-        home = os.environ.get("CPU_GUARD_HOME") or os.path.expanduser("~/.cpu-guard")
-        stamp = os.path.join(home, "logs", ".rules-warned")
+        stamp = os.path.join(guard_home(), "logs", ".rules-warned")
         try:
             if time.time() - os.path.getmtime(stamp) < 300:
                 return
         except OSError:
             pass
-        door_error(None, "door: " + msg)
+        door_error("door: " + msg)
         os.makedirs(os.path.dirname(stamp), exist_ok=True)
         with open(stamp, "w") as f:
             f.write(msg[:200])
@@ -639,7 +653,7 @@ def run():
     if not raw.strip():
         return None
     data = json.loads(raw)
-    if data.get("tool_name") not in (None, "Bash"):
+    if data.get("tool_name") != "Bash":
         return None
     ti = data.get("tool_input") or {}
     cmd = ti.get("command")
@@ -653,12 +667,8 @@ def run():
     if not hits:
         return None
 
-    cli = None
     try:
-        cli_path = find_cli()
-        if cli_path is None:
-            raise RuntimeError("cpu-guard CLI not found beside the hook")
-        cli = load_cli(cli_path)
+        cli = cli_module()
 
         cwd = data.get("cwd") or os.getcwd()
         si, hit, env = hits[0]
@@ -682,11 +692,11 @@ def run():
         try:
             line = line_now(cli, lane)
         except Exception as e:
-            door_error(cli, "door: could not read the line (%s: %s); gated anyway (enter, the one writer, sorts the files out)" % (type(e).__name__, e))
+            door_error("door: could not read the line (%s: %s); gated anyway (enter, the one writer, sorts the files out)" % (type(e).__name__, e))
             line = None
 
         gated = 'eval "$(%s enter --holder $$ --lane %s --who %s --label %s)" && %s' % (
-            display_path(cli_path), shlex.quote(lane), shlex.quote(who), shlex.quote(label), rewritten)
+            display_path(cli_path()), shlex.quote(lane), shlex.quote(who), shlex.quote(label), rewritten)
         reason = ("CPU Savior: heavy command, so it waits its turn (lane %s, %sone job at a time). "
                   "Send exactly this instead:\n%s" % (lane, ("%d cores, " % line["cores"]) if line else "", gated))
         if line is None:
@@ -707,7 +717,7 @@ def run():
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": reason, "additionalContext": ctx}}
     except Exception as e:
-        door_error(cli, "door: %s: %s; command passes ungated" % (type(e).__name__, e))
+        door_error("door: %s: %s; command passes ungated" % (type(e).__name__, e))
         return None
 
 
@@ -724,7 +734,7 @@ def main():
         signal.alarm(0)
     except BaseException as e:  # fail open, always
         signal.alarm(0)
-        door_error(None, "door: %s: %s; command passes ungated" % (type(e).__name__, e))
+        door_error("door: %s: %s; command passes ungated" % (type(e).__name__, e))
         out = None
     if out is not None:
         sys.stdout.write(json.dumps(out) + "\n")
