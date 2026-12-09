@@ -131,6 +131,20 @@ class Attribution(GuardCase):
         self.assertEqual((top["Google Chrome Helper"]["kind"], top["Google Chrome Helper"]["gate_rule"]), ("custom", "custom:r-2"))
         self.assertEqual(top["python3"]["gate_rule"], "builtin:browser")  # built-in first
 
+    def test_gate_rule_is_the_rule_the_door_matched(self):
+        # the door strips `nice -n 5` and matches the program, ffmpeg -> r-2; r-1 matches the raw line but is not what gates it
+        door = cg.load_door()
+        rules = [{"id": "r-1", "match": "nice *", "label": ""}, {"id": "r-2", "comm": "ffmpeg", "label": ""}]
+        row = {"pid": 9, "name": "ffmpeg", "args": "nice -n 5 ffmpeg -i a b"}
+        hit = door.analyze(row["args"], rules)[1][0][1]
+        self.assertEqual((hit.kind, hit.rule["id"], hit.gate_rule()), ("custom", "r-2", "custom:r-2"))
+        self.assertEqual(cg.classify_proc(door, row, rules), ("custom", "custom:r-2"))
+        # a program name ps shows differently: the door's own match, never "custom:?"
+        row = {"pid": 9, "name": "ffmpeg-bin", "args": "nice -n 5 ffmpeg -i a b"}
+        self.assertEqual(cg.classify_proc(door, row, [rules[1]]), ("custom", "custom:r-2"))
+        # a built-in hit carries no rule
+        self.assertEqual(door.analyze("make -j8", rules)[1][0][1].gate_rule(), "builtin:make")
+
     def test_matches_the_schema_and_the_sample(self):
         d = build(synthetic(), running=[{"ticket": "t-1", "lane": "p", "cores": 4, "pids": [101]}], rules=[{"id": "r-1", "comm": "ffmpeg", "label": ""}])
         self.assertEqual(validate(d, schema()), [], d)

@@ -10,6 +10,7 @@ matching a custom rule in config.json "rules", kind custom) is denied with the e
 Never blocks a session on its own failure: any error is logged to $CPU_GUARD_HOME/logs/door-errors.log
 and the hook exits 0 with no output, so the command goes through ungated. Python 3.9+, stdlib only.
 """
+import collections
 import fnmatch
 import importlib.machinery
 import importlib.util
@@ -394,15 +395,34 @@ def custom_rule(name, text, rules):
     return None
 
 
+def gate_rule_name(kind, rule):
+    """The rule that gates a command, as procs names it: builtin:<kind>, or custom:<rule id> when a custom rule matched."""
+    return ("custom:%s" % rule["id"]) if rule is not None else ("builtin:%s" % kind)
+
+
+class Hit(collections.namedtuple("Hit", "kind tool sub rule")):
+    """One heavy command: kind (make, waf, browser, ..., custom), tool / sub = indexes into the segment
+    (where -j edits go), rule = the custom rule that matched (None for a built-in)."""
+    __slots__ = ()
+
+    def gate_rule(self):
+        return gate_rule_name(self.kind, self.rule)
+
+
 def classify(seg, i, cdpath=None, rules=None):
-    """-> (kind, tool_idx, sub_idx) when seg[i:] is a heavy command, else None. Indexes are into seg.
-    rules = valid custom rules; a command matching one is kind "custom" (after the built-ins)."""
+    """-> Hit when seg[i:] is a heavy command, else None. Indexes are into seg.
+    rules = valid custom rules; a command matching one is kind "custom" (after the built-ins), and the Hit carries it."""
     hit = _classify_builtin(seg, i, cdpath)
     if hit is None and rules:
         vals = [t.val for t in seg[i:]]
-        if vals and custom_rule(os.path.basename(vals[0]), " ".join(vals), rules):
-            return ("custom", i, i)
+        r = custom_rule(os.path.basename(vals[0]), " ".join(vals), rules) if vals else None
+        if r is not None:
+            return Hit("custom", i, i, r)
     return hit
+
+
+def _builtin(kind, tool, sub):
+    return Hit(kind, tool, sub, None)
 
 
 def _classify_builtin(seg, i, cdpath=None):
@@ -412,38 +432,38 @@ def _classify_builtin(seg, i, cdpath=None):
     name = os.path.basename(vals[0])
     args = vals[1:]
     if _browser_job(name, args, cdpath):
-        return ("browser", i, i)
-    if re.fullmatch(r"python[0-9.]*", name) and args and os.path.basename(args[0]) == "waf":
-        return ("waf", i + 1, i + 1) if not any(a in LIGHT["waf"] for a in args[1:]) else None
+        return _builtin("browser", i, i)
+    if PYTHON.match(name) and args and os.path.basename(args[0]) == "waf":
+        return _builtin("waf", i + 1, i + 1) if not any(a in LIGHT["waf"] for a in args[1:]) else None
     if name in ("sh", "bash", "zsh") and args and not args[0].startswith("-") and fnmatch.fnmatch(os.path.basename(args[0]), "build*.sh"):
-        return ("script", i + 1, i + 1)
+        return _builtin("script", i + 1, i + 1)
     if name in ("make", "gmake"):
-        return None if any(a in LIGHT["make"] for a in args) else ("make", i, i)
+        return None if any(a in LIGHT["make"] for a in args) else _builtin("make", i, i)
     if name in ("ninja", "waf", "xcodebuild", "ctest"):
-        return None if any(a in LIGHT[name] for a in args) else (name, i, i)
+        return None if any(a in LIGHT[name] for a in args) else _builtin(name, i, i)
     if name == "swift":
-        return ("swift", i, i + 1) if args and args[0] in ("build", "test") else None
+        return _builtin("swift", i, i + 1) if args and args[0] in ("build", "test") else None
     if name == "cargo":
         k = 0
         while k < len(args) and args[k].startswith("+"):
             k += 1
-        return ("cargo", i, i + 1 + k) if k < len(args) and args[k] in ("build", "test", "run", "bench", "install") else None
+        return _builtin("cargo", i, i + 1 + k) if k < len(args) and args[k] in ("build", "test", "run", "bench", "install") else None
     if name == "cmake":
-        return ("cmake", i, i) if "--build" in args else None
+        return _builtin("cmake", i, i) if "--build" in args else None
     if name == "go":
-        return ("go", i, i + 1) if args and args[0] in ("build", "test") else None
+        return _builtin("go", i, i + 1) if args and args[0] in ("build", "test") else None
     if name in ("npm", "pnpm", "yarn", "bun"):
         for k, a in enumerate(args):
             if a in ("run", "run-script"):
                 nxt = [b for b in args[k + 1:] if not b.startswith("-")]
                 if nxt and BUILD.match(nxt[0]):
-                    return ("node", i, i)
+                    return _builtin("node", i, i)
                 return None
             if name != "npm" and BUILD.match(a) and a.split(":")[0].split("-")[0] == "build":
-                return ("node", i, i)
+                return _builtin("node", i, i)
         return None
     if fnmatch.fnmatch(name, "build*.sh"):
-        return ("script", i, i)
+        return _builtin("script", i, i)
     return None
 
 
@@ -452,7 +472,7 @@ JOBS_TXT = '"$CPU_GUARD_JOBS"'
 
 def build_edits(seg, hit):
     """Text edits (start, end, new) that cap this heavy segment's parallelism. Never touches quoted text of other words."""
-    kind, tool, sub = hit
+    kind, tool, sub = hit.kind, hit.tool, hit.sub
     edits = []
     if kind in ("browser", "custom"):
         return edits  # no -j to cap: the line itself is the limit
@@ -495,7 +515,7 @@ def apply_edits(cmd, edits):
 
 
 def analyze(cmd, rules=None):
-    """-> (segments, hits) where each hit is (seg_index, (kind, tool, sub), env)."""
+    """-> (segments, hits) where each hit is (seg_index, Hit, env)."""
     segs = tokenize(cmd)
     hits = []
     cdpath = None

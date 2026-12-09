@@ -1132,26 +1132,23 @@ def tilde(path):
     return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
 
 
+PROC_KIND = {"browser": "browser", "custom": "custom"}  # every other door kind (make, waf, swift, ...) is a "build"
+
+
 def classify_proc(door, row, rules):
-    """(kind, gate_rule) of a process's command line by the door's classifier, else (None, None)."""
+    """(kind, gate_rule) of one process, else (None, None). Two looks, one matcher (the door's):
+    1. its command line through the door's classifier, exactly as the door would see it typed (the Hit names the rule);
+    2. a custom rule naming the process itself (its program name, which is what the app's `rule add --comm` names)."""
     if door is None:
         return None, None
     try:
-        segs, hits = door.analyze(row["args"], rules)
+        _, hits = door.analyze(row["args"], rules)
         if hits:
-            _, hit, _ = hits[0]
-            b = hit[0]
-            if b == "custom":
-                r = door.custom_rule(row["name"], row["args"], rules)
-                if r is None:  # the match was on the first word of a segment; find it the same way
-                    seg = segs[hits[0][0]]
-                    vals = [t.val for t in seg]
-                    r = door.custom_rule(os.path.basename(vals[0]) if vals else "", " ".join(vals), rules)
-                return "custom", "custom:%s" % (r["id"] if r else "?")
-            return ("browser" if b == "browser" else "build"), "builtin:%s" % b
+            hit = hits[0][1]
+            return PROC_KIND.get(hit.kind, "build"), hit.gate_rule()
         r = door.custom_rule(row["name"], row["args"], rules)
         if r is not None:
-            return "custom", "custom:%s" % r["id"]
+            return "custom", door.gate_rule_name("custom", r)
     except Exception as e:
         error("procs: classify failed for pid %s (%s: %s)" % (row["pid"], type(e).__name__, e))
     return None, None
