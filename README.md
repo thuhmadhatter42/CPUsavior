@@ -49,7 +49,9 @@ must not retry.
 ## Lanes, cores, priority
 
 - **Pool** = cores the guard hands out. Default is calculated from the Mac: the smaller of logical
-  CPUs and floor(RAM in GB / 2) (MBP 10 threads, 32 GB = 10; Sofia 24 threads, 64 GB = 24).
+  CPUs and floor(RAM in GB / 2) (MBP 10 threads, 32 GB = 10; Sofia 24 threads, 64 GB = 24), read with
+  `sysctl hw.logicalcpu hw.memsize`. If either cannot be read the CLI says so (and `enter` fails open,
+  logged); it never guesses a number.
   `cpu-guard pool set N` sets it by hand, `cpu-guard pool auto` (or `pool set auto`) goes back to the
   calculated value; `status` shows which one is in use (`auto` / `set`).
 - **Load gate** (GNU make `-l` semantics): while at least one admitted job is running, the head of the line
@@ -58,8 +60,10 @@ must not retry.
   running the head goes in at any load (lane, door and cores rules still apply), so outside load can never
   starve the line. Nobody behind the head jumps ahead; `status` shows `blocked_by: "load"`.
   `cpu-guard pool set-load N` (a number, 1 or more) or `pool set-load auto`.
-- **Lane** = one project or agent. Name = git repo name (a worktree gives its main repo's name),
-  else the folder name. Override with env `CPU_GUARD_LANE` or `CPU_GUARD_LANE=x make`.
+- **Lane** = one project or agent. Name = git repo name (a worktree or submodule gives its main repo's
+  name, a bare `x.git` gives `x`), else the folder name. Read from git's own files (`.git`, `gitdir:`,
+  `commondir`), no `git` process, one resolver for `enter`, `run`, the door and `procs`.
+  Override with env `CPU_GUARD_LANE` or `CPU_GUARD_LANE=x make`.
   A lane is created with its first job: 4 cores, `normal`, door `open`.
 - **Cores** per lane = what each of its jobs gets (`-j<cores>`, capped at the pool).
 - **Priority** `high` / `normal` / `low`. **Door** `open` / `closed` (closed: its jobs wait, the
@@ -101,8 +105,9 @@ one Claude Code session; the Chrome native host is not a session). Per agent: fo
 its biggest process groups outside the line, each with `kind` / `gate_rule` from the door's own classifier
 (`builtin:make`, `builtin:browser`, `custom:r-1`, or null = the door would not gate it). `other` = the
 biggest processes that belong to no agent. Schema: `docs/procs-schema.json` (sample `docs/procs-sample.json`).
-It takes about 0.2 s. On any failure it still exits 0 and prints `{"error": "..."}` and logs the cause, so a
-poller never crashes. The app suggests gating a runaway group with `rule add --comm <name>`; nothing is
+It takes about 0.2 s. If any source cannot be read (`ps`, `lsof`, `state.json`, `config.json`, the door's
+classifier) it exits 0, prints `{"error": "..."}` and logs the cause: a poller never crashes, and never gets
+half a picture (admitted jobs shown as ungated, agents with no folder) as if it were the truth. The app suggests gating a runaway group with `rule add --comm <name>`; nothing is
 gated until J says so.
 
 ### rule: gate more than the built-in list
@@ -112,7 +117,9 @@ gates every command whose command line matches the glob (a glob with no `*?[` me
 Rules live in `config.json` under `rules` (the CLI is the only writer; the same rule twice is one rule;
 ids `r-1`, `r-2` are never reused). The door reads them on every Bash call. A malformed rule, a `rules`
 that is not a list, or an unreadable `config.json` is skipped and logged to `door-errors.log` (at most
-once every 5 minutes) and the command goes through: the door fails open.
+once every 5 minutes): custom rules are off, the built-in list still gates (the door fails open for what
+it cannot read). The CLI treats a `rules` that is not a list as a corrupt file (below); a malformed entry
+is skipped by `rule ls` and never answers for `rule add`.
 
 - `status --json` is frozen in `docs/status-schema.json` (sample: `docs/status-sample.json`).
   The menu-bar app only reads it and calls `lane set` / `pool set`.
@@ -120,7 +127,10 @@ once every 5 minutes) and the command goes through: the door fails open.
 - `enter` fails open: any internal error prints nothing to stdout, logs it, exits 0, and the job runs
   ungated. If a waiting `enter` is interrupted it prints `exit 130`/`143` so the shell cancels the
   job instead of running it ungated.
-- `--holder` defaults to the calling shell (the parent, or the grandparent inside `$(...)`).
+- `--holder` defaults to the calling shell (the parent, or the grandparent inside `$(...)`); given, it must
+  be a process id of 2 or more. If `ps` cannot tell the shell, `enter` fails open (logged), never a
+  guessed holder. A cancel (Ctrl-C, SIGTERM) at any point of `enter`, even before it is in line, is
+  `exit 130`/`143`, never an ungated run.
 - `run` forwards SIGINT/SIGTERM/SIGHUP it receives to the child, nothing else. The guard sends no
   other signal, ever; the only `kill` calls are `kill -0` liveness probes.
 - Waiters poll every 2 s (env `CPU_GUARD_POLL` for tests) and use no CPU between polls.
@@ -128,16 +138,24 @@ once every 5 minutes) and the command goes through: the door fails open.
 ## Data and logs
 
 All under `~/.cpu-guard/` (env `CPU_GUARD_HOME`): `config.json` (pool, load limit, lanes, rules), `state.json`
-(running + line), `lock`. `config.json` also holds `load_limit` and `rules`. Only the CLI writes them, under `flock`, atomically. A corrupt file is
-moved aside as `<name>.corrupt-<time>` and the guard starts fresh.
+(running + line), `lock`. Only the CLI writes them, under `flock`, atomically. Each file is checked whole
+when read: not JSON, or a value of the wrong kind (a lane's cores, priority or door, the pool, the load
+limit, `rules` not a list, a running or waiting entry missing a field or with a pid under 2) makes it
+corrupt; an absent key is its default. The CLI moves a corrupt file aside as `<name>.corrupt-<time>`
+(logged, with why) and starts fresh. `procs` and the door never move files: `procs` reports
+`{"error"}`; the door still gates the command and leaves the file for the CLI.
 
 Logs (house-kit `houselog.py`, local time, rotated at 5 MB x 3), `cpu-guard status` prints both paths:
 
 - `~/.cpu-guard/logs/cpu-guard.log`: CLI errors plus one line per event: `queued`, `admit`
   (waited, free cores before), `release` (held for), `cleanup` (dead holder or waiter), `lane set`,
   `pool set`, `load limit set`, `rule added|removed`, `door: gated`.
-- `~/.cpu-guard/logs/door-errors.log`: anything the hook could not do (it then lets the command
-  through ungated).
+- `~/.cpu-guard/logs/door-errors.log`: anything the hook could not do. If it could not classify the
+  command, the command goes through ungated; if it could only not read the line (for the "N ahead" text),
+  it still gates.
+
+If the house log itself cannot be opened (`houselog.py` missing, the logs folder not writable) the guard
+keeps gating and puts each line on stderr with the cause instead.
 
 Read them: `tail -n 50 ~/.cpu-guard/logs/cpu-guard.log`; entry order is the `admit` lines;
 `grep -c cleanup` shows how often a holder died without leaving.
@@ -152,7 +170,10 @@ sh uninstall.sh    # removes the entry, Trashes the files, keeps ~/.cpu-guard (-
 
 Installed layout: `~/.claude/scripts/cpu-guard`, `~/.claude/scripts/cpu-guard-lib/houselog.py`,
 `~/.claude/hooks/cpu-guard-door` (sh launcher) + `cpu-guard-door.py`. Edit in this repo, never the
-installed copies. Env for tests: `CPU_GUARD_CLAUDE_DIR`, `CPU_GUARD_SETTINGS`, `CPU_GUARD_HOME`,
+installed copies. The pieces find each other by layout, no env override: the CLI loads the door from
+`../hooks/cpu-guard-door.py` and `houselog.py` from `cpu-guard-lib/` (installed) or `../lib/` (repo, app kit);
+the door loads the CLI from `../scripts/cpu-guard` (installed) or `../bin/cpu-guard` (repo, app kit).
+`uninstall.sh` needs `python3` like `install.sh`; without it, it changes nothing. Env for tests: `CPU_GUARD_CLAUDE_DIR`, `CPU_GUARD_SETTINGS`, `CPU_GUARD_HOME`,
 `CPU_GUARD_TRASH`.
 
 ## The app, and shipping it
