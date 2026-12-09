@@ -78,11 +78,22 @@ struct ConnectPaths: Equatable {
 }
 
 enum ConnectProbe {
-    /// `cpu-guard --version` of the installed command. nil: it would not run or printed no number.
-    static func installedVersion(of cli: URL, env: [String: String] = ProcessInfo.processInfo.environment) -> String? {
-        guard case let .success(o) = Runner.run(cli.path, ["--version"], env: env, timeout: 6), o.status == 0,
-              let v = DottedVersion.parse(o.stdoutText) else { return nil }
-        return v.map(String.init).joined(separator: ".")
+    /// `cpu-guard --version` of the installed command. nil: it would not run or printed no number (logged, with why).
+    static func installedVersion(of cli: URL, env: [String: String] = ProcessInfo.processInfo.environment,
+                                 log: AppLog = .shared) -> String? {
+        let cmd = Runner.shown(cli.path, ["--version"])
+        switch Runner.run(cli.path, ["--version"], env: env, timeout: 6) {
+        case let .failure(e):
+            log.error("connect", e.description)
+            return nil
+        case let .success(o):
+            if o.timedOut { log.error("connect", "\(cmd) gave no answer in 6 s"); return nil }
+            guard o.status == 0, let v = DottedVersion.parse(o.stdoutText) else {
+                log.error("connect", "\(cmd) exited \(o.status) with no version: \(o.stderr.isEmpty ? o.stdoutText : o.stderr)")
+                return nil
+            }
+            return v.map(String.init).joined(separator: ".")
+        }
     }
 
     /// The card's three states (plus "Claude Code is not here"). `installed` is injected so a test can run without a process.

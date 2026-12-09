@@ -182,6 +182,15 @@ final class ConnectTests: XCTestCase {
         XCTAssertTrue(text.contains("connect: exit 1"), text)
     }
 
+    /// An installed command that will not say its version is an error in the log, with what it printed.
+    func testAnUnreadableVersionIsLogged() throws {
+        try installFakeCLI(printing: "cpu-guard: broken", exit: 3)
+        let l = log()
+        XCTAssertNil(ConnectProbe.installedVersion(of: paths().installedCLI, env: env, log: l))
+        let text = try String(contentsOf: l.fileURL, encoding: .utf8)
+        XCTAssertTrue(text.contains("ERROR [connect]") && text.contains("--version exited 3 with no version: cpu-guard: broken"), text)
+    }
+
     func testAMissingKitIsAnErrorNotASilentNothing() throws {
         let l = log()
         let o = ConnectRunner.run(.connect, paths: ConnectPaths(claudeDir: claude, kit: nil), env: env, log: l)
