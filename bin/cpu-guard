@@ -539,21 +539,19 @@ def _ps_parent(pid):
 
 def default_holder():
     """The shell that called us. Inside $(...) that is the grandparent (the subshell is the parent);
-    when the shell runs us directly it is the parent. Climb while the chain stays shells, at most 3."""
+    when the shell runs us directly it is the parent. Climb while the chain stays shells, at most 3.
+    A ps that fails raises: a guessed holder (the $(...) subshell, gone in a moment) would free the slot at once."""
     pid = os.getppid()
     best = pid
     cur = pid
-    try:
-        for _ in range(3):
-            ppid, comm = _ps_parent(cur)
-            if os.path.basename(comm).lstrip("-") not in _SHELLS:
-                break
-            best = cur
-            cur = ppid
-            if cur <= 1:
-                break
-    except Exception:
-        pass
+    for _ in range(3):
+        ppid, comm = _ps_parent(cur)
+        if os.path.basename(comm).lstrip("-") not in _SHELLS:
+            break
+        best = cur
+        cur = ppid
+        if cur <= 1:
+            break
     return best
 
 
@@ -651,21 +649,18 @@ def caps_env(cores):
 def _install_signal_raiser():
     def raiser(signum, frame):
         raise Interrupted(signum)
-    old = {}
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        old[s] = signal.signal(s, raiser)
-    return old
+        signal.signal(s, raiser)
 
 
 def cmd_enter(args):
+    if os.environ.get("CPU_GUARD_HELD") == "1":
+        return 0  # nested: already inside a slot
+    _install_signal_raiser()  # first: a cancel from here on is "exit 130/143", never a quiet ungated run
     try:
-        if os.environ.get("CPU_GUARD_HELD") == "1":
-            return 0  # nested: already inside a slot
         lane = resolve_lane(args.lane)
         holder = args.holder or default_holder()
-        who = args.who if args.who is not None else os.environ.get("CPU_GUARD_WHO", "")
-        _install_signal_raiser()
-        run = acquire(lane, who, args.label or "", holder)
+        run = acquire(lane, args.who or "", args.label or "", holder)
         exports = "export CPU_GUARD_TICKET=%s " % run["ticket"] + " ".join("%s=%s" % kv for kv in caps_env(run["cores"]))
         prefix = ""
         if os.environ.get("CPU_GUARD_HOME"):
@@ -730,12 +725,9 @@ def cmd_run(args, argv):
     held = os.environ.get("CPU_GUARD_HELD") == "1"
     run = None
     if not held:
+        _install_signal_raiser()  # first, as in enter
         try:
-            lane = resolve_lane(args.lane)
-            who = args.who if args.who is not None else os.environ.get("CPU_GUARD_WHO", "")
-            label = args.label or " ".join(argv)[:60]
-            _install_signal_raiser()
-            run = acquire(lane, who, label, os.getpid())
+            run = acquire(resolve_lane(args.lane), args.who or "", args.label or " ".join(argv)[:60], os.getpid())
         except Interrupted as e:
             return 128 + e.signum
         except BaseException as e:  # fail open
@@ -780,12 +772,7 @@ def cmd_run(args, argv):
                 pass
         for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(s, forward)
-        while True:
-            try:
-                rc = child.wait()
-                break
-            except InterruptedError:
-                continue
+        rc = child.wait()  # a forwarded signal does not interrupt it (PEP 475 retries the wait)
     finally:
         if run is not None:
             drop_ticket(run["ticket"])

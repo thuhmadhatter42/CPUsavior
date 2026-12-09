@@ -183,6 +183,46 @@ class EnterLeave(GuardCase):
         self.assertEqual(self.status()["queue"], [])
         self.assertEqual(len(self.status()["running"]), 1)  # the holder's slot is untouched
 
+    def test_a_cancel_before_the_line_is_a_cancel_too(self):
+        # Ctrl-C while enter is still working out the lane: before, KeyboardInterrupt fell into the fail-open
+        # branch (print nothing, exit 0) and the shell ran the job ungated
+        cg = helpers.load_cli_module()
+        saved = dict((s, signal.getsignal(s)) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP))
+        real = cg.resolve_lane
+
+        def interrupted_lane(explicit=None, cwd=None):
+            os.kill(os.getpid(), signal.SIGINT)  # our own test process, a cancel arriving mid-lookup
+            return real(explicit, cwd)
+        cg.resolve_lane = interrupted_lane
+        out = []
+        real_write = cg.sys.stdout.write
+        os.environ["CPU_GUARD_HOME"] = self.home
+        try:
+            cg.sys.stdout.write = out.append
+            args = cg.build_parser().parse_args(["enter", "--lane", "L", "--holder", str(self.holder().pid)])
+            rc = cg.cmd_enter(args)
+        finally:
+            cg.sys.stdout.write = real_write
+            os.environ.pop("CPU_GUARD_HOME", None)
+            for s, h in saved.items():
+                signal.signal(s, h)
+        self.assertEqual((rc, "".join(out)), (130, "exit 130\n"))
+        self.assertEqual(self.status()["queue"] + self.status()["running"], [])
+
+    def test_default_holder_never_guesses(self):
+        cg = helpers.load_cli_module()
+
+        def broken(pid):
+            raise OSError("ps failed")
+        cg._ps_parent = broken
+        with self.assertRaises(OSError):
+            cg.default_holder()
+
+    def test_who_comes_from_the_flag_only(self):
+        h = self.holder()
+        self.cli("enter", "--lane", "L", "--holder", str(h.pid), env={"CPU_GUARD_WHO": "fromenv"})
+        self.assertEqual(self.status()["running"][0]["who"], "")
+
 
 class FailOpen(GuardCase):
     def test_enter_prints_nothing_and_exits_0_when_the_home_is_unusable(self):
