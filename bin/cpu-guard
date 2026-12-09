@@ -11,7 +11,7 @@ Nothing here ever pauses, stops or kills a process. The guard only decides who g
     cpu-guard lane set|rm ...     lane cores, priority, door
     cpu-guard pool set N          cores the guard hands out
 
-Spec: PLAN-cpu-guard.md section 1 in the vault folder 06-ai/claude-code/cpu-guard/.
+Spec: PLAN-cpu-guard.md section 1 in the vault folder 10-dev/CPUsavior/.
 """
 import argparse
 import contextlib
