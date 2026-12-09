@@ -1,5 +1,5 @@
 #!/bin/sh
-# CPU Guard uninstall. Removes the hook entry from settings.json (backup into archive/ first) and
+# CPU Savior uninstall. Removes the hook entry from settings.json (backup into archive/ first) and
 # moves the installed files to the Trash. Keeps ~/.cpu-guard (config, state, logs) unless --all.
 # Env (tests): CPU_GUARD_CLAUDE_DIR, CPU_GUARD_SETTINGS, CPU_GUARD_HOME, CPU_GUARD_TRASH (trash command).
 # Usage: sh uninstall.sh [--all] [--help] [--version]
@@ -10,7 +10,7 @@ ALL=0
 case "${1:-}" in
   --version) printf '%s\n' "$VERSION"; exit 0 ;;
   -h|--help)
-    printf 'CPU Guard uninstall %s\n' "$VERSION"
+    printf 'CPU Savior uninstall %s\n' "$VERSION"
     printf 'Remove the hook entry, Trash the installed files.\n'
     printf -- '--all also Trashes ~/.cpu-guard (config, state, logs).\n'
     exit 0 ;;
@@ -27,7 +27,16 @@ if [ -z "$TRASH" ]; then
     if [ -x "$t" ]; then TRASH=$t; break; fi
   done
 fi
-[ -n "$TRASH" ] || { echo "uninstall: no trash command found; nothing changed (never rm)" >&2; exit 1; }
+# No trash command (macOS before 14 has none): move into ~/.Trash under a name that cannot collide. Never rm.
+move_to_trash() {
+  mkdir -p "$HOME/.Trash" || return 1
+  for p in "$@"; do
+    base=$(basename "$p"); dest="$HOME/.Trash/$base"; n=0
+    while [ -e "$dest" ] || [ -L "$dest" ]; do n=$((n + 1)); dest="$HOME/.Trash/$base $n"; done
+    mv "$p" "$dest" || return 1
+  done
+}
+[ -n "$TRASH" ] || TRASH=move_to_trash
 
 if [ -f "$SETTINGS" ] && [ -n "$PY" ]; then
   mkdir -p "$CLAUDE_DIR/archive"
@@ -67,4 +76,5 @@ if [ "$ALL" = 1 ] && [ -d "$GUARD_HOME" ]; then
 elif [ -d "$GUARD_HOME" ]; then
   printf 'kept %s (config, state, logs); use --all to Trash it\n' "$GUARD_HOME"
 fi
-printf 'CPU Guard uninstalled. Next: ~/.claude/scripts/sync-claude-setup.sh\n'
+printf 'CPU Savior uninstalled.\n'
+if [ -x "$CLAUDE_DIR/scripts/sync-claude-setup.sh" ]; then printf 'Next: ~/.claude/scripts/sync-claude-setup.sh (carries it to the other accounts and Macs)\n'; fi

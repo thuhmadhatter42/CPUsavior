@@ -1,5 +1,5 @@
 #!/bin/sh
-# CPU Guard install. Copies the CLI + door hook into ~/.claude and registers the hook in settings.json.
+# CPU Savior install. Copies the CLI + door hook into ~/.claude and registers the hook in settings.json.
 # Idempotent. Backs settings.json up into <claude dir>/archive/ before changing it. Never touches ~/.cpu-guard data.
 # After this, run ~/.claude/scripts/sync-claude-setup.sh to carry it to account #2 and Sofia.
 # Env (tests): CPU_GUARD_CLAUDE_DIR (default ~/.claude), CPU_GUARD_SETTINGS (default <claude dir>/settings.json),
@@ -11,7 +11,7 @@ VERSION=$(cat "$REPO/VERSION")
 case "${1:-}" in
   --version) printf '%s\n' "$VERSION"; exit 0 ;;
   -h|--help)
-    printf 'CPU Guard install %s\n' "$VERSION"
+    printf 'CPU Savior install %s\n' "$VERSION"
     printf 'Copy the CLI and door hook into ~/.claude, register the hook.\n'
     printf 'Env: CPU_GUARD_CLAUDE_DIR, CPU_GUARD_SETTINGS, CPU_GUARD_HOME\n'
     exit 0 ;;
@@ -22,7 +22,12 @@ GUARD_HOME=${CPU_GUARD_HOME:-$HOME/.cpu-guard}
 STAMP=$(date +%Y%m%d-%H%M%S)
 PY=$(command -v python3 || true)
 [ -n "$PY" ] || { echo "install: python3 not found" >&2; exit 1; }
-[ -f "$SETTINGS" ] || { echo "install: no settings file at $SETTINGS" >&2; exit 1; }
+# A Claude Code folder with no settings.json yet (a fresh install): start an empty one. No folder at all = Claude Code is not here.
+if [ ! -f "$SETTINGS" ]; then
+  [ -d "$CLAUDE_DIR" ] || { echo "install: no Claude Code folder at $CLAUDE_DIR" >&2; exit 1; }
+  printf '{}\n' > "$SETTINGS" || { echo "install: could not create $SETTINGS" >&2; exit 1; }
+  printf 'created %s (there was none)\n' "$SETTINGS"
+fi
 "$PY" -c 'import json,sys; json.load(open(sys.argv[1]))' "$SETTINGS" 2>/dev/null || { echo "install: $SETTINGS is not valid JSON; nothing changed" >&2; exit 1; }
 
 mkdir -p "$CLAUDE_DIR/scripts/cpu-guard-lib" "$CLAUDE_DIR/hooks" "$CLAUDE_DIR/archive" "$GUARD_HOME/logs"
@@ -66,4 +71,5 @@ with open(tmp, "w") as f:
 os.replace(tmp, path)
 print("registered %s in %s (backup %s)" % (hook, path, backup))
 PYEOF
-printf 'CPU Guard %s installed. Next: ~/.claude/scripts/sync-claude-setup.sh\n' "$VERSION"
+printf 'CPU Savior %s installed.\n' "$VERSION"
+if [ -x "$CLAUDE_DIR/scripts/sync-claude-setup.sh" ]; then printf 'Next: ~/.claude/scripts/sync-claude-setup.sh (carries it to the other accounts and Macs)\n'; fi

@@ -5,9 +5,11 @@ import Foundation
 /// Copy this file into the app, then change every line marked CHANGE.
 enum House {
     /// The app's name as the menus and sheets print it.                                   CHANGE
-    static let appName = "CPU Guard"
+    static let appName = "CPU Savior"
     /// The bundle identifier (also the OSLog subsystem and the UserDefaults domain).     CHANGE
-    static let bundleID = "com.jshriver.cpuguard"
+    static let bundleID = "com.jshriver.cpusavior"
+    /// The bundle id this app had before the rename (0.1.2). Its defaults are copied once at first launch (LegacyDefaults).
+    static let legacyBundleID = "com.jshriver.cpuguard"
     /// Where a Report goes. One constant, two legal values:                               CHANGE
     ///   an app other people use  -> "contact@fourletterrecords.com"
     ///   an internal app (J only) -> "js-claude@agentmail.to"
@@ -16,8 +18,8 @@ enum House {
     static let logFolder = appName
     /// Environment variable that points the log somewhere else (tests, a second copy).   CHANGE
     static let logDirEnv = "CPU_GUARD_APP_LOG_DIR"
-    /// CPU GUARD: the one writer of ~/.cpu-guard/ is this CLI. The app only runs it (status --json, lane set, pool set).
-    /// Override for tests and a fake: env CPU_GUARD_CLI, or `defaults write com.jshriver.cpuguard cliPath <path>`.
+    /// CPU SAVIOR (the CLI keeps its name, cpu-guard): the one writer of ~/.cpu-guard/ is this CLI. The app only runs it (status --json, lane set, pool set).
+    /// Override for tests and a fake: env CPU_GUARD_CLI, or `defaults write com.jshriver.cpusavior cliPath <path>`.
     static let cliDefault = "~/.claude/scripts/cpu-guard"
     static let cliEnv = "CPU_GUARD_CLI"
     /// How often the popover and the status item re-read `cpu-guard status --json` (J's spec: every 2 s).

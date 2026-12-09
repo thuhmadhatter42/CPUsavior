@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CPU Guard door: PreToolUse Bash hook (PLAN-cpu-guard.md section 2).
+"""CPU Savior door: PreToolUse Bash hook (PLAN-cpu-guard.md section 2).
 
 Reads the hook JSON on stdin. A heavy command (make, waf, xcodebuild, swift build, npm run build,
 build*.sh, headless-browser jobs: real-search render.py, playwright, puppeteer ...) is denied with the exact gated command to send instead:
@@ -571,7 +571,7 @@ def run():
 
         gated = 'eval "$(%s enter --holder $$ --lane %s --who %s --label %s)" && %s' % (
             display_path(cli_path), shlex.quote(lane), shlex.quote(who), shlex.quote(label), rewritten)
-        reason = ("CPU Guard: heavy command, so it waits its turn (lane %s, %d cores, one job at a time). "
+        reason = ("CPU Savior: heavy command, so it waits its turn (lane %s, %d cores, one job at a time). "
                   "Send exactly this instead:\n%s" % (lane, cores, gated))
         if ahead >= 1:
             ctx = ("%d ahead now (%d running). You are not in line until you send the gated command. "

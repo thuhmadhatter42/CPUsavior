@@ -1,4 +1,4 @@
-CPU Guard uses one third-party piece:
+CPU Savior uses one third-party piece:
 
 Sparkle (https://sparkle-project.org), MIT License.
 Copyright (c) 2006-2013 Andy Matuschak. Copyright (c) 2009-2013 Elgato Systems GmbH.

@@ -7,6 +7,7 @@ struct PopoverView: View {
     @ObservedObject var model: GuardModel
     @ObservedObject private var customize = CustomizeCenter.shared
     @ObservedObject private var idle = IdleLanesState.shared
+    @ObservedObject private var connect = ConnectModel.shared
     var showMenu: () -> Void = {}
     @Environment(\.accent) private var theme
     @State private var contentHeight: CGFloat = 300
@@ -14,6 +15,9 @@ struct PopoverView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header.padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 10)
+            if connect.state.needsCard || connect.outcome != nil {
+                ConnectCard(model: connect).padding(.horizontal, 16).padding(.bottom, 12)
+            }
             hero.padding(.horizontal, 16).padding(.bottom, 14)
             Rule()
             ScrollView(.vertical, showsIndicators: true) {
@@ -38,7 +42,7 @@ struct PopoverView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text("CPU GUARD").font(.system(size: 11, weight: .bold)).tracking(1.6).foregroundColor(.secondary)
+            Text("CPU SAVIOR").font(.system(size: 11, weight: .bold)).tracking(1.6).foregroundColor(.secondary)
             if let h = model.status?.host, !h.isEmpty {
                 Text(h).font(.system(size: 11)).foregroundColor(.secondary.opacity(0.7)).lineLimit(1)
             }

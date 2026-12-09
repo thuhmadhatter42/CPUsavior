@@ -1,9 +1,11 @@
-# uninstall.manifest: everything CPU Guard.app puts on a Mac, and nothing else.
-# The cpu-guard CLI, its hook and ~/.cpu-guard/ belong to the repo's install.sh / uninstall.sh, not to the app.
-name     CPU Guard
-data     Library/Preferences/com.jshriver.cpuguard.plist
-user     Library/Logs/CPU Guard
-user     Library/Caches/com.jshriver.cpuguard
-user     Library/HTTPStorages/com.jshriver.cpuguard
-user     Library/Saved Application State/com.jshriver.cpuguard.savedState
-app      /Applications/CPU Guard.app
+# uninstall.manifest: everything CPU Savior.app puts on a Mac, and nothing else.
+# The cpu-guard command, its Claude Code door and ~/.cpu-guard/ are not the app's: "Disconnect from Claude Code" (the menu)
+# runs the repo's uninstall.sh for those; ~/.cpu-guard/ (lanes, queue, logs) is kept.
+name     CPU Savior
+data     Library/Preferences/com.jshriver.cpusavior.plist
+user     Library/Logs/CPU Savior
+user     Library/Caches/com.jshriver.cpusavior
+user     Library/HTTPStorages/com.jshriver.cpusavior
+user     Library/Saved Application State/com.jshriver.cpusavior.savedState
+receipt  com.jshriver.cpusavior.pkg
+app      /Applications/CPU Savior.app
