@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -74,6 +75,22 @@ class Surface(GuardCase):
         t = self.cli("status").stdout
         self.assertIn(os.path.join(self.home, "logs", "cpu-guard.log"), t)
         self.assertIn(os.path.join(self.home, "logs", "door-errors.log"), t)
+
+    def test_the_suite_never_inherits_a_held_slot(self):
+        # run-all inside a held slot (how the door makes anyone run it): the slot's exports reached the tests, so an
+        # in-process enter saw "nested" and returned at once, and the in-process door stepped aside
+        probe = ("import json, os, sys; before = set(os.environ); sys.path.insert(0, %r); import helpers; "
+                 "print(json.dumps([sorted(before), sorted(os.environ)]))" % os.path.join(ROOT, "tests"))
+        script = 'out="$(%s %s enter --lane S --holder $$)" && printf "%%s\\n" "$out" | head -1 && eval "$out" && %s -c %s' % (
+            PY, CLI, PY, shlex.quote(probe))
+        r = subprocess.run(["/bin/sh", "-c", script], env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        first, last = r.stdout.splitlines()[0], r.stdout.splitlines()[-1]
+        exported = set(kv.split("=", 1)[0] for kv in first.split()[1:])  # export A=1 B=2 ...: the slot, as enter hands it out
+        self.assertTrue({"CPU_GUARD_HELD", "CPU_GUARD_TICKET", "MAKEFLAGS"} <= exported, first)
+        before, after = (set(x) for x in json.loads(last))
+        self.assertEqual(exported - before, set())  # the probe really ran inside the slot
+        self.assertEqual(exported & after, set())  # and helpers took the slot away before any test could see it
 
     def test_status_sends_the_lane_default_the_engine_uses(self):
         # the app copied DEFAULT_CORES = 4 because status did not send it: two owners of one number

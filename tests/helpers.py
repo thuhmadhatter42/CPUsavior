@@ -14,7 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLI = os.path.join(ROOT, "bin", "cpu-guard")
 HOOK = os.path.join(ROOT, "hooks", "cpu-guard-door")
 TMPROOT = os.path.join(ROOT, "tests", "tmp")
-PY = os.environ.get("CPU_GUARD_TEST_PY") or sys.executable
+PY = os.environ.get("CPU_GUARD_TEST_PY") or sys.executable  # read before the slot scrub below drops CPU_GUARD_*
 with open(os.path.join(ROOT, "VERSION")) as _f:
     VERSION = _f.read().strip()
 LIVE_HOME = os.path.expanduser("~/.cpu-guard")
@@ -46,6 +46,23 @@ def load_module(path, name):
 
 def load_cli_module():
     return load_module(CLI, "cpu_guard_under_test")
+
+
+# The one owner of the tests' environment. The suite is often run inside a held slot (the door hands out
+# `eval "$(cpu-guard enter ...)" && sh tests/run-all.sh`): then the environment carries what `enter` exported
+# (CPU_GUARD_HELD=1, CPU_GUARD_TICKET, and the caps from the CLI's caps_env: MAKEFLAGS, JOBS, ...). A test that
+# inherits them is "nested" (enter and the door step aside) or capped. So: every CPU_GUARD_* variable and every
+# cap the CLI exports (named by caps_env itself, never a copy of its list) leaves os.environ here, at import,
+# before any test runs, for in-process tests; GuardCase.env is built from the same function for subprocesses.
+SLOT_CAPS = frozenset(k for k, _ in load_cli_module().caps_env(1))
+
+
+def without_slot(env):
+    return dict((k, v) for k, v in env.items() if not (k.startswith("CPU_GUARD_") or k in SLOT_CAPS))
+
+
+for _k in set(os.environ) - set(without_slot(os.environ)):
+    del os.environ[_k]
 
 
 def validate(inst, schema, path="$"):
@@ -86,7 +103,7 @@ class GuardCase(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp(prefix="home-", dir=TMPROOT)
         self.work = os.path.realpath(tempfile.mkdtemp(prefix="cgwork-"))  # outside the repo, so its lane is its own name
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("CPU_GUARD_")}
+        self.env = without_slot(os.environ)  # also drops what an in-process test may have left in os.environ
         self.env["CPU_GUARD_HOME"] = self.home
         self.env["CPU_GUARD_POLL"] = self.poll
         self.env["CPU_GUARD_FAKE_LOAD"] = "0"  # the machine's real load must never gate a test; load tests set their own
