@@ -292,6 +292,23 @@ class FailOpen(GuardCase):
             self.assertEqual(r.returncode, 2, bad)
             self.assertIn("a process id", r.stderr)
 
+    def test_a_house_log_that_cannot_open_is_said_out_loud_and_gating_goes_on(self):
+        # before: _NullLog swallowed it (houselog missing, logs folder unusable) and every line was lost in silence
+        with open(os.path.join(self.home, "logs"), "w") as f:
+            f.write("not a folder")
+        h = self.holder()
+        r = self.cli("enter", "--lane", "L", "--holder", str(h.pid))
+        self.assertIn("export CPU_GUARD_TICKET=", r.stdout)  # still gated
+        self.assertIn("house log unavailable", r.stderr)
+        self.assertEqual(len(self.status()["running"]), 1)
+        kit = os.path.join(self.work, "kit")
+        os.makedirs(os.path.join(kit, "bin"))
+        shutil.copy(os.path.join(helpers.ROOT, "bin", "cpu-guard"), os.path.join(kit, "bin", "cpu-guard"))
+        r = subprocess.run([PY, os.path.join(kit, "bin", "cpu-guard"), "pool", "set", "3"], capture_output=True, text=True,
+                           env=dict(os.environ, CPU_GUARD_HOME=os.path.join(self.work, "home2")))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("houselog.py is not beside the CLI", r.stderr)
+
     def test_admin_commands_fail_loudly_with_the_log_path(self):
         blocker = self.write("not-a-dir2", "x")
         r = self.cli("pool", "set", "3", env={"CPU_GUARD_HOME": os.path.join(blocker, "sub")})

@@ -1,10 +1,12 @@
 """cpu-guard procs (PLAN section 9): attribution to the agent, gated vs ungated, kind/gate_rule, schema, errors."""
 import json
 import os
+import shutil
+import subprocess
 import time
 import unittest
 
-from helpers import GuardCase, ROOT, load_cli_module, validate
+from helpers import CLI, GuardCase, PY, ROOT, load_cli_module, validate
 
 cg = load_cli_module()
 
@@ -227,17 +229,31 @@ class Command(GuardCase):
         r = self.cli("procs", env={"CPU_GUARD_FAKE_PS": os.path.join(self.work, "nope.txt")})
         self.assertEqual(r.returncode, 0)
 
-    def test_corrupt_state_does_not_stop_the_snapshot(self):
-        with open(os.path.join(self.home, "state.json"), "w") as f:
-            f.write("{not json")
+    def test_a_source_that_cannot_be_read_is_an_error_never_a_half_snapshot(self):
+        # before: an unreadable line showed every admitted job as ungated, bad rules showed no rule, a failed lsof
+        # showed every agent with no folder; each was logged and the half picture sent as the truth
         env = self.fake(synthetic(), {100: self.work})
-        d = self.snap(env)
-        self.assertEqual(self.agent_gated(d), 0.0)
-        self.assertIn("could not read the line", self.log_text())
-        self.assertTrue(os.path.exists(os.path.join(self.home, "state.json")))  # procs never moves files
+        for name, text, why in (("state.json", "{not json", "state.json"), ("config.json", '{"rules": "oops"}', "rules is not a list")):
+            with open(os.path.join(self.home, name), "w") as f:
+                f.write(text)
+            r = self.cli("procs", "--json", env=env)
+            self.assertEqual(r.returncode, 0)
+            self.assertIn(why, json.loads(r.stdout)["error"])
+            self.assertTrue(os.path.exists(os.path.join(self.home, name)))  # procs never moves files
+            os.rename(os.path.join(self.home, name), os.path.join(self.work, name + ".bad"))
+        r = self.cli("procs", "--json", env=dict(env, CPU_GUARD_FAKE_LSOF=os.path.join(self.work, "no-lsof.txt")))
+        self.assertIn("no-lsof.txt", json.loads(r.stdout)["error"])
 
-    def agent_gated(self, d):
-        return [x for x in d["agents"] if x["claude_pid"] == 100][0]["gated_cpu"]
+    def test_the_classifier_is_the_door_beside_the_cli_or_an_error(self):
+        kit = os.path.join(self.work, "kit")
+        os.makedirs(os.path.join(kit, "bin"))
+        shutil.copy(CLI, os.path.join(kit, "bin", "cpu-guard"))
+        shutil.copytree(os.path.join(ROOT, "lib"), os.path.join(kit, "lib"))
+        cli = os.path.join(kit, "bin", "cpu-guard")
+        env = dict(os.environ, CPU_GUARD_HOME=self.home, CPU_GUARD_DOOR=os.path.join(ROOT, "hooks", "cpu-guard-door.py"))
+        r = subprocess.run([PY, cli, "rule", "ls"], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout)  # before: "(no custom rules)", exit 0
+        self.assertIn("is not beside the CLI", r.stderr)
 
     def test_unreadable_folders_still_give_agents(self):
         env = self.fake(synthetic(), {})

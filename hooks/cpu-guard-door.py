@@ -712,7 +712,7 @@ def run():
         else:
             ctx = ("0 ahead now. You are not in line until you send the gated command; it starts at once. "
                    "Do not retry it once sent.")
-        cli.get_log().info("door: gated lane=%s who=%s ahead=%s label=%r" % (lane, who, line["ahead"] if line else "?", label))
+        cli.info("door: gated lane=%s who=%s ahead=%s label=%r" % (lane, who, line["ahead"] if line else "?", label))
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": reason, "additionalContext": ctx}}
     except Exception as e:

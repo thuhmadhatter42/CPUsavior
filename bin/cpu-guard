@@ -68,51 +68,37 @@ def log_paths():
 # --------------------------------------------------------------------------------------------
 
 
-class _NullLog(object):
-    def info(self, *a, **k):
-        pass
-
-    warning = error = info
-
-
 _LOGS = {}
+HOUSELOG_DIRS = ("cpu-guard-lib", os.path.join("..", "lib"))  # installed: scripts/cpu-guard-lib; repo and app kit: ../lib
 
 
 def _import_houselog():
     here = os.path.dirname(SELF_PATH)
-    for d in (os.path.join(here, "cpu-guard-lib"), os.path.join(here, "..", "lib"), here):
+    for d in (os.path.join(here, x) for x in HOUSELOG_DIRS):
         if os.path.isfile(os.path.join(d, "houselog.py")):
             if d not in sys.path:
                 sys.path.insert(0, d)
             import houselog  # noqa
             return houselog
-    return None
+    raise GuardError("houselog.py is not beside the CLI (looked in %s)" % ", ".join(os.path.join(here, x) for x in HOUSELOG_DIRS))
 
 
 def get_log(name="cpu-guard"):
-    """name: 'cpu-guard' -> logs/cpu-guard.log, 'door-errors' -> logs/door-errors.log."""
+    """The house log (houselog): 'cpu-guard' -> logs/cpu-guard.log, 'door-errors' -> logs/door-errors.log.
+    Raises when it cannot be opened (houselog missing, logs folder not writable)."""
     directory = os.path.join(guard_home(), "logs")
     key = (name, directory)
-    if key in _LOGS:
-        return _LOGS[key]
-    lg = _NullLog()
-    try:
+    if key not in _LOGS:
         hl = _import_houselog()
-        if hl is not None:
-            lgr = logging.getLogger("house." + name)
-            if lgr.handlers and getattr(lgr, "_cg_dir", None) != directory:
-                for h in list(lgr.handlers):
-                    lgr.removeHandler(h)
-                    try:
-                        h.close()
-                    except Exception:
-                        pass
-            lg = hl.setup(name, directory=directory, also_stderr=False)
-            lg._cg_dir = directory
-    except Exception:
-        lg = _NullLog()
-    _LOGS[key] = lg
-    return lg
+        lgr = logging.getLogger("house." + name)
+        if lgr.handlers and getattr(lgr, "_cg_dir", None) != directory:
+            for h in list(lgr.handlers):
+                lgr.removeHandler(h)
+                h.close()
+        lg = hl.setup(name, directory=directory, also_stderr=False)
+        lg._cg_dir = directory
+        _LOGS[key] = lg
+    return _LOGS[key]
 
 
 def reset_logs():
@@ -120,12 +106,23 @@ def reset_logs():
     _LOGS.clear()
 
 
+def _log(level, msg):
+    """The CLI's one way to write a log line. A house log that cannot be opened never changes what the guard
+    does (PLAN section 1: it never blocks a session on its own failure); the line goes to stderr with the cause."""
+    try:
+        lg = get_log()
+    except Exception as e:
+        sys.stderr.write("cpu-guard: %s %s (house log unavailable: %s: %s)\n" % (level.upper(), msg, type(e).__name__, e))
+        return
+    getattr(lg, level)(msg)
+
+
 def info(msg):
-    get_log().info(msg)
+    _log("info", msg)
 
 
 def error(msg):
-    get_log().error(msg)
+    _log("error", msg)
 
 
 # --------------------------------------------------------------------------------------------
@@ -675,11 +672,8 @@ def cmd_enter(args):
         sys.stdout.write("exit %d\n" % code)
         sys.stdout.flush()
         return code
-    except BaseException as e:  # fail open: print nothing, the job runs ungated
-        try:
-            error("enter failed, letting the job through ungated: %s: %s" % (type(e).__name__, e))
-        except Exception:
-            pass
+    except BaseException as e:  # fail open (PLAN section 1): print nothing, the job runs ungated
+        error("enter failed, letting the job through ungated: %s: %s" % (type(e).__name__, e))
         return 0
 
 
@@ -730,11 +724,8 @@ def cmd_run(args, argv):
             run = acquire(resolve_lane(args.lane), args.who or "", args.label or " ".join(argv)[:60], os.getpid())
         except Interrupted as e:
             return 128 + e.signum
-        except BaseException as e:  # fail open
-            try:
-                error("run: guard failed, running ungated: %s: %s" % (type(e).__name__, e))
-            except Exception:
-                pass
+        except BaseException as e:  # fail open (PLAN section 1)
+            error("run: guard failed, running ungated: %s: %s" % (type(e).__name__, e))
             run = None
     env = os.environ.copy()
     cmd = list(argv)
@@ -917,37 +908,27 @@ def cmd_pool(args):
 _DOOR = []
 
 
+DOOR_PATH = os.path.join(os.path.dirname(SELF_PATH), "..", "hooks", "cpu-guard-door.py")  # installed, repo and app kit alike
+
+
 def load_door():
-    """The door hook module, loaded from beside this CLI (installed: ~/.claude/hooks, repo: ../hooks, app kit: same).
-    It holds the one classifier (tokenizer, built-in heavy list, custom rule matching). None if not found."""
-    if _DOOR:
-        return _DOOR[0]
-    here = os.path.dirname(SELF_PATH)
-    cands = [os.environ.get("CPU_GUARD_DOOR"), os.path.join(here, "..", "hooks", "cpu-guard-door.py"), os.path.join(here, "cpu-guard-door.py")]
-    mod = None
-    for c in cands:
-        if c and os.path.isfile(c):
-            try:
-                loader = importlib.machinery.SourceFileLoader("cpu_guard_door", os.path.abspath(c))
-                spec = importlib.util.spec_from_loader("cpu_guard_door", loader)
-                mod = importlib.util.module_from_spec(spec)
-                loader.exec_module(mod)
-                break
-            except Exception as e:
-                error("could not load the door classifier from %s: %s: %s" % (c, type(e).__name__, e))
-                mod = None
-    if mod is None:
-        error("door classifier not found (looked in %s)" % [c for c in cands if c])
-    _DOOR.append(mod)
-    return mod
+    """The door hook module, the one classifier (tokenizer, built-in heavy list, custom rule matching), from
+    ../hooks beside this CLI: ~/.claude/scripts -> ~/.claude/hooks installed, bin -> hooks in the repo and the app's kit.
+    Missing or broken raises: without it no rule can be judged, and saying "no rules" would be a lie."""
+    if not _DOOR:
+        path = os.path.abspath(DOOR_PATH)
+        if not os.path.isfile(path):
+            raise GuardError("the door (cpu-guard-door.py) is not beside the CLI: %s" % path)
+        loader = importlib.machinery.SourceFileLoader("cpu_guard_door", path)
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("cpu_guard_door", loader))
+        loader.exec_module(mod)
+        _DOOR.append(mod)
+    return _DOOR[0]
 
 
 def config_rules(config):
     """The well-formed custom rules in this config (bad ones are skipped and logged)."""
-    door = load_door()
-    if door is None:
-        return []
-    return door.valid_rules(config.get("rules"), lambda m: error("config: " + m))
+    return load_door().valid_rules(config.get("rules"), lambda m: error("config: " + m))
 
 
 def cmd_rule(args):
@@ -1097,16 +1078,12 @@ def read_cwds(pids):
     if not pids:
         return {}
     fake = os.environ.get("CPU_GUARD_FAKE_LSOF")
-    try:
-        if fake:
-            with open(fake) as f:
-                return parse_lsof(f.read())
-        out = subprocess.run([LSOF, "-a", "-d", "cwd", "-Fn", "-p", ",".join(str(p) for p in sorted(pids))],
-                             capture_output=True, text=True, timeout=5)
-        return parse_lsof(out.stdout)  # lsof exits 1 when some pid vanished; the rest is still good
-    except Exception as e:
-        error("procs: lsof failed (%s: %s); folders unknown" % (type(e).__name__, e))
-        return {}
+    if fake:
+        with open(fake) as f:
+            return parse_lsof(f.read())
+    out = subprocess.run([LSOF, "-a", "-d", "cwd", "-Fn", "-p", ",".join(str(p) for p in sorted(pids))],
+                         capture_output=True, text=True, timeout=5)
+    return parse_lsof(out.stdout)  # lsof exits 1 when some pid vanished; the rest is still good
 
 
 _RUNTIME_ARGS = re.compile(r"/claude/versions/|ClaudeCode\.app|modelcontextprotocol|chrome-devtools|(^|[\s/@-])mcp([@\s/.-]|$)|mcp-server|claude-in-chrome")
@@ -1149,18 +1126,13 @@ def classify_proc(door, row, rules):
     """(kind, gate_rule) of one process, else (None, None). Two looks, one matcher (the door's):
     1. its command line through the door's classifier, exactly as the door would see it typed (the Hit names the rule);
     2. a custom rule naming the process itself (its program name, which is what the app's `rule add --comm` names)."""
-    if door is None:
-        return None, None
-    try:
-        _, hits = door.analyze(row["args"], rules)
-        if hits:
-            hit = hits[0][1]
-            return PROC_KIND.get(hit.kind, "build"), hit.gate_rule()
-        r = door.custom_rule(row["name"], row["args"], rules)
-        if r is not None:
-            return "custom", door.gate_rule_name("custom", r)
-    except Exception as e:
-        error("procs: classify failed for pid %s (%s: %s)" % (row["pid"], type(e).__name__, e))
+    _, hits = door.analyze(row["args"], rules)
+    if hits:
+        hit = hits[0][1]
+        return PROC_KIND.get(hit.kind, "build"), hit.gate_rule()
+    r = door.custom_rule(row["name"], row["args"], rules)
+    if r is not None:
+        return "custom", door.gate_rule_name("custom", r)
     return None, None
 
 
@@ -1180,7 +1152,7 @@ def held_tree(rows, running):
     return seen
 
 
-def build_procs(rows, cwds, running, rules, logical, load, lane_for, door=None, at=None):
+def build_procs(rows, cwds, running, rules, logical, load, lane_for, door, at=None):
     """The procs JSON (docs/procs-schema.json) from a parsed ps table. Pure: every source is an argument."""
     by_pid = dict((r["pid"], r) for r in rows)
     agents = dict((r["pid"], r) for r in rows if is_agent_row(r))
@@ -1232,23 +1204,15 @@ def build_procs(rows, cwds, running, rules, logical, load, lane_for, door=None, 
 
 
 def collect_procs():
-    """One live snapshot. Reads state without writing it (the app polls this)."""
+    """One live snapshot. Reads state without writing it (the app polls this). Every source is read or the
+    snapshot is an error (cmd_procs turns it into {"error"}): a half snapshot would show admitted jobs as
+    ungated, or agents with no folder, as if that were the truth."""
     rows = parse_ps(read_ps())
-    agent_pids = [r["pid"] for r in rows if is_agent_row(r)]
-    cwds = read_cwds(agent_pids)
-    running = []
-    try:
-        state = load_state(heal=False)
-        reap(state, quiet=True)
-        running = state["running"]
-    except Exception as e:
-        error("procs: could not read the line (%s: %s); every process counts as ungated" % (type(e).__name__, e))
-    rules = []
-    try:
-        rules = config_rules(load_config(heal=False))
-    except Exception as e:
-        error("procs: could not read config rules (%s: %s)" % (type(e).__name__, e))
-    return build_procs(rows, cwds, running, rules, logical_cpus(), [round(x, 2) for x in load_avg()],
+    cwds = read_cwds([r["pid"] for r in rows if is_agent_row(r)])
+    state = load_state(heal=False)
+    reap(state, quiet=True)
+    rules = config_rules(load_config(heal=False))
+    return build_procs(rows, cwds, state["running"], rules, logical_cpus(), [round(x, 2) for x in load_avg()],
                        derive_lane, load_door())
 
 
@@ -1429,10 +1393,7 @@ def main(argv=None):
     except SystemExit:
         raise
     except BaseException as e:
-        try:
-            error("%s failed: %s: %s" % (args.cmd, type(e).__name__, e))
-        except Exception:
-            pass
+        error("%s failed: %s: %s" % (args.cmd, type(e).__name__, e))
         sys.stderr.write("cpu-guard: %s failed: %s\nLog: %s\n" % (args.cmd, e, log_paths()[0]))
         return 1
     return 0
