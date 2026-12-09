@@ -51,7 +51,8 @@ BIN="$BINDIR/CPUGuard"
 APP="$OUT/app/CPU Savior.app"
 rm -rf "$OUT/app"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN" "$APP/Contents/MacOS/CPU Savior"   # the executable carries the shown name (Activity Monitor); the Swift target stays CPUGuard
-cp "$HERE"/Resources/* "$APP/Contents/Resources/"
+cp "$HERE"/Resources/* "$APP/Contents/Resources/"   # includes AppIcon.icns (the Dock/About/Finder icon, from design/icon/)
+[ -f "$APP/Contents/Resources/AppIcon.icns" ] || die "AppIcon.icns is missing from app/Resources"
 cp "$REPO/VERSION" "$APP/Contents/Resources/VERSION"
 # the Claude Code kit: the repo's own files, one source (install.sh finds bin/ lib/ hooks/ VERSION beside itself)
 KIT="$APP/Contents/Resources/claude-connect"
@@ -71,6 +72,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>CPU Savior</string>
   <key>CFBundleIdentifier</key><string>com.jshriver.cpusavior</string>
   <key>CFBundleExecutable</key><string>CPU Savior</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundleIconName</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.0.0</string>
   <key>CFBundleVersion</key><string>0</string>

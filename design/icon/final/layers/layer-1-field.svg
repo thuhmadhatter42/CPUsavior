@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<title>CPU Savior layer 1: field</title>
+<defs>
+<clipPath id="squircle-clip"><path d="M 628 100 c 103.61 0 155.41 0 194.99 20.16 a 185 185 0 0 1 80.85 80.85 c 20.16 39.57 20.16 91.38 20.16 194.99 L 924 628 c 0 103.61 0 155.41 -20.16 194.99 a 185 185 0 0 1 -80.85 80.85 c -39.57 20.16 -91.38 20.16 -194.99 20.16 L 396 924 c -103.61 0 -155.41 0 -194.99 -20.16 a 185 185 0 0 1 -80.85 -80.85 c -20.16 -39.57 -20.16 -91.38 -20.16 -194.99 L 100 396 c 0 -103.61 0 -155.41 20.16 -194.99 a 185 185 0 0 1 80.85 -80.85 c 39.57 -20.16 91.38 -20.16 194.99 -20.16 Z"/></clipPath>
+<filter id="shadowAmbient" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse"><feGaussianBlur stdDeviation="22"/></filter>
+<filter id="shadowContact" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse"><feGaussianBlur stdDeviation="5"/></filter>
+<filter id="coreBlur" x="-300" y="-300" width="1700" height="1700" filterUnits="userSpaceOnUse"><feGaussianBlur stdDeviation="16"/></filter>
+<filter id="poolBlur" x="-300" y="-300" width="1700" height="1700" filterUnits="userSpaceOnUse"><feGaussianBlur stdDeviation="34"/></filter>
+<filter id="chipDrop" x="-300" y="-300" width="1700" height="1700" filterUnits="userSpaceOnUse"><feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#000" flood-opacity="0.5"/></filter>
+<radialGradient id="fieldG" cx="50%" cy="38%" r="85%"><stop offset="0" stop-color="#2b2b2b"/><stop offset="0.5" stop-color="#1e1e1e"/><stop offset="1" stop-color="#111111"/></radialGradient>
+<linearGradient id="rimG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.36"/><stop offset="0.4" stop-color="#fff" stop-opacity="0.08"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+<linearGradient id="topLightG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.07"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+<linearGradient id="litG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd465"/><stop offset="1" stop-color="#ff9a08"/></linearGradient>
+<linearGradient id="litHotG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe9a8"/><stop offset="1" stop-color="#ffb020"/></linearGradient>
+<linearGradient id="litWarmG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffbe3d"/><stop offset="1" stop-color="#e88400"/></linearGradient>
+<linearGradient id="pkgG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4c4c54"/><stop offset="1" stop-color="#1b1b1f"/></linearGradient>
+<linearGradient id="ihsG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#74757d"/><stop offset="0.45" stop-color="#404046"/><stop offset="1" stop-color="#26262a"/></linearGradient>
+<linearGradient id="pinTop" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d6d7dd"/><stop offset="1" stop-color="#b0b1b9"/></linearGradient>
+<linearGradient id="pinBot" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#d6d7dd"/><stop offset="1" stop-color="#b0b1b9"/></linearGradient>
+<linearGradient id="pinLeft" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#d6d7dd"/><stop offset="1" stop-color="#b0b1b9"/></linearGradient>
+<linearGradient id="pinRight" x1="1" y1="0" x2="0" y2="0"><stop offset="0" stop-color="#d6d7dd"/><stop offset="1" stop-color="#b0b1b9"/></linearGradient>
+<radialGradient id="dieG" cx="50%" cy="40%" r="80%"><stop offset="0" stop-color="#151518"/><stop offset="1" stop-color="#050506"/></radialGradient>
+</defs>
+<g id="field"><rect x="0" y="0" width="1024" height="1024" fill="url(#fieldG)"/></g>
+</svg>
