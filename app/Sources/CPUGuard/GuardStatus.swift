@@ -30,6 +30,8 @@ struct GuardStatus: Decodable, Equatable {
         var waiting: Int = 0
         var id: String { name }
         var doorOpen: Bool { door != "closed" }
+        /// Nothing running and nothing waiting: the popover folds these into one "Idle (n)" row.
+        var isIdle: Bool { running + waiting == 0 }
 
         enum CodingKeys: String, CodingKey { case name, cores, priority, door, running, waiting }
         init(name: String, cores: Int = 4, priority: String = "normal", door: String = "open", running: Int = 0, waiting: Int = 0) {
@@ -116,6 +118,11 @@ struct GuardStatus: Decodable, Equatable {
         lanes = try c.decodeIfPresent([Lane].self, forKey: .lanes) ?? []
         running = try c.decodeIfPresent([RunningJob].self, forKey: .running) ?? []
         queue = try c.decodeIfPresent([WaitingJob].self, forKey: .queue) ?? []
+    }
+
+    /// The popover's split: a lane with any running or waiting job is active, the rest are idle. CLI order kept in both.
+    static func split(_ lanes: [Lane]) -> (active: [Lane], idle: [Lane]) {
+        (lanes.filter { !$0.isIdle }, lanes.filter(\.isIdle))
     }
 
     static func decode(_ data: Data) throws -> GuardStatus {

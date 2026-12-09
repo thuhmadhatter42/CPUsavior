@@ -6,6 +6,7 @@ import SwiftUI
 struct PopoverView: View {
     @ObservedObject var model: GuardModel
     @ObservedObject private var customize = CustomizeCenter.shared
+    @ObservedObject private var idle = IdleLanesState.shared
     var showMenu: () -> Void = {}
     @Environment(\.accent) private var theme
     @State private var contentHeight: CGFloat = 300
@@ -117,7 +118,14 @@ struct PopoverView: View {
             if lanes.isEmpty {
                 Empty(text: model.status == nil ? "No reading yet." : "No lanes yet. One appears with its first job.")
             } else if let store = customize.store("lanes") {
-                ForEach(lanes) { LaneRow(lane: $0, model: model, store: store) }
+                let (active, idleLanes) = GuardStatus.split(lanes)
+                ForEach(active) { LaneRow(lane: $0, model: model, store: store) }
+                if !idleLanes.isEmpty {
+                    IdleLanesRow(count: idleLanes.count, state: idle)
+                    if idle.expanded {
+                        ForEach(idleLanes) { LaneRow(lane: $0, model: model, store: store) }
+                    }
+                }
             }
         }
     }
@@ -256,6 +264,31 @@ struct LaneRow: View {
             }
         }
         .padding(.vertical, 3)
+    }
+}
+
+/// The collapsed "Idle (n)" row under the active lanes. Click to show or hide the idle lanes.
+struct IdleLanesRow: View {
+    let count: Int
+    @ObservedObject var state: IdleLanesState
+    @Environment(\.accent) private var theme
+
+    var body: some View {
+        Button { state.toggle() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: state.expanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .bold)).frame(width: 10)
+                Text("Idle (\(count))").font(.system(size: 12, weight: .semibold))
+                Spacer(minLength: 0)
+            }
+            .foregroundColor(state.expanded ? theme.color : .secondary)
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Idle lanes, \(count)")
+        .accessibilityValue(state.expanded ? "shown" : "hidden")
+        .accessibilityHint("Shows or hides the lanes with nothing running or waiting")
     }
 }
 
