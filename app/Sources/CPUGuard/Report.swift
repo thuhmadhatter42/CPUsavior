@@ -186,7 +186,7 @@ struct ReportSheet: View {
         }
         .padding(18)
         .frame(width: 440)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Look.bg)
     }
 
     func finish(toDesktop: Bool) {

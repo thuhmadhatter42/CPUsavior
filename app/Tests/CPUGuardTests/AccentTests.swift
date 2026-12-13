@@ -17,14 +17,15 @@ final class AccentTests: XCTestCase {
         defaults.removePersistentDomain(forName: suite)
     }
 
-    func testAxiomBlueIsTheDefaultAndAmberStaysAChoice() {
+    func testHouseAmberIsTheDefaultAndAxiomBlueStaysAChoice() {
         let a = AccentSettings(defaults: defaults)
         XCTAssertEqual(a.picked, .house)
         XCTAssertEqual(a.effective, .house)
         XCTAssertFalse(a.clamped)
-        XCTAssertEqual(Accent.house.hex, "#526fff", "Axiom blue, J 2026-12-12")
+        XCTAssertEqual(Accent.house.hex, "#ffb020", "house amber, J 2026-12-12")
         XCTAssertEqual(Accent.amber.hex, "#ffb020")
-        XCTAssertTrue(Accent.presets.contains { $0.accent == .amber })
+        XCTAssertEqual(Accent.axiom.hex, "#526fff")
+        XCTAssertTrue(Accent.presets.contains { $0.accent == .axiom })
         XCTAssertNil(defaults.object(forKey: AccentSettings.key), "nothing saved until the user picks")
     }
 

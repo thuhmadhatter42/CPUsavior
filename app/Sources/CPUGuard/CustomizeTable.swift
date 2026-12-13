@@ -9,8 +9,6 @@ extension CustomizeArea {
         CustomizeField(id: "pool", label: "Pool controls", hint: "The pool stepper and Auto on the main view.", needs: "cores"),
         CustomizeField(id: "load", label: "Load averages", hint: "The Mac's load average over 1, 5 and 15 minutes, labelled."),
         CustomizeField(id: "other", label: "Not from an agent", hint: "Busy processes that no agent started."),
-        CustomizeField(id: "barcpu", label: "CPU in the menu bar", hint: "The CPU percent beside the menu bar icon.", on: true),
-        CustomizeField(id: "barcores", label: "Cores in the menu bar", hint: "Cores in use of the pool beside the menu bar icon.", on: true),
     ])
 
     static let rows = CustomizeArea(id: "rows", title: "Rows", noun: "row", fields: [

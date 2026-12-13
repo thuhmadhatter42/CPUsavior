@@ -293,7 +293,7 @@ every failure -> AppLog -> Report attaches the log
 | group | file | block | one job |
 |---|---|---|---|
 | routing | `CPUGuardApp.swift` | `AppDelegate`, `Ticker` | start the models; one timer drives the guard read and the machine sample at the chosen rate |
-| routing | `CPUGuardApp.swift` | `StatusLabel` | menu bar face: CPU percent and cores in use, each a Display switch |
+| routing | `CPUGuardApp.swift` | `StatusLabel` | menu bar face: only the cores in use / pool, in the accent while a job runs |
 | machine | `MachineStats.swift` | `MachineReader` | the only block that calls host_statistics, sysctl and getifaddrs |
 | machine | `MachineStats.swift` | `CPULoad.between`, `MemoryStats.make`, `NetRate.between`, `MachineText` | ticks to shares, VM pages to Activity Monitor's split, 32-bit counters to rates (wrap-safe), abbreviated text |
 | machine | `MachineModel.swift` | `MachineModel` | keep the last readings; log each source's failure once and its recovery |

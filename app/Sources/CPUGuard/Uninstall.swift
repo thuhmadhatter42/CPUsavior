@@ -190,7 +190,7 @@ struct UninstallSheet: View {
         }
         .padding(18)
         .frame(width: 400)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Look.bg)
     }
 }
 
