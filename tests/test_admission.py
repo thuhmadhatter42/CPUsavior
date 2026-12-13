@@ -194,8 +194,8 @@ class Cleanup(GuardCase):
         z.wait()
 
     def test_another_users_process_is_alive_and_a_gone_pid_is_dead(self):
-        rows = [l.split() for l in subprocess.run(["/bin/ps", "-axo", "pid=,uid="], capture_output=True, text=True).stdout.splitlines()]
-        root = next(int(p) for p, uid in rows if uid == "0" and int(p) > 1)
+        rows = [l.split() for l in subprocess.run(["/bin/ps", "-axo", "pid=,uid=,comm="], capture_output=True, text=True).stdout.splitlines()]
+        root = next(int(p) for p, uid, comm in rows if uid == "0" and comm == "/usr/libexec/logd")
         self.assertEqual(cg.live_pids([root, self.dead_pid(), os.getpid()]), {root, os.getpid()})
         self.assertEqual(cg.live_pids([]), set())
 
