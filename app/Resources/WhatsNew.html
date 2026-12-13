@@ -9,7 +9,8 @@
 <li>One row per agent. Set its cores, priority and door right on its row, even while it runs. A small ! on a running worker means: Changes applied to a worker that is already running will take effect on their next run.</li>
 <li>Job details are off by default (Customize turns them on). Customize has many more options and saved presets.</li>
 <li>Starts at login (Customize to turn off).</li>
-<li>Builds started as <code>bash -c "make"</code> wait at the door too, a running process can be added by hand (<code>cpu-guard adopt</code>), and a finished job no longer holds its cores.</li></ul>
+<li>Builds started as <code>bash -c "make"</code> wait at the door too, a running process can be added by hand (<code>cpu-guard adopt</code>), and a finished job no longer holds its cores.</li>
+<li>On a very busy Mac a waiting job could drop out of line and run anyway. It now keeps its place.</li></ul>
 <h2>0.1.6</h2>
 <ul><li>A job that can start right now shows <b>going in</b> in the line. It used to say "needs cores".</li>
 <li>The <b>Auto</b> button next to the pool keeps its whole label when the popover is squeezed.</li>
