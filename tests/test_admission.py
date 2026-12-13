@@ -200,13 +200,15 @@ class Cleanup(GuardCase):
         self.assertEqual(cg.live_pids([]), set())
 
     def test_a_process_table_that_cannot_be_read_is_an_error_never_a_guess(self):
-        saved = cg.PS
-        cg.PS = "/nonexistent/ps"
+        saved = cg.LIBPROC, list(cg._LIBPROC)
+        cg.LIBPROC = "/nonexistent/libproc.dylib"
+        del cg._LIBPROC[:]
         try:
             with self.assertRaises(cg.GuardError):
                 cg.live_pids([os.getpid()])
         finally:
-            cg.PS = saved
+            cg.LIBPROC = saved[0]
+            cg._LIBPROC[:] = saved[1]
 
     def test_every_status_read_reaps_a_dead_holder(self):
         h = self.holder()

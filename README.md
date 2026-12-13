@@ -85,10 +85,12 @@ must not retry.
 - **Rule:** one job per lane at a time. Order of service = priority, then arrival. The first waiting
   job whose lane is free is the head; it goes in when free cores >= its lane's cores. If it does
   not fit, nobody behind it jumps ahead. Dead holders and waiters are cleared on every pass, every
-  `status` read included. Liveness is one `ps -o pid=,stat= -p <pids>` call (`live_pids`): a zombie
-  (exited, not yet waited for, which a signal-0 probe calls alive) is dead, and another user's process
-  (where a signal-0 probe gets EPERM, as in a sandbox) is alive. A process table that cannot be read is an
-  error, never a guess. Setting changes apply to the next admission only.
+  `status` read included. Liveness is read in-process from the kernel's process table (`live_pids`:
+  libproc `proc_pidinfo`, short BSD info, no `ps` spawned while the lock is held): a zombie (exited, not
+  yet waited for, which a signal-0 probe calls alive) is dead, and another user's process (where a
+  signal-0 probe gets EPERM, as in a sandbox) is alive. A process table that cannot be read is an
+  error, never a guess. It used to be a `ps` call with a 5 s timeout under the lock; at load ~180
+  it timed out, the waiter failed open and ran ungated, out of line and over the pool. Setting changes apply to the next admission only.
 - **Adopt**: `cpu-guard adopt PID --lane L [--label T]` puts an already-running process (an agent build the
   door missed) under lane L: it holds the lane's cores against the pool until it ends (reaped like any
   holder) or `leave --ticket`. It is never paused, stopped or killed. Refused: a process that is not running,
@@ -113,7 +115,7 @@ Views: `status` -> `snapshot` (`cpu_reading`, `reap`, `wait_reasons`) -> JSON / 
 | gate | bin/cpu-guard | `load_gate_mode`, `busy_limit`, `gate_busy` | the optional load gate: off / auto / set, the busy % it waits under |
 | meter | bin/cpu-guard | `cpu_ticks`, `cpu_reading`, `cpu_busy` | the one CPU reading (host_statistics, 0.25 s window) |
 | admission | bin/cpu-guard | `blocked_by`, `pick_head`, `wait_reasons`, `ahead_of` | who goes in next, and why the rest wait |
-| liveness | bin/cpu-guard | `live_pids`, `reap` | which recorded pids are alive (ps; zombie = dead); drop dead holders |
+| liveness | bin/cpu-guard | `libproc`, `live_pids`, `reap` | which recorded pids are alive (libproc, in-process; zombie = dead); drop dead holders |
 | lanes | bin/cpu-guard | `ensure_lane`, `lane_cfg`, `lane_need` | a lane's settings; create it with defaults |
 | slots | bin/cpu-guard | `acquire`, `running_entry`, `drop_ticket`, `tell` | wait in line, admit, release; stderr that cannot end the wait |
 | admin | bin/cpu-guard | `cmd_lane`, `cmd_pool`, `cmd_adopt` | lane set (records changes to a running lane), pool / reserve / load gate, adopt |

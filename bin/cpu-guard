@@ -464,21 +464,37 @@ def ahead_of(config, state, entry, pool, busy=None):
     return idx + (1 if why and why != "load" else 0)
 
 
+LIBPROC = "/usr/lib/libproc.dylib"
+PROC_PIDT_SHORTBSDINFO, SHORTBSDINFO_WORDS, SZOMB = 13, 16, 5
+_LIBPROC = []
+
+
+def libproc():
+    if not _LIBPROC:
+        try:
+            lib = ctypes.CDLL(LIBPROC, use_errno=True)
+        except OSError as e:
+            raise GuardError("the process table could not be read: %s" % e)
+        lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+        lib.proc_pidinfo.restype = ctypes.c_int
+        _LIBPROC.append(lib)
+    return _LIBPROC[0]
+
+
 def live_pids(pids):
-    pids = sorted(set(pids))
-    if not pids:
-        return set()
-    try:
-        r = subprocess.run([PS, "-o", "pid=,stat=", "-p", ",".join(str(p) for p in pids)], capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError) as e:
-        raise GuardError("the process table could not be read: %s: %s" % (type(e).__name__, e))
-    if r.returncode != 0 and r.stderr.strip():
-        raise GuardError("the process table could not be read: %s" % r.stderr.strip()[:200])
+    lib = libproc()
     alive = set()
-    for line in r.stdout.splitlines():
-        parts = line.split()
-        if len(parts) == 2 and parts[0].isdigit() and not parts[1].startswith("Z"):
-            alive.add(int(parts[0]))
+    for pid in sorted(set(pids)):
+        buf = (ctypes.c_uint32 * SHORTBSDINFO_WORDS)()
+        ctypes.set_errno(0)
+        n = lib.proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, buf, ctypes.sizeof(buf))
+        if n == ctypes.sizeof(buf):
+            if buf[3] != SZOMB:
+                alive.add(pid)
+            continue
+        err = ctypes.get_errno()
+        if n != 0 or err != errno.ESRCH:
+            raise GuardError("the process table could not be read for pid %d: returned %d, %s" % (pid, n, os.strerror(err)))
     return alive
 
 
