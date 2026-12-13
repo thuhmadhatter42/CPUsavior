@@ -2,36 +2,20 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
-// The house Customize control (house-kit). J 2026-12-01: "the customization is SICKKK ... that needs to go in the house kit."
-// His rule: screens start bare. The user adds fields, columns and buttons himself, so everything on screen has a reason he
-// remembers. Nothing he turned off comes back on its own. His model is axiom.trade.
-// Lifted from Loops Activator (macos/Activator: RowPrefs.swift, CustomizeView.swift, LOOPS-MAC-0.1.10) and the Loops iPhone app
-// (ios/Loops/Agents/AgentsPrefs.swift, LOOPS-IOS-0.1.17), made general: the areas and their fields live in the per-app
-// CustomizeTable.swift, and where the choices are kept is a parameter (CustomizeConfig.backend()).
-//
-// The pattern: one Customize sheet with a rail of the app's areas; presets 1 / 2 / 3; a live preview drawn by the app; a strip of
-// every field (click to show or hide, drag the ⠿ ones to reorder, or right-click > Move); one switch per field with one plain
-// sentence (a dependent one greys out and says what it needs); a reset arrow. No Save button: every change shows at once.
-// A round sliders button per area opens it, with a dot while that area differs from its default.
-// Storage keeps, per area: presets p1/p2/p3, and in each ONLY the switches the user touched, as explicit on/off. A field he
-// turned off stays off when the app's default changes later. The same shape as the web module and house_prefs.py.
-// Errors: every failed read or save is one AppLog line ("customize"), and the sheet says it in words.
 
-/// One thing an area can show.
 struct CustomizeField: Identifiable, Hashable, Sendable {
-    let id: String              // short lowercase name, stored as the switch's key
-    let label: String           // what the user sees on screen, never an API name
-    let hint: String            // ONE plain sentence: what it shows
-    var on = false              // shown by default. Keep most off: screens start bare
-    var movable = false         // the user can drag it to a new place
-    var needs: String? = nil    // another field's id: off (greyed) while that one is off
+    let id: String
+    let label: String
+    let hint: String
+    var on = false
+    var movable = false
+    var needs: String? = nil
 }
 
-/// One area of the app with its own fields (a list's rows, a card, a toolbar).
 struct CustomizeArea: Identifiable, Hashable, Sendable {
-    let id: String              // the view key in storage (short lowercase)
-    let title: String           // "Takes": the rail and the sheet's head say "Customize Takes"
-    var noun = "row"            // "Show on each <noun>."
+    let id: String
+    let title: String
+    var noun = "row"
     var resetLabel = "Reset to default"
     let fields: [CustomizeField]
 
@@ -40,7 +24,6 @@ struct CustomizeArea: Identifiable, Hashable, Sendable {
 
     func field(_ id: String) -> CustomizeField? { fields.first { $0.id == id } }
 
-    /// What is wrong with this table entry, in words ([] = nothing). The tests run it over CustomizeArea.all.
     var problems: [String] {
         var out: [String] = []
         if !Self.validName(id) { out.append("\(id): an area id is a short lowercase name") }
@@ -59,7 +42,6 @@ struct CustomizeArea: Identifiable, Hashable, Sendable {
     }
 }
 
-/// One area's saved choices: which preset is lit, and per preset the touched switches and the order of the movable fields.
 struct CustomizeEntry: Equatable, Sendable {
     static let presets = ["p1", "p2", "p3"]
     static let maxFields = 40
@@ -74,10 +56,8 @@ struct CustomizeEntry: Equatable, Sendable {
 
     var fields: [String: Bool] { saved[active]?.fields ?? [:] }
     var order: [String] { saved[active]?.order ?? [] }
-    /// The lit preset has anything in it (the reset arrow is live).
     var presetTouched: Bool { !fields.isEmpty || !order.isEmpty }
 
-    /// The same rules as house_prefs.py `apply` and customize.js `applyChange`.
     func applying(_ change: CustomizeChange) throws -> CustomizeEntry {
         var e = self
         var p = e.saved[e.active] ?? Preset()
@@ -102,8 +82,6 @@ struct CustomizeEntry: Equatable, Sendable {
         return e
     }
 
-    /// From the server's answer or the local store: `{active, presets: {p1: {fields, order}, ...}}`, or the flat
-    /// `{active, fields, order}` a server sends for the lit preset only. Junk is dropped, never thrown.
     static func decode(_ o: [String: Any]) -> CustomizeEntry {
         var e = CustomizeEntry()
         if let a = o["active"] as? String, presets.contains(a) { e.active = a }
@@ -132,7 +110,6 @@ struct CustomizeEntry: Equatable, Sendable {
     }
 }
 
-/// One change the sheet makes. Its JSON body is the house_prefs.py contract.
 enum CustomizeChange: Equatable, Sendable {
     case fields([String: Bool]), order([String]), preset(String), reset
 
@@ -160,15 +137,13 @@ enum CustomizeError: Error, CustomStringConvertible, Equatable {
     var description: String { switch self { case .refused(let s), .server(let s): return s } }
 }
 
-// MARK: - where the choices are kept (CustomizeConfig.backend() picks one)
 
 protocol CustomizeBackend: Sendable {
     func load(_ view: String) async throws -> CustomizeEntry
     func save(_ view: String, _ change: CustomizeChange) async throws -> CustomizeEntry
 }
 
-/// This Mac only: UserDefaults "customize.<view>", JSON.
-final class LocalCustomizeBackend: CustomizeBackend, @unchecked Sendable {   // UserDefaults is thread-safe
+final class LocalCustomizeBackend: CustomizeBackend, @unchecked Sendable {
     private let defaults: UserDefaults
     private let lock = NSLock()
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
@@ -195,10 +170,8 @@ final class LocalCustomizeBackend: CustomizeBackend, @unchecked Sendable {   // 
     }
 }
 
-/// The app's server (modules/customize/server/house_prefs.py): every device shows the same.
-/// GET <base>/<view>, POST <base>/<view> with the change. `headers` adds the sign-in header ({ await HouseSignIn.shared.authHeaders }).
 struct ServerCustomizeBackend: CustomizeBackend {
-    let base: URL                                   // https://<host>/api/prefs
+    let base: URL
     var headers: @Sendable () async -> [String: String] = { [:] }
     var send: @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) }
 
@@ -227,10 +200,7 @@ struct ServerCustomizeBackend: CustomizeBackend {
     }
 }
 
-// MARK: - one area's choices on screen
 
-/// The one owner of an area's choices in the app: reads the store, applies every change at once, then saves it. A failed read
-/// or save is one AppLog line; the area falls back to the last answer the store gave, else the defaults, and `problem` says so.
 @MainActor
 final class CustomizeStore: ObservableObject, Identifiable {
     let area: CustomizeArea
@@ -245,7 +215,6 @@ final class CustomizeStore: ObservableObject, Identifiable {
         self.backend = backend
     }
 
-    /// Is this field shown now. A field that needs another is off while that one is off.
     func shows(_ id: String) -> Bool { shows(id, in: entry) }
     private func shows(_ id: String, in e: CustomizeEntry, depth: Int = 0) -> Bool {
         guard let f = area.field(id) else { return false }
@@ -253,7 +222,6 @@ final class CustomizeStore: ObservableObject, Identifiable {
         return e.fields[id] ?? f.on
     }
 
-    /// The movable fields in the user's order, then any he never placed, in their table order.
     var order: [String] { order(in: entry) }
     private func order(in e: CustomizeEntry) -> [String] {
         let movable = area.fields.filter(\.movable).map(\.id)
@@ -262,7 +230,6 @@ final class CustomizeStore: ObservableObject, Identifiable {
         return out + movable.filter { !out.contains($0) }
     }
 
-    /// Anything differs from the bare default: the button's dot.
     var differsFromDefault: Bool {
         let bare = CustomizeEntry()
         return entry.active != "p1" || area.fields.contains { shows($0.id) != shows($0.id, in: bare) } || order != order(in: bare)
@@ -285,7 +252,12 @@ final class CustomizeStore: ObservableObject, Identifiable {
     func choosePreset(_ p: String) async { guard p != entry.active else { return }; await send(.preset(p)) }
     func reset() async { await send(.reset) }
 
-    /// Moves movable field `id` to just before `target` (nil = the end).
+    func restore(_ p: CustomizeEntry.Preset) async {
+        await send(.reset)
+        if !p.fields.isEmpty { await send(.fields(p.fields)) }
+        if !p.order.isEmpty { await send(.order(p.order)) }
+    }
+
     func move(_ id: String, before target: String?) async {
         var ids = order.filter { $0 != id }
         guard order.contains(id) else { return }
@@ -294,7 +266,6 @@ final class CustomizeStore: ObservableObject, Identifiable {
         await send(.order(ids))
     }
 
-    /// One step left (-1) or right (+1): the right-click menu's Move, and the keyboard's way.
     func nudge(_ id: String, by step: Int) async {
         var ids = order
         guard let i = ids.firstIndex(of: id), ids.indices.contains(i + step) else { return }
@@ -302,7 +273,6 @@ final class CustomizeStore: ObservableObject, Identifiable {
         await send(.order(ids))
     }
 
-    /// Shows the change at once (no Save button), then saves it; the store's answer is what stays.
     private func send(_ change: CustomizeChange) async {
         let before = entry
         do { entry = try entry.applying(change) } catch { fail(change.words, error); return }
@@ -326,7 +296,6 @@ final class CustomizeStore: ObservableObject, Identifiable {
     }
 }
 
-/// Every area of the app, and which one the sheet shows.
 @MainActor
 final class CustomizeCenter: ObservableObject {
     static let shared = CustomizeCenter(areas: CustomizeArea.all, backend: CustomizeConfig.backend())
@@ -350,12 +319,11 @@ final class CustomizeCenter: ObservableObject {
     func refreshAll() async { for s in stores { await s.refresh() } }
 }
 
-// MARK: - the sheet
 
 struct CustomizeSheet: View {
     @ObservedObject var center: CustomizeCenter
-    /// The app draws one real row of the area from the store's choices (nil = no preview for that area).
     var preview: (CustomizeStore) -> AnyView? = { _ in nil }
+    var extra: (CustomizeStore) -> AnyView? = { _ in nil }
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -371,7 +339,7 @@ struct CustomizeSheet: View {
                 .background(Color.black.opacity(0.18))
             }
             if let s = center.openArea.flatMap(center.store) {
-                CustomizeAreaPane(store: s, preview: preview(s)) { center.close() }
+                CustomizeAreaPane(store: s, preview: preview(s), extra: extra(s)) { center.close() }
                     .id(s.id)
             }
         }
@@ -402,10 +370,10 @@ private struct RailItem: View {
     }
 }
 
-/// One area in the sheet: head, presets, preview, the strip, the switches, the reset.
 struct CustomizeAreaPane: View {
     @ObservedObject var store: CustomizeStore
     var preview: AnyView?
+    var extra: AnyView?
     var close: () -> Void = {}
     @Environment(\.accent) private var theme
     @State private var dragging: String?
@@ -425,6 +393,7 @@ struct CustomizeAreaPane: View {
                             .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.25)))
                             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.1)))
                     }
+                    if let extra { extra }
                     strip
                     switches
                     if let p = store.problem {
@@ -485,7 +454,6 @@ struct CustomizeAreaPane: View {
         }
     }
 
-    /// Every field as a chip, lit = shown: the fixed ones first, then the movable ones in the user's order.
     private var strip: some View {
         VStack(alignment: .leading, spacing: 6) {
             caption("Fields", "Click to show or hide. Drag ⠿ to reorder.")
@@ -561,8 +529,6 @@ struct CustomizeAreaPane: View {
     }
 }
 
-/// The round sliders button for an area. Put it beside the area's other controls (top right of a list).
-/// Carries a dot in the accent while that area differs from its default.
 struct CustomizeButton: View {
     let area: String
     @ObservedObject private var center = CustomizeCenter.shared
@@ -584,14 +550,13 @@ struct CustomizeButtonFace: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: "slider.horizontal.3")
-                .font(.system(size: 12, weight: .medium))
-                .frame(width: 26, height: 26)
-                .background(Circle().fill(Color.white.opacity(0.04)))
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.14)))
+                .font(.system(size: 12, weight: .regular))
+                .foregroundColor(.secondary)
+                .frame(width: 24, height: 24)
                 .overlay(alignment: .topTrailing) {
-                    if store.differsFromDefault { Circle().fill(theme.color).frame(width: 6, height: 6).offset(x: -2, y: 2) }
+                    if store.differsFromDefault { Circle().fill(theme.color).frame(width: 5, height: 5).offset(x: -2, y: 3) }
                 }
-                .contentShape(Circle())
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help("Customize \(store.area.title).")
@@ -601,21 +566,21 @@ struct CustomizeButtonFace: View {
 }
 
 extension View {
-    /// Put this on the main window's root view: the Customize sheet is its sheet, and every area's choices are read at launch.
-    /// `preview` draws one real row of an area from its store (return nil for none).
-    func customizeSheet(preview: @escaping (CustomizeStore) -> AnyView? = { _ in nil }) -> some View {
-        modifier(CustomizeSheetModifier(preview: preview))
+    func customizeSheet(preview: @escaping (CustomizeStore) -> AnyView? = { _ in nil },
+                        extra: @escaping (CustomizeStore) -> AnyView? = { _ in nil }) -> some View {
+        modifier(CustomizeSheetModifier(preview: preview, extra: extra))
     }
 }
 
 private struct CustomizeSheetModifier: ViewModifier {
     @ObservedObject private var center = CustomizeCenter.shared
     let preview: (CustomizeStore) -> AnyView?
+    let extra: (CustomizeStore) -> AnyView?
 
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: Binding(get: { center.openArea != nil }, set: { if !$0 { center.close() } })) {
-                CustomizeSheet(center: center, preview: preview).accentRoot()
+                CustomizeSheet(center: center, preview: preview, extra: extra).accentRoot()
             }
             .task { await center.refreshAll() }
     }

@@ -223,6 +223,45 @@ app/scripts/publish.sh                 # draft release -> checks names/sizes/dig
 - A copy installed by this .pkg updates; a copy dragged into a folder (its Autoupdate helper owned by a user, not root) is
   refused by Sparkle for package updates (`Autoupdate/SUInstaller.m`). Install from the .pkg.
 
+## The app's session map
+
+Signal path:
+
+```
+Ticker (CPUGuardApp.swift; every 1, 2 or 5 s from AppPrefs)
+  -> GuardModel.refresh -> GuardCLI -> Runner -> cpu-guard status --json -> GuardStatus
+  -> MachineModel.sample -> MachineReader (host_statistics CPU ticks, host_statistics64 VM, sysctl vm.swapusage and
+     kern.memorystatus_vm_pressure_level, getifaddrs byte counters) -> CPULoad / MemoryStats / NetRate
+AgentsModel (own 3 s clock) -> cpu-guard procs --json -> ProcsSnapshot -> HotTracker
+GuardStatus + ProcsSnapshot -> WorkRows.build (one row per lane: its running job, its waiting jobs, its agents;
+  idle lanes go to Lanes and pool) -> PopoverView (Header, RingsStrip, GuardStrip, WorkRowView or LanesPanel, Footer)
+LaneControls / PoolRow -> GuardModel.setCores|setPriority|setDoor|setPool -> cpu-guard lane set | pool set|auto -> read back
+Customize sheet (CustomizeTable areas, CustomizePanes previews and extras) -> CustomizeStore (UserDefaults) -> every view
+  behaviour.login -> LoginItem (SMAppService.mainApp, macOS 13+)
+every failure -> AppLog -> Report attaches the log
+```
+
+| group | file | block | one job |
+|---|---|---|---|
+| routing | `CPUGuardApp.swift` | `AppDelegate`, `Ticker` | start the models; one timer drives the guard read and the machine sample at the chosen rate |
+| routing | `CPUGuardApp.swift` | `StatusLabel` | menu bar face: CPU percent and cores in use, each a Display switch |
+| machine | `MachineStats.swift` | `MachineReader` | the only block that calls host_statistics, sysctl and getifaddrs |
+| machine | `MachineStats.swift` | `CPULoad.between`, `MemoryStats.make`, `NetRate.between`, `MachineText` | ticks to shares, VM pages to Activity Monitor's split, 32-bit counters to rates (wrap-safe), abbreviated text |
+| machine | `MachineModel.swift` | `MachineModel` | keep the last readings; log each source's failure once and its recovery |
+| rows | `WorkRows.swift` | `WorkRows.build` | status + agents -> one row per lane, idle lanes apart |
+| rows | `WorkRows.swift` | `WorkRows.changedSinceStart` | a running job's cores differ from what its lane would give now (lane cores capped at the pool) |
+| view | `PopoverView.swift` | `PopoverView`, `Header`, `GuardStrip`, `Footer`, `PresetChips` | the popover's frame, 380 pt, Axiom layout |
+| view | `Rings.swift` | `RingsStrip`, `RingGauge`, `MemoryDetail`, `CPUDetail`, `NetworkDetail`, `HoverCard` | the three rings, their hover details, the one hover mechanism |
+| view | `WorkRowView.swift` | `WorkRowView`, `LaneControls`, `CoreStepper`, `PriorityMenu`, `DoorButton`, `ChangedBadge`, `LanesPanel`, `PoolRow` | one lane's row with its settings on it; idle lanes and the pool behind the footer |
+| view | `AgentsView.swift` | `AgentDetails`, `HotBadge`, `OtherRow`, `StaleNote`, `PoolAutoButton` | an agent's process groups and Gate this; busy processes no agent started |
+| look | `Look.swift` | `Look` | the Axiom palette, type helpers and the one pill shape |
+| prefs | `Prefs.swift` | `AppPrefs`, `Ring`, `RingTint` | refresh rate and ring colours, saved; pressure colours |
+| prefs | `Presets.swift` | `NamedPresets` | save, load and delete named presets of every area, accent, ring colours and refresh |
+| prefs | `LoginItem.swift` | `LoginItem` | start at login through SMAppService.mainApp |
+| customize | `CustomizeTable.swift` | `CustomizeArea.display/rows/colors/behaviour/presets` | what each Customize area can switch, defaults minimal |
+| customize | `CustomizePanes.swift` | `CustomizePanes`, `ColorsPane`, `BehaviourPane`, `PresetsPane` | each area's live preview and its non-switch controls |
+| customize | `Customize.swift` | `CustomizeStore.restore`, `CustomizeSheet.extra` | house kit, extended: put back a preset's switches; draw an area's extra controls |
+
 ## Tests
 
 `sh tests/run-all.sh` runs everything under each Python it finds (3.9 and the newest), prints

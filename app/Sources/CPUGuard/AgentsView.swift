@@ -1,116 +1,38 @@
 import SwiftUI
 
-// THE AGENTS SECTION: every Claude session's processes, linked to it (cpu-guard procs --json), most CPU first.
-// A hot agent (ungated CPU over its lane's cores for 30 s) gets a red HOT badge (Look.alarm) and one line naming what
-// runs outside the line, plus "Gate this" when no rule would gate it. Gate this only asks the CLI to make FUTURE runs wait
-// (`rule add`); nothing here pauses, stops or kills a process.
-
-struct AgentsSection: View {
-    @ObservedObject var agents: AgentsModel
-    @ObservedObject var store: CustomizeStore
-    let gate: (GateRequest) -> Void
-    @State private var open: Set<Int> = []
-    @State private var otherOpen = false
-
-    var body: some View {
-        let list = agents.agents
-        VStack(alignment: .leading, spacing: 6) {
-            SectionHead(title: "AGENTS", count: list.count, area: "agents")
-            if agents.unsupported {
-                Empty(text: "This cpu-guard has no process view. Connect to Claude Code to update it.")
-            } else if let s = agents.snapshot {
-                if list.isEmpty { Empty(text: "No agents running.") }
-                ForEach(list) { a in
-                    AgentRow(agent: a, hot: agents.hot.contains(a.id), advice: agents.hot.contains(a.id) ? agents.advice(a) : nil,
-                             laneCores: agents.laneCores(a.lane), gating: agents.advice(a).map { agents.gating.contains($0.comm) } ?? false,
-                             gateError: agents.advice(a).flatMap { agents.gateError[$0.comm] },
-                             expanded: open.contains(a.id), store: store,
-                             toggle: { if open.contains(a.id) { open.remove(a.id) } else { open.insert(a.id) } },
-                             gate: gate)
-                }
-                if !s.other.isEmpty, let parts = CustomizeCenter.shared.store("popover") {
-                    CustomizePart(store: parts, id: "other") { OtherRow(other: s.other, expanded: otherOpen) { otherOpen.toggle() } }
-                }
-                if let e = agents.error { StaleNote(error: e) }
-            } else if let e = agents.error {
-                StaleNote(error: e)
-            } else {
-                Empty(text: "No reading yet.")
-            }
-        }
-    }
-}
-
-/// One agent. Click the row to show its biggest process groups.
-struct AgentRow: View {
+struct AgentDetails: View {
     let agent: ProcsSnapshot.Agent
     let hot: Bool
     let advice: HotAdvice?
-    let laneCores: Int?
     var gating = false
     var gateError: String?
-    let expanded: Bool
-    @ObservedObject var store: CustomizeStore
-    var toggle: () -> Void = {}
     var gate: (GateRequest) -> Void = { _ in }
-    @Environment(\.accent) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Button(action: toggle) { head }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(agent.name), \(ProcText.cores(agent.cpu))\(hot ? ", hot" : "")")
-                .accessibilityValue(expanded ? "processes shown" : "processes hidden")
-                .tip(HouseTips.agent)
-            if hot { hotLine.padding(.leading, 18) }        // under the name: chevron 10 + spacing 8
-            if expanded { groups.padding(.leading, 18) }
-        }
-        .padding(.vertical, 2)
-    }
-
-    private var head: some View {
-        HStack(spacing: 8) {
-            Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                .font(.system(size: 9, weight: .bold)).frame(width: 10)
-                .foregroundColor(expanded ? theme.color : .secondary)
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
-                    Text(agent.name).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                    if hot { HotBadge() }
-                }
-                if store.shows("folder") {
-                    let tail = ProcText.tail(agent.folder)
-                    if !tail.isEmpty {
-                        Text(tail).font(.system(size: 10, design: .monospaced)).foregroundColor(.secondary)
-                            .lineLimit(1).truncationMode(.head)
+            if hot { hotLine }
+            if agent.top.isEmpty { Empty(text: "No process groups in this reading.") }
+            ForEach(Array(agent.top.sorted { $0.cpu > $1.cpu }.prefix(6).enumerated()), id: \.offset) { _, g in
+                HStack(spacing: 8) {
+                    Text("\(g.count)×").font(Look.number(11)).foregroundColor(Look.dim).frame(width: 30, alignment: .trailing)
+                    Text(g.comm).font(Look.font(11)).foregroundColor(Look.label).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    if let k = g.kind, !k.isEmpty {
+                        Text(k).font(Look.font(10)).foregroundColor(Look.dim)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(Look.pill.fill(Look.control))
                     }
+                    Text(ProcText.cores(g.cpu)).font(Look.number(11)).foregroundColor(Look.dim).frame(minWidth: 62, alignment: .trailing)
                 }
+                .accessibilityElement(children: .combine)
             }
-            Spacer(minLength: 4)
-            ForEach(store.order.filter(store.shows), id: \.self) { id in
-                fact(id)
-            }
-        }
-        .contentShape(Rectangle())
-    }
-
-    @ViewBuilder private func fact(_ id: String) -> some View {
-        switch id {
-        case "cpu":
-            Text(ProcText.cores(agent.cpu))
-                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundColor(hot ? Look.alarm : .primary)
-                .tip(HouseTips.agentCPU(outside: agent.ungatedCPU, inside: agent.gatedCPU, laneCores: laneCores))
-        case "memory": Fact(text: ProcText.memory(agent.rssMB))
-        case "procs": Fact(text: "\(agent.procs) procs")
-        default: EmptyView()
         }
     }
 
     @ViewBuilder private var hotLine: some View {
         if let a = advice {
             VStack(alignment: .leading, spacing: 4) {
-                Text(a.line).font(.system(size: 12, weight: .medium)).foregroundColor(Look.alarm).lineLimit(2)
+                Text(a.line).font(Look.font(11, .medium)).foregroundColor(Look.alarm).lineLimit(2)
                 HStack(spacing: 8) {
                     if a.action == .gate {
                         Button(gating ? "Gating…" : "Gate this") { gate(GateRequest(agent: agent, advice: a)) }
@@ -119,39 +41,15 @@ struct AgentRow: View {
                             .tip(HouseTips.gateThis)
                     }
                     Text(gateError.map { "Not gated: \($0)" } ?? a.note)
-                        .font(.system(size: 11)).foregroundColor(gateError == nil ? .secondary : Look.alarm).lineLimit(2)
+                        .font(Look.font(11)).foregroundColor(gateError == nil ? Look.dim : Look.alarm).lineLimit(2)
                 }
             }
         } else {
-            Text("\(ProcText.cores(agent.ungatedCPU)) outside the line")
-                .font(.system(size: 12, weight: .medium)).foregroundColor(Look.alarm)
-        }
-    }
-
-    private var groups: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            if agent.top.isEmpty { Empty(text: "No process groups in this reading.") }
-            ForEach(Array(agent.top.sorted { $0.cpu > $1.cpu }.prefix(6).enumerated()), id: \.offset) { _, g in
-                HStack(spacing: 8) {
-                    Text("\(g.count) ×").font(.system(size: 11, design: .monospaced)).foregroundColor(.secondary)
-                        .frame(width: 36, alignment: .trailing)
-                    Text(g.comm).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    if let k = g.kind, !k.isEmpty {
-                        Text(k).font(.system(size: 10, weight: .semibold)).foregroundColor(.secondary)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(Look.pill.fill(Color.white.opacity(0.06)))
-                    }
-                    Text(ProcText.cores(g.cpu)).font(.system(size: 11, design: .monospaced)).foregroundColor(.secondary)
-                        .frame(minWidth: 70, alignment: .trailing)
-                }
-                .accessibilityElement(children: .combine)
-            }
+            Text("\(ProcText.cores(agent.ungatedCPU)) outside the line").font(Look.font(11, .medium)).foregroundColor(Look.alarm)
         }
     }
 }
 
-/// The red "HOT" chip beside a hot agent's name (Look.alarm: never the accent, which means "running").
 struct HotBadge: View {
     var body: some View {
         Text("HOT")
@@ -164,26 +62,23 @@ struct HotBadge: View {
     }
 }
 
-/// The collapsed "Not from an agent" row: busy processes no Claude session started.
 struct OtherRow: View {
     let other: [ProcsSnapshot.Other]
     let expanded: Bool
     let toggle: () -> Void
-    @Environment(\.accent) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Button(action: toggle) {
                 HStack(spacing: 8) {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .bold)).frame(width: 10)
-                    Text("Not from an agent (\(other.count))").font(.system(size: 12, weight: .semibold))
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 8, weight: .bold)).frame(width: 7)
+                    Text("Not from an agent").font(Look.font(12, .medium))
+                    Text("\(other.count)").font(Look.number(11)).foregroundColor(Look.dim)
                     Spacer(minLength: 4)
-                    Text(ProcText.cores(other.reduce(0) { $0 + $1.cpu }))
-                        .font(.system(size: 11, design: .monospaced))
+                    Text(String(format: "%.1f", other.reduce(0) { $0 + $1.cpu } / 100)).font(Look.number(11, .medium))
                 }
-                .foregroundColor(expanded ? theme.color : .secondary)
-                .padding(.vertical, 3)
+                .foregroundColor(Look.label)
+                .frame(height: 28)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -192,21 +87,22 @@ struct OtherRow: View {
             if expanded {
                 ForEach(other.sorted { $0.cpu > $1.cpu }) { p in
                     HStack(spacing: 8) {
-                        Text(p.comm).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
+                        Text(p.comm).font(Look.font(11)).foregroundColor(Look.label).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 4)
-                        Text(ProcText.memory(p.rssMB)).font(.system(size: 11, design: .monospaced)).foregroundColor(.secondary)
-                        Text(ProcText.cores(p.cpu)).font(.system(size: 11, design: .monospaced)).foregroundColor(.secondary)
-                            .frame(minWidth: 70, alignment: .trailing)
+                        Text(ProcText.memory(p.rssMB)).font(Look.number(11)).foregroundColor(Look.dim)
+                        Text(ProcText.cores(p.cpu)).font(Look.number(11)).foregroundColor(Look.dim).frame(minWidth: 62, alignment: .trailing)
                     }
-                    .padding(.leading, 18)
+                    .padding(.leading, 15)
                     .accessibilityElement(children: .combine)
                 }
+                .padding(.bottom, 6)
             }
         }
+        .padding(.horizontal, 12)
+        .overlay(alignment: .bottom) { Hairline() }
     }
 }
 
-/// The process view did not read this time: say so in the section (the details are in the log).
 struct StaleNote: View {
     let error: CLIError
     var body: some View {
@@ -214,12 +110,11 @@ struct StaleNote: View {
             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9))
             Text("Process view: \(error.short)")
         }
-        .font(.system(size: 11)).foregroundColor(Look.alarm)
+        .font(Look.font(11)).foregroundColor(Look.alarm)
         .tip(HouseTips.inLog)
     }
 }
 
-/// "Auto (10)" beside the pool stepper: back to the calculated pool. Lit while the pool follows it.
 struct PoolAutoButton: View {
     let on: Bool
     let label: String
@@ -230,10 +125,10 @@ struct PoolAutoButton: View {
     var body: some View {
         Button { if !on { action() } } label: {
             Text(label)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .fixedSize()   // as wide as its label; a squeezed row used to cut it to "Au…"
+                .font(Look.number(11, .medium))
+                .fixedSize()
                 .foregroundColor(on ? theme.ink.color : theme.color)
-                .padding(.horizontal, 8).frame(height: 20)
+                .padding(.horizontal, 8).frame(height: 22)
                 .background(Look.pill.fill(on ? theme.color : Color.clear))
                 .overlay(Look.pill.strokeBorder(theme.color.opacity(on ? 0 : 0.55), lineWidth: 1))
                 .contentShape(Look.pill)

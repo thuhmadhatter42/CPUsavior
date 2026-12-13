@@ -1,0 +1,113 @@
+import XCTest
+@testable import CPUGuard
+
+final class MachineStatsTests: XCTestCase {
+    func testCPULoadIsTheShareOfTicksBetweenTwoReadings() throws {
+        let a = CPUTicks(user: 100, system: 50, idle: 800, nice: 0)
+        let b = CPUTicks(user: 160, system: 70, idle: 900, nice: 20)
+        let l = try XCTUnwrap(CPULoad.between(a, b))
+        XCTAssertEqual(l.user, 80.0 / 200, accuracy: 1e-9, "nice counts as user, as Activity Monitor does")
+        XCTAssertEqual(l.system, 20.0 / 200, accuracy: 1e-9)
+        XCTAssertEqual(l.idle, 100.0 / 200, accuracy: 1e-9)
+        XCTAssertEqual(l.busy, 0.5, accuracy: 1e-9)
+    }
+
+    func testCPUTicksThatWrappedStillGiveTheRightShare() throws {
+        let a = CPUTicks(user: UInt32.max - 9, system: 0, idle: UInt32.max - 29, nice: 0)
+        let b = CPUTicks(user: 10, system: 0, idle: 10, nice: 0)
+        let l = try XCTUnwrap(CPULoad.between(a, b))
+        XCTAssertEqual(l.busy, 20.0 / 60, accuracy: 1e-9)
+    }
+
+    func testNoTicksBetweenReadingsIsNoReading() {
+        let a = CPUTicks(user: 1, system: 1, idle: 1, nice: 1)
+        XCTAssertNil(CPULoad.between(a, a))
+    }
+
+    func testMemoryFollowsActivityMonitorsSplit() {
+        let vm = VMCounts(free: 100, active: 500, inactive: 300, wired: 200, speculative: 10, compressed: 50, purgeable: 40,
+                          external: 260, internalPages: 640)
+        let m = MemoryStats.make(vm: vm, pageSize: 16384, total: 2048 * 16384, swapUsed: 1 << 30, swapTotal: 2 << 30, pressure: .warn)
+        XCTAssertEqual(m.app, 600 * 16384, "app memory = internal pages less purgeable")
+        XCTAssertEqual(m.wired, 200 * 16384)
+        XCTAssertEqual(m.compressed, 50 * 16384)
+        XCTAssertEqual(m.cached, 300 * 16384, "cached files = file-backed plus purgeable")
+        XCTAssertEqual(m.used, (600 + 200 + 50) * 16384)
+        XCTAssertEqual(m.fill, 850.0 / 2048, accuracy: 1e-9)
+        XCTAssertEqual(m.swapUsed, 1 << 30)
+        XCTAssertEqual(m.pressure, .warn)
+    }
+
+    func testMemoryFillNeverPassesFullAndPurgeableOverInternalIsZeroApp() {
+        let vm = VMCounts(wired: 4000, compressed: 0, purgeable: 50, internalPages: 10)
+        let m = MemoryStats.make(vm: vm, pageSize: 4096, total: 1000 * 4096, swapUsed: 0, swapTotal: 0, pressure: .critical)
+        XCTAssertEqual(m.app, 0)
+        XCTAssertEqual(m.fill, 1)
+    }
+
+    func testPressureLevelsAreTheKernelsThree() {
+        XCTAssertEqual(MemoryPressure(rawValue: 1), .normal)
+        XCTAssertEqual(MemoryPressure(rawValue: 2), .warn)
+        XCTAssertEqual(MemoryPressure(rawValue: 4), .critical)
+        XCTAssertNil(MemoryPressure(rawValue: 3))
+        XCTAssertEqual(MachineError.unknownPressure(3).description, "kern.memorystatus_vm_pressure_level is 3, not 1, 2 or 4")
+    }
+
+    func testNetworkRateSumsInterfacesSeenTwiceAndSurvivesA32BitWrap() throws {
+        let a = ["en0": IfCounters(inBytes: UInt32.max - 999, outBytes: 1000, inPackets: 10, outPackets: 10),
+                 "en1": IfCounters(inBytes: 0, outBytes: 0, inPackets: 0, outPackets: 0)]
+        let b = ["en0": IfCounters(inBytes: 1000, outBytes: 3000, inPackets: 30, outPackets: 14),
+                 "en1": IfCounters(inBytes: 400, outBytes: 200, inPackets: 4, outPackets: 2),
+                 "utun9": IfCounters(inBytes: 999_999, outBytes: 999_999, inPackets: 9, outPackets: 9)]
+        let r = try XCTUnwrap(NetRate.between(a, b, seconds: 2))
+        XCTAssertEqual(r.interfaces, 2, "seen twice and moved data; one seen once has no rate yet")
+        XCTAssertEqual(r.inPerSecond, (2000.0 + 400) / 2, accuracy: 1e-9)
+        XCTAssertEqual(r.outPerSecond, (2000.0 + 200) / 2, accuracy: 1e-9)
+        XCTAssertEqual(r.inPacketsPerSecond, (20.0 + 4) / 2, accuracy: 1e-9)
+        XCTAssertNil(NetRate.between(a, b, seconds: 0))
+    }
+
+    func testNetworkFillIsTheSquareRootOfTheShareOfAGigabit() {
+        let full = NetRate(inPerSecond: NetRate.scaleBytesPerSecond, outPerSecond: 0, inPacketsPerSecond: 0, outPacketsPerSecond: 0, interfaces: 1)
+        XCTAssertEqual(full.fill, 1)
+        let quarter = NetRate(inPerSecond: NetRate.scaleBytesPerSecond / 4, outPerSecond: 0, inPacketsPerSecond: 0, outPacketsPerSecond: 0, interfaces: 1)
+        XCTAssertEqual(quarter.fill, 0.5, accuracy: 1e-9)
+        let over = NetRate(inPerSecond: NetRate.scaleBytesPerSecond * 3, outPerSecond: 0, inPacketsPerSecond: 0, outPacketsPerSecond: 0, interfaces: 1)
+        XCTAssertEqual(over.fill, 1)
+    }
+
+    func testTextIsAbbreviated() {
+        XCTAssertEqual(MachineText.bytes(512), "512B")
+        XCTAssertEqual(MachineText.bytes(1536), "1.5K")
+        XCTAssertEqual(MachineText.bytes(18.2 * 1024 * 1024 * 1024), "18.2G")
+        XCTAssertEqual(MachineText.bytes(250 * 1024 * 1024), "250M")
+        XCTAssertEqual(MachineText.rate(2048), "2.0K/s")
+        XCTAssertEqual(MachineText.percent(0.474), "47%")
+        XCTAssertEqual(MachineText.percent(1.3), "100%")
+    }
+
+    func testRingPressureLevels() {
+        XCTAssertEqual(RingTint.level(fill: 0.2), .calm)
+        XCTAssertEqual(RingTint.level(fill: 0.8), .busy)
+        XCTAssertEqual(RingTint.level(fill: 1), .busy, "a busy CPU is not a disaster: red is only for critical memory")
+        XCTAssertEqual(RingTint.level(MemoryPressure.normal), .calm)
+        XCTAssertEqual(RingTint.level(MemoryPressure.critical), .high)
+    }
+
+    @MainActor
+    func testTheRealMachineReadsAfterTwoSamples() throws {
+        let m = MachineModel()
+        m.sample()
+        XCTAssertNil(m.cpu, "one reading is no rate yet")
+        XCTAssertNotNil(m.memory)
+        Thread.sleep(forTimeInterval: 0.3)
+        m.sample()
+        let cpu = try XCTUnwrap(m.cpu)
+        XCTAssertTrue((0...1).contains(cpu.busy))
+        XCTAssertNotNil(m.net)
+        let mem = try XCTUnwrap(m.memory)
+        XCTAssertEqual(mem.total, ProcessInfo.processInfo.physicalMemory)
+        XCTAssertGreaterThan(mem.used, 0)
+        XCTAssertFalse(m.summary.contains { $0.contains("failing") }, m.summary.joined(separator: "\n"))
+    }
+}

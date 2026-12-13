@@ -1,0 +1,229 @@
+import SwiftUI
+
+struct RingsStrip: View {
+    @ObservedObject var machine: MachineModel
+    @ObservedObject var display: CustomizeStore
+    @ObservedObject var colors: CustomizeStore
+    @ObservedObject var prefs: AppPrefs
+    var status: GuardStatus?
+    var procs: ProcsSnapshot?
+    @Environment(\.accent) private var theme
+
+    var body: some View {
+        let shown = Ring.allCases.filter { display.shows($0.rawValue) }
+        if !shown.isEmpty {
+            HStack(spacing: 0) {
+                ForEach(Array(shown.enumerated()), id: \.element) { i, r in
+                    if i > 0 { Spacer(minLength: 8) }
+                    gauge(r).hoverCard { detail(r) }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, shown.count == 1 ? 0 : 22)
+        }
+    }
+
+    private func gauge(_ r: Ring) -> RingGauge {
+        let glow = colors.shows("glow")
+        switch r {
+        case .memory:
+            let m = machine.memory
+            let level = m.map { RingTint.level($0.pressure) } ?? .calm
+            return RingGauge(fill: m?.fill, color: prefs.tint(.memory).color(level: level, accent: theme), glow: glow,
+                             value: m.map { MachineText.bytes(Double($0.used)) } ?? "–",
+                             sub: m.map { "of " + MachineText.bytes(Double($0.total)) }, caption: "Memory",
+                             spoken: m.map { "\(MachineText.bytes(Double($0.used))) used, pressure \($0.pressure.words)" } ?? "no reading")
+        case .cpu:
+            let c = machine.cpu
+            let level = RingTint.level(fill: c?.busy ?? 0)
+            return RingGauge(fill: c?.busy, color: prefs.tint(.cpu).color(level: level, accent: theme), glow: glow,
+                             value: c.map { MachineText.percent($0.busy) } ?? "–", sub: nil, caption: "CPU",
+                             spoken: c.map { "\(MachineText.percent($0.busy)) busy" } ?? "no reading", big: true)
+        case .network:
+            let n = machine.net
+            return RingGauge(fill: n?.fill, color: prefs.tint(.network).color(level: RingTint.level(fill: n?.fill ?? 0), accent: theme),
+                             glow: glow, value: n.map { "↓" + MachineText.bytes($0.inPerSecond) } ?? "–",
+                             sub: n.map { "↑" + MachineText.bytes($0.outPerSecond) }, caption: "Network",
+                             spoken: n.map { "in \(MachineText.rate($0.inPerSecond)), out \(MachineText.rate($0.outPerSecond))" } ?? "no reading")
+        }
+    }
+
+    @ViewBuilder private func detail(_ r: Ring) -> some View {
+        switch r {
+        case .memory: MemoryDetail(memory: machine.memory)
+        case .cpu: CPUDetail(cpu: machine.cpu, load: status?.load ?? procs?.load ?? [], procs: procs)
+        case .network: NetworkDetail(net: machine.net)
+        }
+    }
+}
+
+struct RingGauge: View {
+    static let diameter: CGFloat = 64
+    static let line: CGFloat = 4
+
+    let fill: Double?
+    let color: Color
+    let glow: Bool
+    let value: String
+    let sub: String?
+    let caption: String
+    let spoken: String
+    var big = false
+    @Environment(\.highContrast) private var highContrast
+
+    var body: some View {
+        let f = min(1, max(0, fill ?? 0))
+        let lit = glow && !highContrast && fill != nil
+        VStack(spacing: 6) {
+            ZStack {
+                Circle().fill(color.opacity(lit ? 0.04 + 0.10 * f : 0))
+                Circle().stroke(Look.stroke, lineWidth: Self.line)
+                Circle().trim(from: 0, to: max(0.002, f))
+                    .stroke(color, style: StrokeStyle(lineWidth: Self.line, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .shadow(color: lit ? color.opacity(0.25 + 0.5 * f) : .clear, radius: lit ? 2 + 6 * f : 0)
+                    .opacity(fill == nil ? 0 : 1)
+                VStack(spacing: 0) {
+                    Text(value).font(Look.number(big ? 15 : 12, .medium)).foregroundColor(Look.text)
+                    if let sub { Text(sub).font(Look.number(10)).foregroundColor(Look.dim) }
+                }
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .padding(.horizontal, 6)
+            }
+            .frame(width: Self.diameter, height: Self.diameter)
+            Text(caption).font(Look.font(11)).foregroundColor(Look.dim)
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(caption)
+        .accessibilityValue(spoken)
+    }
+}
+
+struct DetailLine: View {
+    let label: String
+    let value: String
+    var color: Color = Look.text
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(label).foregroundColor(Look.dim)
+            Spacer(minLength: 8)
+            Text(value).font(Look.number(11)).foregroundColor(color)
+        }
+        .font(Look.font(11))
+    }
+}
+
+struct DetailCard<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(Look.font(12, .medium)).foregroundColor(Look.text).padding(.bottom, 2)
+            content()
+        }
+        .padding(12)
+        .frame(width: 236, alignment: .leading)
+        .background(Look.panel)
+    }
+}
+
+struct MemoryDetail: View {
+    let memory: MemoryStats?
+
+    var body: some View {
+        DetailCard(title: "Memory") {
+            if let m = memory {
+                DetailLine(label: "Pressure", value: m.pressure.words, color: RingTint.color(RingTint.level(m.pressure)))
+                DetailLine(label: "Used", value: "\(b(m.used)) of \(b(m.total))")
+                DetailLine(label: "App memory", value: b(m.app))
+                DetailLine(label: "Wired", value: b(m.wired))
+                DetailLine(label: "Compressed", value: b(m.compressed))
+                DetailLine(label: "Cached files", value: b(m.cached))
+                DetailLine(label: "Swap used", value: m.swapTotal == 0 ? "none" : "\(b(m.swapUsed)) of \(b(m.swapTotal))")
+            } else {
+                Text("No reading. Details in the log.").font(Look.font(11)).foregroundColor(Look.dim)
+            }
+        }
+    }
+
+    private func b(_ v: UInt64) -> String { MachineText.bytes(Double(v)) }
+}
+
+struct CPUDetail: View {
+    let cpu: CPULoad?
+    let load: [Double]
+    let procs: ProcsSnapshot?
+
+    var body: some View {
+        DetailCard(title: "CPU") {
+            if let c = cpu {
+                DetailLine(label: "Busy", value: MachineText.percent(c.busy))
+                DetailLine(label: "User", value: MachineText.percent(c.user))
+                DetailLine(label: "System", value: MachineText.percent(c.system))
+                DetailLine(label: "Idle", value: MachineText.percent(c.idle))
+            } else {
+                Text("Reading after the next tick.").font(Look.font(11)).foregroundColor(Look.dim)
+            }
+            DetailLine(label: "Logical cores", value: "\(ProcessInfo.processInfo.activeProcessorCount)")
+            if load.count >= 3 {
+                DetailLine(label: "Load 1 · 5 · 15m", value: load.prefix(3).map { String(format: "%.1f", $0) }.joined(separator: " · "))
+            }
+            let top = CPUDetail.top(procs)
+            if !top.isEmpty {
+                Rectangle().fill(Look.stroke).frame(height: 1).padding(.vertical, 2)
+                ForEach(top, id: \.name) { DetailLine(label: $0.name, value: ProcText.cores($0.cpu)) }
+            }
+        }
+    }
+
+    static func top(_ p: ProcsSnapshot?) -> [(name: String, cpu: Double)] {
+        guard let p else { return [] }
+        let all = p.agents.map { ($0.name, $0.cpu) } + p.other.map { ($0.comm, $0.cpu) }
+        return all.sorted { $0.1 > $1.1 }.prefix(4).map { (name: $0.0, cpu: $0.1) }
+    }
+}
+
+struct NetworkDetail: View {
+    let net: NetRate?
+
+    var body: some View {
+        DetailCard(title: "Network") {
+            if let n = net {
+                DetailLine(label: "Data in", value: MachineText.rate(n.inPerSecond))
+                DetailLine(label: "Data out", value: MachineText.rate(n.outPerSecond))
+                DetailLine(label: "Packets in", value: String(format: "%.0f/s", n.inPacketsPerSecond))
+                DetailLine(label: "Packets out", value: String(format: "%.0f/s", n.outPacketsPerSecond))
+                DetailLine(label: "Links moving data", value: "\(n.interfaces)")
+            } else {
+                Text("Reading after the next tick.").font(Look.font(11)).foregroundColor(Look.dim)
+            }
+        }
+    }
+}
+
+struct HoverCard<Card: View>: ViewModifier {
+    static var delayNanoseconds: UInt64 { 120_000_000 }
+    let edge: Edge
+    @ViewBuilder let card: () -> Card
+    @State private var hovering = false
+    @State private var shown = false
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { hovering = $0 }
+            .task(id: hovering) {
+                if hovering { try? await Task.sleep(nanoseconds: Self.delayNanoseconds) }
+                if !Task.isCancelled { shown = hovering }
+            }
+            .popover(isPresented: $shown, arrowEdge: edge) { card().accentRoot() }
+    }
+}
+
+extension View {
+    func hoverCard<Card: View>(edge: Edge = .bottom, @ViewBuilder _ card: @escaping () -> Card) -> some View {
+        modifier(HoverCard(edge: edge, card: card))
+    }
+}

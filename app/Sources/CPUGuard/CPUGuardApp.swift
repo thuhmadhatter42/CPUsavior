@@ -2,14 +2,6 @@ import AppKit
 import Combine
 import SwiftUI
 
-// CPU SAVIOR (target and module are still CPUGuard), the menu-bar app: J's window onto the machine-wide CPU door.
-// AppKit NSStatusItem + a SwiftUI popover (macOS 12: no MenuBarExtra). No Dock icon (LSUIElement).
-//
-// House kit, AppKit form (SOP "AppKit window instead of a SwiftUI scene"): the house sheets (Report, Uninstall,
-// Doctor, Quick Keys, Customize) hang off one small "CPU Savior" window that shows only while a sheet is open; the
-// menu items live in the status item's menu (right-click, or the … button) and in the app's main menu, which
-// carries the key equivalents. Menu shortcuts come from Quick Keys rows (identifier "qk.<id>").
-
 @main
 enum Main {
     @MainActor static func main() {
@@ -28,23 +20,38 @@ enum Main {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controller: StatusController?
+    private let ticker = Ticker()
+    private var bag = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        AppLog.shared.launchLine()                                         // logging
-        HouseTips.checkAtLaunch()                                          // board-talk
-        NSApplication.shared.appearance = NSAppearance(named: .darkAqua)   // dark only
+        AppLog.shared.launchLine()
+        HouseTips.checkAtLaunch()
+        NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
         HouseDoctor.appChecks = StatusController.doctorChecks()
         let c = StatusController(model: GuardModel.shared)
         controller = c
         c.install()
-        GuardModel.shared.start()
+        ticker.start(prefs: AppPrefs.shared) {
+            GuardModel.shared.refresh()
+            MachineModel.shared.sample()
+        }
         AgentsModel.shared.start()
         ConnectModel.shared.refresh()
-        // Customize reads its saved choices once at launch: the kit's .customizeSheet .task, in the house window.
+        followLoginSwitch()
+    }
+
+    private func followLoginSwitch() {
+        guard let behaviour = CustomizeCenter.shared.store("behaviour") else { return }
+        Task {
+            await behaviour.refresh()
+            LoginItem.sync(wanted: behaviour.shows("login"))
+            behaviour.$entry.dropFirst().map { _ in behaviour.shows("login") }.removeDuplicates()
+                .sink { LoginItem.sync(wanted: $0) }.store(in: &bag)
+        }
     }
 
     func applicationWillTerminate(_ note: Notification) {
-        GuardModel.shared.stop()
+        ticker.stop()
         AgentsModel.shared.stop()
         AppLog.shared.info("app", "quit")
     }
@@ -53,7 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @MainActor
 final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation {
     let model: GuardModel
-    let updater = AppUpdater()                                             // update-check (inert without SUFeedURL)
+    let updater = AppUpdater()
     private var item: NSStatusItem!
     private let popover = NSPopover()
     private var label: NSHostingView<AnyView>!
@@ -64,7 +71,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
 
     init(model: GuardModel) { self.model = model }
 
-    // MARK: install
 
     func install() {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -73,8 +79,10 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
             b.target = self
             b.action = #selector(clicked(_:))
             b.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            let host = PassThroughHostingView(rootView: AnyView(StatusLabel(model: model, agents: AgentsModel.shared).accentRoot()))
-            host.sizeChanged = { [weak self] in self?.resize() }        // the label says when its width changed
+            guard let display = CustomizeCenter.shared.store("display") else { preconditionFailure("CustomizeTable.swift has no display area") }
+            let host = PassThroughHostingView(rootView: AnyView(StatusLabel(model: model, agents: AgentsModel.shared, machine: .shared,
+                                                                            display: display).accentRoot()))
+            host.sizeChanged = { [weak self] in self?.resize() }
             host.translatesAutoresizingMaskIntoConstraints = false
             b.addSubview(host)
             NSLayoutConstraint.activate([
@@ -97,8 +105,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         buildHouseWindow()
         NSApp.mainMenu = buildMainMenu()
         applyQuickKeys()
-        // The kit's rule: apply after every change. objectWillChange fires before the change lands; one hop to the
-        // main queue and the new chords are in.
         QuickKeys.shared.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.applyQuickKeys() }.store(in: &bag)
         observeSheets()
         updater.checkInBackgroundAtLaunch()
@@ -111,7 +117,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         if item.length != w { item.length = w }
     }
 
-    // MARK: clicks
 
     @objc private func clicked(_ sender: NSStatusBarButton) {
         let e = NSApp.currentEvent
@@ -141,10 +146,7 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         m.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 
-    // MARK: menus (the status menu and the main menu carry the same house items)
 
-    /// One menu item. `qk`: its Quick Keys row, where its chord comes from (never a literal key). `own` false = the
-    /// responder chain handles it (Edit, Window, Hide). Enabled state: validateMenuItem, for both menus.
     private func mi(_ title: String, _ action: Selector, qk: String? = nil, own: Bool = true) -> NSMenuItem {
         let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
         if own { i.target = self }
@@ -153,7 +155,7 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
     }
 
     private func helpItems() -> [NSMenuItem] {
-        let logItem = NSMenuItem(title: "Log: \(Self.tildePath(AppLog.shared.fileURL.path))", action: nil, keyEquivalent: "")   // no action: shown disabled
+        let logItem = NSMenuItem(title: "Log: \(Self.tildePath(AppLog.shared.fileURL.path))", action: nil, keyEquivalent: "")
         return [
             mi("\(House.appName) Manual", #selector(openManual)),
             mi("What's New", #selector(openWhatsNew)),
@@ -167,7 +169,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         ]
     }
 
-    /// Connect / Disconnect. Both only on a click; validateMenuItem disables each when it cannot do anything.
     private func connectItems() -> [NSMenuItem] {
         [mi("Connect to Claude Code", #selector(connectClaude)), mi("Disconnect from Claude Code", #selector(disconnectClaude))]
     }
@@ -246,7 +247,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         if let m = NSApp.mainMenu { QuickKeys.shared.apply(to: m) }
     }
 
-    // MARK: what each menu item can do now: ONE place, for the status menu and the app menu (both auto-enable)
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let c = ConnectModel.shared
@@ -258,13 +258,12 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         }
     }
 
-    // MARK: actions
 
     @objc func refreshNow() { model.refresh() }
     @objc func about() { popover.performClose(nil); HouseAbout.show() }
     @objc func checkUpdates() { updater.checkForUpdates() }
     @objc func openQuickKeys() { presentSheet { QuickKeys.shared.open() } }
-    @objc func openCustomize() { presentSheet { CustomizeCenter.shared.open("lanes") } }
+    @objc func openCustomize() { presentSheet { CustomizeCenter.shared.open("display") } }
     @objc func openReport() { presentSheet { ReportCenter.shared.open() } }
     @objc func openUninstall() { presentSheet { UninstallCenter.shared.open() } }
     @objc func runDoctor() { presentSheet { DoctorCenter.shared.run() } }
@@ -273,7 +272,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
     @objc func openLicenses() { HouseHelp.open(HouseHelp.licenses) }
     @objc func quit() { NSApp.terminate(nil) }
 
-    /// "Gate this": ask first, in plain words (future runs wait; nothing running is touched), then one `rule add`.
     func confirmGate(_ g: GateRequest) {
         popover.performClose(nil)
         let a = NSAlert()
@@ -324,7 +322,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
-    /// Centre a window on the screen under the pointer (where J just clicked; he has more than one display).
     private func place(_ w: NSWindow) {
         let mouse = NSEvent.mouseLocation
         guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main
@@ -333,16 +330,16 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         w.setFrameOrigin(NSPoint(x: v.midX - f.width / 2, y: v.midY - f.height / 2 + v.height * 0.1))
     }
 
-    // MARK: the house window: hosts the house sheets, shown only while one is open
 
     private func buildHouseWindow() {
         let root = HouseHost(model: model)
             .accentRoot()
             .quickKeysSheet()
-            .reportSheet(extra: { [model] in model.summary + AgentsModel.shared.summary })
+            .reportSheet(extra: { [model] in model.summary + AgentsModel.shared.summary + MachineModel.shared.summary + ["Start at login: \(LoginItem.state)"] })
             .uninstallSheet(what: "\(House.appName) (the app only; its Claude Code helper stays unless you Disconnect first)")
             .doctorSheet()
-            .customizeSheet(preview: { [model] s in Previews.row(for: s, model: model) })
+            .customizeSheet(preview: { [model] s in CustomizePanes.preview(for: s, model: model) },
+                            extra: { [model] s in CustomizePanes.extra(for: s, model: model) })
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 600), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         w.contentView = NSHostingView(rootView: root)
         w.title = House.appName
@@ -353,7 +350,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         sheetHost = SheetHost(window: w)
     }
 
-    /// The window first, then the sheet on the next turn: SwiftUI does not present a sheet on a hidden window.
     private func presentSheet(_ open: @escaping () -> Void) {
         popover.performClose(nil)
         showHouseWindow()
@@ -367,8 +363,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         houseWindow.makeKeyAndOrderFront(nil)
     }
 
-    /// A sheet opened from inside the popover (a Customize button, the Report button) brings the house window up;
-    /// when the last sheet has ended, the window goes away again (SheetHost).
     private func observeSheets() {
         let anyOpen = Publishers.CombineLatest4(
             ReportCenter.shared.$showing, UninstallCenter.shared.$showing,
@@ -383,11 +377,9 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         }.store(in: &bag)
     }
 
-    // MARK: popover delegate
 
     nonisolated func popoverDidClose(_ notification: Notification) {}
 
-    // MARK: Doctor's app checks
 
     static func doctorChecks() -> [DoctorCheck] {
         [
@@ -429,33 +421,36 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
     }
 }
 
-/// The status-bar face: cores in use / pool. Lit (accent + house glow) only while a job runs.
-/// The number turns red (Look.alarm) while any agent is hot (ungated CPU over its lane's cores for 30 s).
 struct StatusLabel: View {
     @ObservedObject var model: GuardModel
     @ObservedObject var agents: AgentsModel
+    @ObservedObject var machine: MachineModel
+    @ObservedObject var display: CustomizeStore
     @Environment(\.accent) private var theme
 
     var body: some View {
         let s = model.status
-        let text = s.map { "\($0.coresInUse)/\(model.pool)" } ?? "–/–"
-        HStack(spacing: 3) {
+        let cores = s.map { "\($0.coresInUse)/\(model.pool)" } ?? "–/–"
+        let cpu = machine.cpu.map { MachineText.percent($0.busy) } ?? "–"
+        HStack(spacing: 4) {
             Image(systemName: model.error != nil && s == nil ? "exclamationmark.triangle" : "cpu")
                 .font(.system(size: 12, weight: .medium))
-            Text(text).font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundColor(agents.anyHot ? Look.alarm : nil)
+            if display.shows("barcpu") {
+                Text(cpu).font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .frame(minWidth: 30, alignment: .trailing)
+            }
+            if display.shows("barcores") {
+                Text(cores).font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundColor(agents.anyHot ? Look.alarm : (model.running ? theme.color : nil))
+            }
         }
-        .foregroundColor(model.running ? theme.color : Color(nsColor: .labelColor))
-        .accentGlow(HouseGlow.Full.litText, active: model.running)
+        .foregroundColor(Color(nsColor: .labelColor))
         .fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(House.appName): \(text) cores in use" + (agents.anyHot ? ", an agent is hot" : ""))
+        .accessibilityLabel("\(House.appName): CPU \(cpu), \(cores) cores in use" + (agents.anyHot ? ", an agent is hot" : ""))
     }
 }
 
-/// The house window shows only while a house sheet is wanted or still on it. It goes away when the last sheet has
-/// ENDED (NSWindow.didEndSheetNotification), never after a guessed animation time: the flag drops first and the
-/// sheet ends a few hundred ms later, later still on a busy Mac (observed: flag false, then didEnd 0.26 s on).
 @MainActor
 final class SheetHost {
     let window: NSWindow
@@ -482,7 +477,6 @@ final class SheetHost {
     }
 }
 
-/// The house window's own face (seen behind a sheet): the name and the version.
 struct HouseHost: View {
     @ObservedObject var model: GuardModel
     var body: some View {
@@ -495,13 +489,39 @@ struct HouseHost: View {
     }
 }
 
-/// The status-bar label must not eat the button's clicks, and it says when its width changed (the status item's
-/// length follows the label as drawn, not a guess made when the status changed).
 final class PassThroughHostingView<Content: View>: NSHostingView<Content> {
     var sizeChanged: (() -> Void)?
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func invalidateIntrinsicContentSize() {
         super.invalidateIntrinsicContentSize()
         sizeChanged?()
+    }
+}
+
+@MainActor
+final class Ticker {
+    private var timer: Timer?
+    private var bag = Set<AnyCancellable>()
+
+    func start(prefs: AppPrefs, tick: @escaping () -> Void) {
+        prefs.$refreshSeconds.removeDuplicates().sink { [weak self] seconds in
+            self?.schedule(seconds, tick)
+        }.store(in: &bag)
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        bag.removeAll()
+    }
+
+    private func schedule(_ seconds: TimeInterval, _ tick: @escaping () -> Void) {
+        timer?.invalidate()
+        tick()
+        let t = Timer(timeInterval: seconds, repeats: true) { _ in MainActor.assumeIsolated { tick() } }
+        t.tolerance = seconds * 0.1
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+        AppLog.shared.info("app", "refreshing every \(Int(seconds)) s")
     }
 }
