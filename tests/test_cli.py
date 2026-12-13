@@ -28,7 +28,7 @@ class Surface(GuardCase):
             self.assertIn('__version__ = "%s"' % VERSION, f.read())
 
     def test_help_exists_for_every_command_and_follows_board_talk(self):
-        for args in ([], ["enter"], ["leave"], ["run"], ["status"], ["lane"], ["lane", "set"], ["lane", "rm"], ["pool"], ["pool", "set"], ["pool", "auto"], ["pool", "set-load"], ["pool", "reserve"], ["adopt"],
+        for args in ([], ["enter"], ["leave"], ["run"], ["status"], ["lane"], ["lane", "set"], ["lane", "rm"], ["pool"], ["pool", "set"], ["pool", "auto"], ["pool", "set-load"], ["pool", "set-memory"], ["pool", "reserve"], ["adopt"],
                      ["procs"], ["rule"], ["rule", "add"], ["rule", "ls"], ["rule", "rm"]):
             r = self.cli(*(args + ["--help"]))
             self.assertEqual(r.returncode, 0, "%s: %s" % (args, r.stderr))

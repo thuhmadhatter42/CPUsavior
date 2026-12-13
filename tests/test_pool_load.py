@@ -19,9 +19,9 @@ class InProcess(object):
         self.test, self.env, self.saved = test, env, {}
 
     def __enter__(self):
-        for k in set(self.env) | {"CPU_GUARD_HOME", "CPU_GUARD_FAKE_SYSCTL", "CPU_GUARD_FAKE_LOAD", "CPU_GUARD_FAKE_CPU"}:
+        for k in set(self.env) | {"CPU_GUARD_HOME", "CPU_GUARD_FAKE_SYSCTL", "CPU_GUARD_FAKE_LOAD", "CPU_GUARD_FAKE_CPU", "CPU_GUARD_FAKE_MEMORY"}:
             self.saved[k] = os.environ.get(k)
-        for k in ("CPU_GUARD_FAKE_SYSCTL", "CPU_GUARD_FAKE_LOAD", "CPU_GUARD_FAKE_CPU"):
+        for k in ("CPU_GUARD_FAKE_SYSCTL", "CPU_GUARD_FAKE_LOAD", "CPU_GUARD_FAKE_CPU", "CPU_GUARD_FAKE_MEMORY"):
             os.environ.pop(k, None)
         os.environ["CPU_GUARD_HOME"] = self.test.home
         os.environ.update(self.env)

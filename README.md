@@ -69,8 +69,20 @@ must not retry.
   thread on the Mac. On 2026-12-12 20:38 it read 176 with the CPU about 75% busy and 6 cores free, and the
   gate (limit 11) held a 4-core job for 15 minutes. A `load_limit` left in `config.json` is dropped on the
   next CLI read, logged (`config: retired load_limit=...`).
-  Each waiting job's `blocked_by` is one of `lane busy`, `door closed`, `cores`, `load`, or `ready` (nothing holds it: it goes in at
+  Each waiting job's `blocked_by` is one of `lane busy`, `door closed`, `cores`, `load`, `memory`, or `ready` (nothing holds it: it goes in at
   its next poll). A job behind a blocked head shows the head's reason.
+- **Memory gate**, on by default (`warn`), added 0.1.9: `pool set-memory off|warn|critical`. While at least one
+  admitted job is running, the head of the line also waits while macOS memory pressure
+  (`kern.memorystatus_vm_pressure_level`, read in-process through libSystem `sysctlbyname`: 1 normal, 2 warn,
+  4 critical) is at the chosen level or worse: `warn` holds at warn and critical, `critical` only at critical,
+  `off` never. With nothing running the head goes in at any pressure, so a Mac that sits in warn from other
+  apps cannot wedge the line. A held job keeps its place (strict line, nobody behind jumps ahead), is re-checked
+  every poll like the load gate and goes in as soon as pressure drops and cores are free. `status` shows
+  `blocked_by: "memory"` (text: `memory pressure warn`), `memory: {pressure, level}` and `memory_limit`. A reading
+  that cannot be taken is a `GuardError`, logged like a failed CPU reading (`status` exits 1; `enter` logs `enter failed`
+  and, as for every `enter` failure, lets the job through ungated, PLAN section 1), never a silent pass. Running jobs are
+  never touched; the gate only holds new ones at the door. Why: 2026-12-12 23:03, 8 of 8 pool cores busy, 32 GB
+  Mac, about 11 GB in the compressor and 3.1 GB of swap used, and nothing stopped one more heavy build starting.
 - **Lane** = one project or agent. Name = git repo name (a worktree or submodule gives its main repo's
   name, a bare `x.git` gives `x`), else the folder name. Read from git's own files (`.git`, `gitdir:`,
   `commondir`), no `git` process, one resolver for `enter`, `run`, the door and `procs`.
@@ -103,22 +115,24 @@ must not retry.
 ## Session map and signal path
 
 Signal path: Bash call -> door `analyze` (tokenize -> `classify`, `shell_c_text` for `sh -c`) -> deny with
-`enter` -> `acquire` (queue -> each poll: `gate_busy` only when the load gate is on -> `pick_head` /
-`blocked_by` against `pool_size` = `auto_pool` (calculated - reserve) or set -> admit, `running_entry`) ->
+`enter` -> `acquire` (queue -> each poll: `gate_busy` only when the load gate is on, `gate_memory` only when the
+memory gate is on -> `pick_head` / `blocked_by` against `pool_size` = `auto_pool` (calculated - reserve) or set -> admit, `running_entry`) ->
 exports + trap -> build -> `leave` / `reap` (`live_pids`). By hand: `adopt` -> `running_entry` (adopted).
-Views: `status` -> `snapshot` (`cpu_reading`, `reap`, `wait_reasons`) -> JSON / text.
+Views: `status` -> `snapshot` (`cpu_reading`, `memory_reading`, `reap`, `wait_reasons`) -> JSON / text.
 
 | group | file | block | one job |
 |---|---|---|---|
 | config | bin/cpu-guard | `_check_config`, `load_config` (`RETIRED_CONFIG`) | check config.json; drop retired keys once, logged |
 | pool | bin/cpu-guard | `calculated_pool`, `auto_pool`, `pool_size` | cores the guard hands out (calculated - reserve, or set) |
 | gate | bin/cpu-guard | `load_gate_mode`, `busy_limit`, `gate_busy` | the optional load gate: off / auto / set, the busy % it waits under |
-| meter | bin/cpu-guard | `cpu_ticks`, `cpu_reading`, `cpu_busy` | the one CPU reading (host_statistics, 0.25 s window) |
+| gate | bin/cpu-guard | `memory_gate_mode`, `memory_holds`, `gate_memory` | the memory gate: off / warn / critical, whether a pressure level holds the head |
+| meter | bin/cpu-guard | `libsystem`, `cpu_ticks`, `cpu_reading`, `cpu_busy` | the one CPU reading (host_statistics, 0.25 s window); the one libSystem handle |
+| meter | bin/cpu-guard | `memory_reading` | the one memory reading (`kern.memorystatus_vm_pressure_level` via `sysctlbyname`): level and name |
 | admission | bin/cpu-guard | `blocked_by`, `pick_head`, `wait_reasons`, `ahead_of` | who goes in next, and why the rest wait |
 | liveness | bin/cpu-guard | `libproc`, `live_pids`, `reap` | which recorded pids are alive (libproc, in-process; zombie = dead); drop dead holders |
 | lanes | bin/cpu-guard | `ensure_lane`, `lane_cfg`, `lane_need` | a lane's settings; create it with defaults |
 | slots | bin/cpu-guard | `acquire`, `running_entry`, `drop_ticket`, `tell` | wait in line, admit, release; stderr that cannot end the wait |
-| admin | bin/cpu-guard | `cmd_lane`, `cmd_pool`, `cmd_adopt` | lane set (records changes to a running lane), pool / reserve / load gate, adopt |
+| admin | bin/cpu-guard | `cmd_lane`, `cmd_pool`, `cmd_adopt` | lane set (records changes to a running lane), pool / reserve / load gate / memory gate, adopt |
 | view | bin/cpu-guard | `snapshot`, `cmd_status` | status JSON (cpu, reserve, per-job cores) and text |
 | door | hooks/cpu-guard-door.py | `classify`, `shell_c_text`, `build_edits`, `line_now` | gate heavy commands (also inside `sh -c`); the deny text |
 
@@ -135,6 +149,7 @@ cpu-guard pool set N|auto                                         cores the guar
 cpu-guard pool auto                                               back to calculated - reserve
 cpu-guard pool reserve N                                          cores held back for J (default 2)
 cpu-guard pool set-load off|N|auto                                CPU busy % the head waits under while a job runs (default off)
+cpu-guard pool set-memory off|warn|critical                       memory pressure the head waits under while a job runs (default warn)
 cpu-guard adopt PID --lane L [--label T]                          count a running process against the pool
 cpu-guard procs [--json]                                          every process linked to the agent that started it
 cpu-guard rule add --comm NAME | --match GLOB [--label T]         gate one more command
@@ -186,10 +201,10 @@ is skipped by `rule ls` and never answers for `rule add`.
 
 ## Data and logs
 
-All under `~/.cpu-guard/` (env `CPU_GUARD_HOME`): `config.json` (pool, reserve, load gate, lanes, rules), `state.json`
+All under `~/.cpu-guard/` (env `CPU_GUARD_HOME`): `config.json` (pool, reserve, load gate, memory gate, lanes, rules), `state.json`
 (running + line), `lock`. Only the CLI writes them, under `flock`, atomically. Each file is checked whole
 when read: not JSON, or a value of the wrong kind (a lane's cores, priority or door, the pool, the load
-limit, `rules` not a list, a running or waiting entry missing a field or with a pid under 2) makes it
+limit, the memory gate, `rules` not a list, a running or waiting entry missing a field or with a pid under 2) makes it
 corrupt; an absent key is its default. The CLI moves a corrupt file aside as `<name>.corrupt-<time>`
 (logged, with why) and starts fresh. `procs` and the door never move files: `procs` reports
 `{"error"}` when any source (`ps`, `lsof`, `state.json`, `config.json`, the door's classifier) cannot be
@@ -200,7 +215,7 @@ Logs (house-kit `houselog.py`, local time, rotated at 5 MB x 3), `cpu-guard stat
 - `~/.cpu-guard/logs/cpu-guard.log`: CLI errors plus one line per event: `queued`, `admit`
   (waited, free cores before), `release` (held for), `cleanup` (dead holder or waiter), `lane set`
   (plus `keeps N cores until it ends` when a running job's lane changed), `pool set`, `reserve set`,
-  `load gate set`, `adopt`, `stderr closed`, `config: retired`, `rule added|removed`, `door: gated`.
+  `load gate set`, `memory gate set`, `adopt`, `stderr closed`, `config: retired`, `rule added|removed`, `door: gated`.
 - `~/.cpu-guard/logs/door-errors.log`: anything the hook could not do. If it could not classify the
   command, the command goes through ungated; if it could only not read the line (for the "N ahead" text),
   it still gates.
