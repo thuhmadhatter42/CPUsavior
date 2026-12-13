@@ -316,6 +316,10 @@ PASS / FAIL per test, exits non-zero on any failure. Scratch in `tests/tmp`, nev
 `~/.cpu-guard`. Includes J's acceptance test: three fake builds in one lane and across lanes with
 different cores and priorities; entry order, one per lane, no jump-ahead, waiters at ~0 % CPU, no
 build ever signalled or stopped, every build finishing with its own exit code and full duration.
+Order there never rests on a sleep: `launch` waits for each fake build's `queued` line (by its pid)
+before the next one starts, a build that must still be running when later ones arrive is held on a
+`marks.txt.hold.<name>` file until the test releases it, and a waiter's place-in-line message is read
+from its own stderr file.
 
 The app's own tests: `cd app && swift test` (or `app/build-app.sh --test`); they run the real `install.sh` / `uninstall.sh` against a temp folder.
 
