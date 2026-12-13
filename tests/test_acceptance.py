@@ -164,7 +164,7 @@ class Acceptance(GuardCase):
         q = self.status()["queue"]
         self.assertEqual([(x["label"], x["blocked_by"]) for x in q], [("E1", "cores"), ("F1", "cores")])
         self.assert_untouched([(h, 31), (e, 32), (f, 33)], ["H1", "E1", "F1"])
-        self.assertEqual(self.starts(), ["H1", "E1", "F1"])
+        self.assertEqual([t for t, _ in self.admits_in_log()], ["t-1", "t-2", "t-3"])
         marks = self.marks_list()
         end_h = [i for i, m in enumerate(marks) if m.startswith("end H1")][0]
         self.assertGreater(marks.index("start E1"), end_h)
@@ -181,11 +181,10 @@ class Acceptance(GuardCase):
         self.assertEqual(self.starts(), ["Y1", "Z1"])
 
     def test_the_guard_never_sends_a_signal(self):
-        """Source check: the only kill calls are kill -0 liveness probes and the forward-to-child handler."""
         with open(CLI) as f:
             src = f.read()
         calls = [l.strip() for l in src.splitlines() if re.search(r"os\.kill\(|\.send_signal\(|\.terminate\(|\.kill\(\)|killpg", l)]
-        self.assertEqual(sorted(calls), sorted(["os.kill(pid, 0)", "child.send_signal(signum)"]), calls)
+        self.assertEqual(calls, ["child.send_signal(signum)"])
 
 
 if __name__ == "__main__":
