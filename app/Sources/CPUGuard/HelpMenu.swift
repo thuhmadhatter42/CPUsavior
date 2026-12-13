@@ -187,7 +187,7 @@ struct DoctorSheet: View {
         }
         .padding(18)
         .frame(width: 560)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Look.bg)
     }
 }
 

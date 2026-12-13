@@ -13,15 +13,15 @@ struct Accent: Hashable, Sendable {
 
     static let amber = Accent(255, 176, 32)
     static let axiom = Accent(82, 111, 255)
-    static let house = axiom
-    static let base = Accent(16, 17, 20)
+    static let house = amber
+    static let base = Accent(5, 5, 7)
     static let minContrast = 4.5
     static let black = Accent(0, 0, 0)
     static let white = Accent(255, 255, 255)
 
     static let presets: [(name: String, accent: Accent)] = [
-        ("Axiom Blue", .axiom),
         ("Amber", .amber),
+        ("Axiom Blue", .axiom),
         ("Tally Red", Accent(255, 99, 82)),
         ("Lime", Accent(166, 226, 46)),
         ("Mint", Accent(60, 225, 150)),

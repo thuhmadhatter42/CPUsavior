@@ -79,9 +79,7 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
             b.target = self
             b.action = #selector(clicked(_:))
             b.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            guard let display = CustomizeCenter.shared.store("display") else { preconditionFailure("CustomizeTable.swift has no display area") }
-            let host = PassThroughHostingView(rootView: AnyView(StatusLabel(model: model, agents: AgentsModel.shared, machine: .shared,
-                                                                            display: display).accentRoot()))
+            let host = PassThroughHostingView(rootView: AnyView(StatusLabel(model: model, agents: AgentsModel.shared).accentRoot()))
             host.sizeChanged = { [weak self] in self?.resize() }
             host.translatesAutoresizingMaskIntoConstraints = false
             b.addSubview(host)
@@ -113,7 +111,7 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
 
     private func resize() {
         guard let label, let item else { return }
-        let w = max(44, label.fittingSize.width + 8)
+        let w = max(32, label.fittingSize.width + 8)
         if item.length != w { item.length = w }
     }
 
@@ -424,30 +422,19 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
 struct StatusLabel: View {
     @ObservedObject var model: GuardModel
     @ObservedObject var agents: AgentsModel
-    @ObservedObject var machine: MachineModel
-    @ObservedObject var display: CustomizeStore
     @Environment(\.accent) private var theme
 
     var body: some View {
         let s = model.status
-        let cores = s.map { "\($0.coresInUse)/\(model.pool)" } ?? "–/–"
-        let cpu = machine.cpu.map { MachineText.percent($0.busy) } ?? "–"
-        HStack(spacing: 4) {
-            Image(systemName: model.error != nil && s == nil ? "exclamationmark.triangle" : "cpu")
-                .font(.system(size: 12, weight: .medium))
-            if display.shows("barcpu") {
-                Text(cpu).font(.system(size: 12, weight: .medium).monospacedDigit())
-                    .frame(minWidth: 30, alignment: .trailing)
-            }
-            if display.shows("barcores") {
-                Text(cores).font(.system(size: 12, weight: .medium).monospacedDigit())
-                    .foregroundColor(agents.anyHot ? Look.alarm : (model.running ? theme.color : nil))
-            }
-        }
-        .foregroundColor(Color(nsColor: .labelColor))
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(House.appName): CPU \(cpu), \(cores) cores in use" + (agents.anyHot ? ", an agent is hot" : ""))
+        let text = s.map { "\($0.coresInUse)/\(model.pool)" } ?? "–/–"
+        let failing = model.error != nil && s == nil
+        Text(text)
+            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+            .foregroundColor(agents.anyHot ? Look.alarm : failing ? Look.warn : (model.running ? theme.color : Color(nsColor: .labelColor)))
+            .accentGlow(HouseGlow.Full.litText, active: model.running)
+            .fixedSize()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(House.appName): \(failing ? "no reading" : "\(text) cores in use")" + (agents.anyHot ? ", an agent is hot" : ""))
     }
 }
 

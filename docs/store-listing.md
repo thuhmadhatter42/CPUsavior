@@ -83,7 +83,7 @@ node ~/.goatd/goatd.mjs app update cpu-savior --status live
 5. Type your Mac password (or use Touch ID) and click **Open Anyway** once more.
 6. The installer opens. Click **Continue**, then **Install**, and type your password when it asks. It puts "CPU Savior" in your Applications folder.
 7. Open **CPU Savior** from Applications. If the Mac blocks the app too, repeat steps 3 to 5 (the line will name "CPU Savior" this time).
-8. A small chip icon with a number appears in your menu bar, at the top right. Click it. If you use Claude Code, click **Connect to Claude Code** on the card.
+8. A small number such as 4/8 appears in your menu bar, at the top right. Click it. If you use Claude Code, click **Connect to Claude Code** on the card.
 
 On macOS 12 (Monterey) there is no Open Anyway line to look for at first: hold **Control**, click the .pkg, choose **Open**, then **Open** again in the box that appears.
 

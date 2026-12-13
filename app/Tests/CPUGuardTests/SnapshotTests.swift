@@ -75,7 +75,7 @@ final class SnapshotTests: XCTestCase {
         try shoot("7-popover-everything-on", popover(), size: CGSize(width: PopoverView.width, height: 520), to: dir)
         for s in c.stores { await s.reset() }
 
-        try shoot("8-status-label", StatusLabel(model: model, agents: agents, machine: machine, display: display)
+        try shoot("8-status-label", StatusLabel(model: model, agents: agents)
             .padding(6).background(Look.bar), size: CGSize(width: 140, height: 28), scale: 3, to: dir)
 
         try shoot("9-controls-squeezed-4x", HStack(spacing: 6) {

@@ -56,7 +56,7 @@ final class HouseRulesTests: XCTestCase {
         XCTAssertEqual(CustomizeArea.all.map(\.id), ["display", "rows", "colors", "behaviour", "presets"])
         XCTAssertEqual(CustomizeArea.all.flatMap(\.problems), [])
         let display = try XCTUnwrap(CustomizeArea.all.first { $0.id == "display" })
-        XCTAssertEqual(display.fields.filter(\.on).map(\.id), ["memory", "cpu", "network", "cores", "barcpu", "barcores"])
+        XCTAssertEqual(display.fields.filter(\.on).map(\.id), ["memory", "cpu", "network", "cores"])
         XCTAssertEqual(display.field("load")?.on, false, "J: load averages off by default")
         let rows = try XCTUnwrap(CustomizeArea.all.first { $0.id == "rows" })
         XCTAssertEqual(rows.field("label")?.on, false, "J: the job's own words off by default")

@@ -293,7 +293,7 @@ every failure -> AppLog -> Report attaches the log
 | group | file | block | one job |
 |---|---|---|---|
 | routing | `CPUGuardApp.swift` | `AppDelegate`, `Ticker` | start the models; one timer drives the guard read and the machine sample at the chosen rate |
-| routing | `CPUGuardApp.swift` | `StatusLabel` | menu bar face: CPU percent and cores in use, each a Display switch |
+| routing | `CPUGuardApp.swift` | `StatusLabel` | menu bar face: only the cores in use / pool, in the accent while a job runs |
 | machine | `MachineStats.swift` | `MachineReader` | the only block that calls host_statistics, sysctl and getifaddrs |
 | machine | `MachineStats.swift` | `CPULoad.between`, `MemoryStats.make`, `NetRate.between`, `MachineText` | ticks to shares, VM pages to Activity Monitor's split, 32-bit counters to rates (wrap-safe), abbreviated text |
 | machine | `MachineModel.swift` | `MachineModel` | keep the last readings; log each source's failure once and its recovery |
@@ -303,7 +303,7 @@ every failure -> AppLog -> Report attaches the log
 | view | `Rings.swift` | `RingsStrip`, `RingGauge`, `MemoryDetail`, `CPUDetail`, `NetworkDetail`, `HoverCard` | the three rings, their hover details, the one hover mechanism |
 | view | `WorkRowView.swift` | `WorkRowView`, `LaneControls`, `CoreStepper`, `PriorityMenu`, `DoorButton`, `ChangedBadge`, `LanesPanel`, `PoolRow` | one lane's row with its settings on it; idle lanes and the pool behind the footer |
 | view | `AgentsView.swift` | `AgentDetails`, `HotBadge`, `OtherRow`, `StaleNote`, `PoolAutoButton` | an agent's process groups and Gate this; busy processes no agent started |
-| look | `Look.swift` | `Look` | the Axiom palette, type helpers and the one pill shape |
+| look | `Look.swift` | `Look` | the house black palette (Axiom layout), type helpers and the one pill shape |
 | prefs | `Prefs.swift` | `AppPrefs`, `Ring`, `RingTint` | refresh rate and ring colours, saved; pressure colours |
 | prefs | `Presets.swift` | `NamedPresets` | save, load and delete named presets of every area, accent, ring colours and refresh |
 | prefs | `LoginItem.swift` | `LoginItem` | start at login through SMAppService.mainApp |

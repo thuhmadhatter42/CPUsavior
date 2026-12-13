@@ -60,7 +60,7 @@ struct QuickKeysView: View {
             .padding(.horizontal, 16).padding(.vertical, 12)
         }
         .frame(width: 460, height: 520)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Look.bg)
         .onDisappear { keys.stopListening() }
     }
 }
