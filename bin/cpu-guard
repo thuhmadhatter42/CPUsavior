@@ -20,7 +20,7 @@ import time
 
 sys.dont_write_bytecode = True  # never leave __pycache__ in ~/.claude/scripts
 
-__version__ = "0.1.7"  # keep equal to VERSION (a test checks)
+__version__ = "0.1.8"  # keep equal to VERSION (a test checks)
 
 PRIORITIES = ("high", "normal", "low")
 PRIO_RANK = {"high": 0, "normal": 1, "low": 2}
@@ -29,6 +29,7 @@ LANE_DEFAULTS = {"cores": 4, "priority": "normal", "door": "open"}
 RESERVE_DEFAULT = 2
 LABEL_MAX = 60
 CPU_WINDOW = 0.25
+CPU_WINDOW_MAX = 1.5
 SELF_PATH = os.path.realpath(__file__)
 
 # --------------------------------------------------------------------------------------------
@@ -384,10 +385,12 @@ def cpu_reading():
         user, system, idle = (float(x) for x in fake.split(","))
         return {"user": round(user, 1), "system": round(system, 1), "idle": round(idle, 1), "window_s": 0.0}
     t0, a = time.time(), cpu_ticks()
-    time.sleep(CPU_WINDOW)
-    t1, b = time.time(), cpu_ticks()
-    d = [(y - x) % (1 << 32) for x, y in zip(a, b)]
-    total = float(sum(d))
+    total = 0.0
+    while total <= 0 and time.time() - t0 < CPU_WINDOW_MAX:
+        time.sleep(CPU_WINDOW)
+        t1, b = time.time(), cpu_ticks()
+        d = [(y - x) % (1 << 32) for x, y in zip(a, b)]
+        total = float(sum(d))
     if total <= 0:
         raise GuardError("no CPU ticks in %.2fs" % (t1 - t0))
     return {"user": round(100 * (d[0] + d[3]) / total, 1), "system": round(100 * d[1] / total, 1),

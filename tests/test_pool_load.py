@@ -229,11 +229,32 @@ class CpuMeter(PoolCase):
             t0 = time.time()
             c = cg.cpu_reading()
             took = time.time() - t0
-        self.assertLess(took, 0.8)
-        self.assertAlmostEqual(c["window_s"], cg.CPU_WINDOW, delta=0.3)
+        self.assertLess(took, cg.CPU_WINDOW_MAX + 0.5)
+        self.assertGreaterEqual(c["window_s"], cg.CPU_WINDOW - 0.05)
         for k in ("user", "system", "idle"):
             self.assertTrue(0 <= c[k] <= 100, c)
         self.assertAlmostEqual(c["user"] + c["system"] + c["idle"], 100, delta=0.5)
+
+    def test_ticks_that_have_not_moved_yet_are_read_again_never_an_error(self):
+        samples = iter([[10, 10, 10, 0], [10, 10, 10, 0], [10, 10, 10, 0], [16, 12, 12, 0]])
+        saved = cg.cpu_ticks
+        cg.cpu_ticks = lambda: next(samples)
+        try:
+            with InProcess(self):
+                c = cg.cpu_reading()
+        finally:
+            cg.cpu_ticks = saved
+        self.assertEqual((c["user"], c["system"], c["idle"]), (60.0, 20.0, 20.0))
+
+    def test_ticks_that_never_move_are_an_error(self):
+        saved = cg.cpu_ticks
+        cg.cpu_ticks = lambda: [10, 10, 10, 0]
+        try:
+            with InProcess(self):
+                with self.assertRaises(cg.GuardError):
+                    cg.cpu_reading()
+        finally:
+            cg.cpu_ticks = saved
 
     def test_one_load_reading_for_status_and_procs(self):
         for env in ({"CPU_GUARD_FAKE_LOAD": "50"}, {"CPU_GUARD_FAKE_LOAD": "50", "CPU_GUARD_FAKE_PS": self.write("ps.txt", "1 0 0.0 100 1:00 launchd\t/sbin/launchd")}):
