@@ -1,4 +1,3 @@
-"""Calculated pool and the load gate (PLAN section 9): pool math with a fake sysctl, load gate order, no jump-ahead."""
 import json
 import os
 import time
@@ -8,24 +7,24 @@ from helpers import GuardCase, load_cli_module
 
 cg = load_cli_module()
 
+MBP = "hw.logicalcpu=10,hw.memsize=%d" % (32 << 30)
+
 
 def fake_sysctl(logical, gb):
     return "hw.logicalcpu=%d,hw.memsize=%d" % (logical, int(gb * (1 << 30)))
 
 
-class SysctlEnv(object):
-    """Sets CPU_GUARD_FAKE_SYSCTL / HOME for in-process tests, restores after."""
-
-    def __init__(self, test, sysctl=None):
-        self.test, self.sysctl = test, sysctl
-        self.saved = {}
+class InProcess(object):
+    def __init__(self, test, **env):
+        self.test, self.env, self.saved = test, env, {}
 
     def __enter__(self):
-        for k in ("CPU_GUARD_FAKE_SYSCTL", "CPU_GUARD_HOME", "CPU_GUARD_FAKE_LOAD"):
+        for k in set(self.env) | {"CPU_GUARD_HOME", "CPU_GUARD_FAKE_SYSCTL", "CPU_GUARD_FAKE_LOAD", "CPU_GUARD_FAKE_CPU"}:
             self.saved[k] = os.environ.get(k)
-        if self.sysctl is not None:
-            os.environ["CPU_GUARD_FAKE_SYSCTL"] = self.sysctl
+        for k in ("CPU_GUARD_FAKE_SYSCTL", "CPU_GUARD_FAKE_LOAD", "CPU_GUARD_FAKE_CPU"):
+            os.environ.pop(k, None)
         os.environ["CPU_GUARD_HOME"] = self.test.home
+        os.environ.update(self.env)
         cg.reset_logs()
         return self
 
@@ -46,186 +45,204 @@ def run(ticket, lane, cores):
     return {"ticket": ticket, "lane": lane, "cores": cores, "pids": [os.getpid()], "seq": 0}
 
 
-class PoolMath(GuardCase):
-    def pool(self, logical, gb, config=None):
-        with SysctlEnv(self, fake_sysctl(logical, gb)):
-            return cg.pool_size(config or {"pool": None, "lanes": {}})
+class PoolCase(GuardCase):
+    def setUp(self):
+        GuardCase.setUp(self)
+        self.env["CPU_GUARD_FAKE_SYSCTL"] = MBP
 
-    def test_min_of_logical_cpus_and_half_the_ram(self):
-        self.assertEqual(self.pool(10, 32), 10)      # MBP: 10 threads, 32 GB -> 10
-        self.assertEqual(self.pool(24, 64), 24)      # Sofia: 24 threads, 64 GB -> 24
-        self.assertEqual(self.pool(12, 16), 8)       # RAM is the limit: 16 GB / 2
-        self.assertEqual(self.pool(8, 5), 2)         # floor(5 / 2)
-        self.assertEqual(self.pool(4, 1), 1)         # floor(0.5) = 0, never below 1
-        self.assertEqual(self.pool(16, 33.9), 16)    # floor(33.9 / 2) = 16
+    def enter(self, lane, env=None):
+        h = self.holder()
+        return h, self.cli("enter", "--lane", lane, "--holder", str(h.pid), env=env or {}, timeout=20)
+
+
+class PoolMath(PoolCase):
+    def calculated(self, logical, gb):
+        with InProcess(self, CPU_GUARD_FAKE_SYSCTL=fake_sysctl(logical, gb)):
+            return cg.calculated_pool()
+
+    def test_calculated_is_the_min_of_logical_cpus_and_half_the_ram(self):
+        self.assertEqual(self.calculated(10, 32), 10)
+        self.assertEqual(self.calculated(24, 64), 24)
+        self.assertEqual(self.calculated(12, 16), 8)
+        self.assertEqual(self.calculated(8, 5), 2)
+        self.assertEqual(self.calculated(4, 1), 1)
+        self.assertEqual(self.calculated(16, 33.9), 16)
 
     def test_unreadable_hardware_numbers_are_an_error_never_a_guess(self):
-        # RAM unreadable used to mean pool = logical CPUs; logical CPUs unreadable, os.cpu_count() or 4
         for fake, missing in (("hw.logicalcpu=6", "hw.memsize"), ("hw.memsize=%d" % (64 << 30), "hw.logicalcpu")):
-            with SysctlEnv(self, fake):
+            with InProcess(self, CPU_GUARD_FAKE_SYSCTL=fake):
                 with self.assertRaises(cg.GuardError) as ctx:
-                    cg.default_pool()
+                    cg.calculated_pool()
                 self.assertIn(missing, str(ctx.exception))
         r = self.cli("status", "--json", env={"CPU_GUARD_FAKE_SYSCTL": "hw.logicalcpu=6"})
         self.assertEqual(r.returncode, 1)
         self.assertIn("hw.memsize could not be read", r.stderr)
 
     def test_explicit_pool_wins_and_auto_clears_it(self):
-        self.assertEqual(self.pool(10, 32, {"pool": 3, "lanes": {}}), 3)
         env = {"CPU_GUARD_FAKE_SYSCTL": fake_sysctl(12, 16)}
         self.assertEqual(self.cli("pool", "set", "3", env=env).returncode, 0)
-        s = self.cli("status", "--json", env=env)
-        d = json.loads(s.stdout)
-        self.assertEqual((d["pool"], d["pool_mode"]), (3, "set"))
-        self.assertEqual(d["pool_calculated"], 8)  # the calculated value is there while the pool is set by hand
+        d = json.loads(self.cli("status", "--json", env=env).stdout)
+        self.assertEqual((d["pool"], d["pool_mode"], d["pool_calculated"]), (3, "set", 6))
         self.assertIn("(set)", self.cli("status", env=env).stdout)
         self.assertEqual(self.cli("pool", "auto", env=env).returncode, 0)
         d = json.loads(self.cli("status", "--json", env=env).stdout)
-        self.assertEqual((d["pool"], d["pool_mode"], d["pool_calculated"]), (8, "auto", 8))
-        self.assertIn("(auto)", self.cli("status", env=env).stdout)
+        self.assertEqual((d["pool"], d["pool_mode"], d["pool_calculated"]), (6, "auto", 6))
+        self.assertIn("(auto: 8 calculated, 2 reserved for J)", self.cli("status", env=env).stdout)
         self.cli("pool", "set", "5", env=env)
-        self.assertEqual(self.cli("pool", "set", "auto", env=env).returncode, 0)  # set auto = the same thing
+        self.assertEqual(self.cli("pool", "set", "auto", env=env).returncode, 0)
         self.assertEqual(json.loads(self.cli("status", "--json", env=env).stdout)["pool_mode"], "auto")
-        self.assertEqual(self.cli("pool", "set", "default", env=env).returncode, 2)  # one spelling: auto (0.1.0's "default" is gone)
+        self.assertEqual(self.cli("pool", "set", "default", env=env).returncode, 2)
 
 
-class LoadGate(GuardCase):
-    def head(self, config, st, load1):
-        h = cg.pick_head(config, st, cg.pool_size(config), load1)
-        return h["ticket"] if h else None
+class Reserve(PoolCase):
+    def test_the_auto_pool_holds_the_reserve_for_j(self):
+        s = self.status()
+        self.assertEqual((s["pool"], s["pool_mode"], s["pool_calculated"], s["reserve"]), (8, "auto", 8, 2))
+        self.assertEqual(self.cli("pool", "reserve", "0").returncode, 0)
+        self.assertEqual((self.status()["pool"], self.status()["reserve"]), (10, 0))
+        self.assertEqual(self.cli("pool", "reserve", "3").returncode, 0)
+        self.assertEqual(self.status()["pool"], 7)
+        self.assertIn("reserve set 3 (auto pool 7)", self.log_text())
+        self.assertIn("(auto: 10 calculated, 3 reserved for J)", self.cli("status").stdout)
 
-    def cfg(self, **extra):
-        c = {"pool": 8, "load_limit": 5, "lanes": {}}
-        c.update(extra)
-        return c
+    def test_a_pool_set_by_hand_is_taken_as_given(self):
+        self.cli("pool", "set", "10")
+        s = self.status()
+        self.assertEqual((s["pool"], s["pool_mode"], s["reserve"]), (10, "set", 2))
 
-    def test_load_only_counts_while_a_job_is_running(self):
-        c = self.cfg()
-        q = [job("a", "A", 1)]
-        idle = {"seq": 9, "running": [], "queue": list(q)}
-        busy = {"seq": 9, "running": [run("r", "B", 2)], "queue": list(q)}
-        # (a) load 50, nothing running: the head goes in (the line can never starve on outside load)
-        self.assertEqual(self.head(c, idle, 50.0), "a")
-        self.assertIsNone(cg.blocked_by(c, idle, job("a", "A", 1), 8, 50.0))
-        # (b) load 50, one job running: the head waits, and says why
-        self.assertIsNone(self.head(c, busy, 50.0))
-        self.assertEqual(cg.blocked_by(c, busy, job("a", "A", 1), 8, 50.0), "load")
-        # (c) that job leaves: the head goes in even at load 50
-        busy["running"] = []
-        self.assertEqual(self.head(c, busy, 50.0), "a")
-        # (d) a job running but the load is under the limit: normal admission; at or over it waits
-        busy["running"] = [run("r", "B", 2)]
-        self.assertEqual(self.head(c, busy, 4.99), "a")
-        self.assertIsNone(self.head(c, busy, 5.0))
-        self.assertEqual(self.head(c, busy, None), "a")  # gate not applied
-
-    def test_nobody_jumps_ahead_while_load_holds_the_head(self):
-        c = self.cfg(lanes={"E": {"cores": 4}, "F": {"cores": 2}, "R": {"cores": 2}})
-        st = {"seq": 9, "running": [run("r", "R", 2)], "queue": [job("e", "E", 1), job("f", "F", 2)]}
-        self.assertIsNone(self.head(c, st, 9.0))   # F would fit, but E (the head) is held by load
-        self.assertEqual(self.head(c, st, 1.0), "e")
-        st["queue"] = [job("f", "F", 2)]
-        self.assertEqual(self.head(c, st, 1.0), "f")
-        self.assertIsNone(self.head(c, st, 6.0))
-
-    def test_blocked_by_load_comes_last(self):
-        c = self.cfg(lanes={"A": {"door": "closed"}})
-        st = {"seq": 9, "running": [run("r", "B", 2)], "queue": []}
-        pool = 8
-        self.assertEqual(cg.blocked_by(c, st, job("x", "A", 1), pool, 9.0), "door closed")
-        self.assertEqual(cg.blocked_by(c, st, job("x", "B", 1), pool, 9.0), "lane busy")
-        c["lanes"]["C"] = {"cores": 8}
-        self.assertEqual(cg.blocked_by(c, st, job("x", "C", 1), pool, 9.0), "cores")
-        self.assertEqual(cg.blocked_by(c, st, job("x", "D", 1), pool, 9.0), "load")
-        self.assertIsNone(cg.blocked_by(c, st, job("x", "D", 1), pool, 1.0))
-        self.assertIsNone(cg.blocked_by(c, st, job("x", "D", 1), pool))
-        # load alone puts nobody "ahead"
-        self.assertEqual(cg.ahead_of(c, {"seq": 1, "running": [run("r", "B", 2)], "queue": []}, job("n", "D", 1), pool, 9.0), 0)
-
-    def test_auto_limit_is_logical_cpus_plus_one(self):
-        with SysctlEnv(self, "hw.logicalcpu=4,hw.memsize=%d" % (64 << 30)):
-            c = {"pool": None, "lanes": {"A": {"cores": 1}}}
-            self.assertEqual(cg.load_limit(c), 5)
-            self.assertFalse(cg.load_limit_is_set(c))
-            st = {"seq": 9, "running": [run("r", "B", 1)], "queue": [job("a", "A", 1)]}
-            self.assertEqual(self.head(c, st, 4.9), "a")
-            self.assertIsNone(self.head(c, st, 5.0))
-            c["load_limit"] = 12.5
-            self.assertEqual(cg.load_limit(c), 12.5)
-            with self.assertRaises(ValueError):  # nonsense never reads as auto: the file is refused at load
-                cg._check_config({"load_limit": 0.2})
-
-    def test_one_load_reading_for_admission_status_and_procs(self):
-        # status shows the very load the line is judged by (it read os.getloadavg a second time, so a fake never showed)
-        for env in ({"CPU_GUARD_FAKE_LOAD": "50"}, {"CPU_GUARD_FAKE_LOAD": "50", "CPU_GUARD_FAKE_PS": self.write("ps.txt", "1 0 0.0 100 1:00 launchd\t/sbin/launchd")}):
-            out = self.cli("procs" if "CPU_GUARD_FAKE_PS" in env else "status", "--json", env=env).stdout
-            self.assertEqual(json.loads(out)["load"], [50.0, 50.0, 50.0], out)
-        # a fake that is not a number is a broken setup: it fails loud, never a quiet switch to the real load
-        r = self.cli("status", "--json", env={"CPU_GUARD_FAKE_LOAD": "lots"})
+    def test_reserve_refusals(self):
+        for bad in ("-1", "x", "1.5"):
+            r = self.cli("pool", "reserve", bad)
+            self.assertEqual(r.returncode, 2, bad)
+            self.assertIn("0 or more", r.stderr)
+        r = self.cli("pool", "reserve", "10")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("could not convert", r.stderr)
+        self.assertIn("leaves no cores", r.stderr)
+        self.assertEqual(self.status()["reserve"], 2)
+        with open(os.path.join(self.home, "config.json"), "w") as f:
+            json.dump({"reserve": "2", "lanes": {"X": {}}}, f)
+        self.assertEqual(self.status()["lanes"], [])
+        self.assertIn("reserve '2'", self.log_text())
+        with InProcess(self, CPU_GUARD_FAKE_SYSCTL=MBP):
+            with self.assertRaises(cg.GuardError) as ctx:
+                cg.pool_size(dict(cg.default_config(), reserve=10))
+            self.assertIn("leaves no cores", str(ctx.exception))
 
-    def test_set_load_cli(self):
-        env = {"CPU_GUARD_FAKE_SYSCTL": fake_sysctl(10, 32)}
-        d = json.loads(self.cli("status", "--json", env=env).stdout)
-        self.assertEqual((d["load_limit"], d["load_limit_mode"], d["logical_cpus"]), (11, "auto", 10))
-        self.assertEqual(self.cli("pool", "set-load", "3", env=env).returncode, 0)
-        d = json.loads(self.cli("status", "--json", env=env).stdout)
-        self.assertEqual((d["load_limit"], d["load_limit_mode"]), (3, "set"))
-        self.assertEqual(self.cli("pool", "set-load", "7.5", env=env).returncode, 0)
-        self.assertEqual(json.loads(self.cli("status", "--json", env=env).stdout)["load_limit"], 7.5)
-        self.assertEqual(self.cli("pool", "set-load", "auto", env=env).returncode, 0)
-        self.assertEqual(json.loads(self.cli("status", "--json", env=env).stdout)["load_limit_mode"], "auto")
-        for bad in ("0", "x", "-3", "99999"):
-            self.assertNotEqual(self.cli("pool", "set-load", bad, env=env).returncode, 0, bad)
 
-    def start_waiter(self, env, lane="L"):
-        h = self.holder()
-        return h, self.popen_cli("enter", "--lane", lane, "--holder", str(h.pid), "--who", "abcd1234", "--label", "x", env=env)
+class LoadGate(PoolCase):
+    def test_off_by_default_and_never_holds_a_job_with_free_cores(self):
+        s = self.status()
+        self.assertEqual((s["load_limit"], s["load_limit_mode"]), (None, "off"))
+        c = dict(cg.default_config(), pool=8)
+        st = {"seq": 9, "running": [run("r", "B", 4)], "queue": [job("a", "A", 1)]}
+        for busy in (None, 0.0, 99.9, 100.0):
+            self.assertIsNone(cg.blocked_by(c, st, job("a", "A", 1), 8, busy))
+            self.assertEqual(cg.pick_head(c, st, 8, busy)["ticket"], "a")
+        self.assertIsNone(cg.gate_busy(c))
 
-    def test_idle_machine_at_load_50_still_admits(self):
-        env = {"CPU_GUARD_FAKE_LOAD": "50", "CPU_GUARD_FAKE_SYSCTL": fake_sysctl(10, 32)}
-        h = self.holder()
-        r = self.cli("enter", "--lane", "L", "--holder", str(h.pid), env=env, timeout=20)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("export CPU_GUARD_TICKET=", r.stdout)
-        self.assertNotIn("Machine load", r.stderr)
+    def test_set_load_takes_off_auto_or_a_busy_percent(self):
+        self.assertEqual(self.cli("pool", "set-load", "70").returncode, 0)
+        s = self.status()
+        self.assertEqual((s["load_limit"], s["load_limit_mode"]), (70, "set"))
+        self.assertEqual(self.cli("pool", "set-load", "72.5").returncode, 0)
+        self.assertEqual(self.status()["load_limit"], 72.5)
+        self.assertEqual(self.cli("pool", "set-load", "auto").returncode, 0)
+        s = self.status()
+        self.assertEqual((s["load_limit"], s["load_limit_mode"]), (80, "auto"))
+        self.assertEqual(self.cli("pool", "set-load", "off").returncode, 0)
+        s = self.status()
+        self.assertEqual((s["load_limit"], s["load_limit_mode"]), (None, "off"))
+        self.assertIn("load gate off", self.cli("status").stdout)
+        for bad in ("0", "101", "x", "-3", "1000"):
+            r = self.cli("pool", "set-load", bad)
+            self.assertEqual(r.returncode, 2, bad)
+            self.assertIn("1 to 100", r.stderr)
+        with open(os.path.join(self.home, "config.json"), "w") as f:
+            json.dump({"load_gate": 250, "lanes": {"X": {}}}, f)
+        self.assertEqual(self.status()["lanes"], [])
+        self.assertIn("load_gate 250", self.log_text())
 
-    def test_waiter_holds_for_load_while_a_job_runs_then_goes_in(self):
-        loadfile = os.path.join(self.work, "load")
-        with open(loadfile, "w") as f:
-            f.write("50")
-        env = {"CPU_GUARD_FAKE_LOAD": "@" + loadfile, "CPU_GUARD_FAKE_SYSCTL": fake_sysctl(10, 32)}
-        first = self.holder()
-        r = self.cli("enter", "--lane", "first", "--holder", str(first.pid), env=env, timeout=20)
-        self.assertIn("CPU_GUARD_TICKET=t-1", r.stdout)  # in at load 50: nothing was running
-        h, p = self.start_waiter(env)
+    def test_the_gate_reads_cpu_busy_only_while_a_job_runs(self):
+        c = dict(cg.default_config(), pool=8, load_gate=70)
+        idle = {"seq": 9, "running": [], "queue": [job("a", "A", 1)]}
+        busy = {"seq": 9, "running": [run("r", "B", 2)], "queue": [job("a", "A", 1)]}
+        self.assertIsNone(cg.blocked_by(c, idle, job("a", "A", 1), 8, 99.0))
+        self.assertEqual(cg.blocked_by(c, busy, job("a", "A", 1), 8, 70.0), "load")
+        self.assertIsNone(cg.blocked_by(c, busy, job("a", "A", 1), 8, 69.9))
+        self.assertIsNone(cg.blocked_by(c, busy, job("a", "A", 1), 8, None))
+        self.assertEqual(cg.wait_reasons(c, busy, 8, 90.0), {"a": "load"})
+        self.assertEqual(cg.ahead_of(c, {"seq": 9, "running": [run("r", "B", 2)], "queue": []}, job("n", "D", 2), 8, 90.0), 0)
 
-        def queued():
-            d = json.loads(self.cli("status", "--json", env=env).stdout)
-            return d["queue"] and d
-        d = self.wait_until(queued)
-        self.assertEqual(d["queue"][0]["blocked_by"], "load")
-        time.sleep(0.8)
-        self.assertIsNone(p.poll(), "must still be waiting while the load is high and a job runs")
-        with open(loadfile, "w") as f:
-            f.write("0.5")
-        out, err = p.communicate(timeout=15)
-        self.assertEqual(p.returncode, 0, err)
-        self.assertIn("export CPU_GUARD_TICKET=", out)
-        self.assertIn("Machine load 50.0 is over 11.0", err)
+    def test_nobody_jumps_ahead_while_the_gate_holds_the_head(self):
+        c = dict(cg.default_config(), pool=8, load_gate=50, lanes={"E": {"cores": 4}, "F": {"cores": 2}, "R": {"cores": 2}})
+        st = {"seq": 9, "running": [run("r", "R", 2)], "queue": [job("e", "E", 1), job("f", "F", 2)]}
+        self.assertIsNone(cg.pick_head(c, st, 8, 60.0))
+        self.assertEqual(cg.pick_head(c, st, 8, 10.0)["ticket"], "e")
 
-    def test_waiter_goes_in_when_the_running_job_leaves_even_at_load_50(self):
-        env = {"CPU_GUARD_FAKE_LOAD": "50", "CPU_GUARD_FAKE_SYSCTL": fake_sysctl(10, 32)}
-        first = self.holder()
-        r = self.cli("enter", "--lane", "first", "--holder", str(first.pid), env=env, timeout=20)
+    def test_a_waiter_holds_for_cpu_busy_then_goes_in(self):
+        cpu = os.path.join(self.work, "cpu")
+        with open(cpu, "w") as f:
+            f.write("60,30,10")
+        env = {"CPU_GUARD_FAKE_CPU": "@" + cpu}
+        self.cli("pool", "set-load", "70")
+        h1, r = self.enter("first", env)
         self.assertIn("CPU_GUARD_TICKET=t-1", r.stdout)
-        h, p = self.start_waiter(env)
+        h2 = self.holder()
+        p = self.popen_cli("enter", "--lane", "second", "--holder", str(h2.pid), env=env)
         d = self.wait_until(lambda: (lambda x: x["queue"] and x)(json.loads(self.cli("status", "--json", env=env).stdout)))
         self.assertEqual(d["queue"][0]["blocked_by"], "load")
         time.sleep(0.6)
         self.assertIsNone(p.poll())
-        self.assertEqual(self.cli("leave", "--ticket", "t-1", env=env).returncode, 0)
+        with open(cpu, "w") as f:
+            f.write("20,10,70")
         out, err = p.communicate(timeout=15)
-        self.assertEqual(p.returncode, 0, err)
-        self.assertIn("export CPU_GUARD_TICKET=", out)
+        self.assertIn("export CPU_GUARD_TICKET=t-2", out)
+        self.assertIn("CPU 90% busy is at or over 70%", err)
+
+    def test_the_gate_on_still_admits_when_nothing_runs(self):
+        self.cli("pool", "set-load", "10")
+        h, r = self.enter("only", {"CPU_GUARD_FAKE_CPU": "90,9,1"})
+        self.assertIn("CPU_GUARD_TICKET=t-1", r.stdout)
+
+    def test_the_old_load_average_limit_is_retired_once_and_logged(self):
+        with open(os.path.join(self.home, "config.json"), "w") as f:
+            json.dump({"pool": 8, "load_limit": 1000, "lanes": {"artemis": {"cores": 4}}}, f)
+        s = self.status()
+        self.assertEqual((s["load_limit_mode"], s["pool"], s["lanes"][0]["name"]), ("off", 8, "artemis"))
+        with open(os.path.join(self.home, "config.json")) as f:
+            self.assertNotIn("load_limit", json.load(f))
+        self.status()
+        self.assertEqual(self.log_text().count("retired load_limit=1000"), 1)
+
+
+class CpuMeter(PoolCase):
+    def test_status_sends_the_measured_cpu(self):
+        env = {"CPU_GUARD_FAKE_CPU": "52.04,23.4,24.56"}
+        s = json.loads(self.cli("status", "--json", env=env).stdout)
+        self.assertEqual(s["cpu"], {"user": 52.0, "system": 23.4, "idle": 24.6, "window_s": 0.0})
+        self.assertIn("CPU 52% user, 23% system, 25% idle", self.cli("status", env=env).stdout)
+        r = self.cli("status", "--json", env={"CPU_GUARD_FAKE_CPU": "lots"})
+        self.assertEqual(r.returncode, 1)
+
+    def test_the_real_reading_is_short_and_adds_up(self):
+        with InProcess(self):
+            t0 = time.time()
+            c = cg.cpu_reading()
+            took = time.time() - t0
+        self.assertLess(took, 0.8)
+        self.assertAlmostEqual(c["window_s"], cg.CPU_WINDOW, delta=0.3)
+        for k in ("user", "system", "idle"):
+            self.assertTrue(0 <= c[k] <= 100, c)
+        self.assertAlmostEqual(c["user"] + c["system"] + c["idle"], 100, delta=0.5)
+
+    def test_one_load_reading_for_status_and_procs(self):
+        for env in ({"CPU_GUARD_FAKE_LOAD": "50"}, {"CPU_GUARD_FAKE_LOAD": "50", "CPU_GUARD_FAKE_PS": self.write("ps.txt", "1 0 0.0 100 1:00 launchd\t/sbin/launchd")}):
+            out = self.cli("procs" if "CPU_GUARD_FAKE_PS" in env else "status", "--json", env=env).stdout
+            self.assertEqual(json.loads(out)["load"], [50.0, 50.0, 50.0], out)
+        r = self.cli("status", "--json", env={"CPU_GUARD_FAKE_LOAD": "lots"})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("could not convert", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

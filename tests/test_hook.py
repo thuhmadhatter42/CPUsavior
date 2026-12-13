@@ -146,6 +146,18 @@ class Fixtures(DoorCase):
             # everything after the gate is the original, only -j changed: strip the prefix and compare shape
             self.assertTrue(line.split(")\" && ", 1)[1].strip(), line)
 
+    def test_a_command_inside_sh_c_is_gated_by_its_own_kind_and_left_as_typed(self):
+        for cmd in ('bash -c "make -j8 all"', "sh -c 'cd x && make'", 'bash -lc "xcodebuild -scheme X build"',
+                    'zsh -o pipefail -c "swift build"', 'nohup bash -c "ninja" > log 2>&1', '/bin/bash -c "./build-app.sh"',
+                    "bash -c \"sh -c 'cargo build'\""):
+            line, _ = self.gated(cmd)
+            self.assertTrue(line.endswith(")\" && " + cmd), line)
+        for cmd in ('bash -c "echo make"', "bash -c 'ls -la'", "sh -c \"git commit -m 'run make'\"", "bash -x deploy.sh", "zsh -c"):
+            self.passes(cmd)
+        self.cli("rule", "add", "--comm", "ffmpeg")
+        line, _ = self.gated("bash -c 'ffmpeg -i a.mov b.mp4'")
+        self.assertIn("ffmpeg -i a.mov", line)
+
     def test_quoted_text_is_never_rewritten(self):
         line, _ = self.gated('make -j8 CFLAGS="-j9 make" && echo "xcodebuild build -j7"')
         self.assertIn('-j"$CPU_GUARD_JOBS" CFLAGS="-j9 make"', line)
@@ -223,6 +235,15 @@ class LineLength(DoorCase):
         _, ctx = self.gated("make")
         self.assertIn("2 ahead now", ctx["additionalContext"])
         w.terminate()
+
+    def test_the_deny_text_names_cpu_busy_when_the_gate_holds_the_head(self):
+        self.cli("pool", "set-load", "50")
+        self.cli("enter", "--lane", "other", "--holder", str(self.holder().pid))
+        _, ctx = self.gated("make", env={"CPU_GUARD_FAKE_CPU": "60,20,20"})
+        self.assertIn("the CPU is busy (80%, the load gate waits at 50%)", ctx["additionalContext"])
+        self.cli("pool", "set-load", "off")
+        _, ctx = self.gated("make", env={"CPU_GUARD_FAKE_CPU": "60,20,20"})
+        self.assertIn("0 ahead now", ctx["additionalContext"])
 
     def test_a_job_that_would_go_straight_in_has_nobody_ahead(self):
         self.cli("enter", "--lane", "other", "--holder", str(self.holder().pid))  # another lane, fits (4+4=8 of 8)

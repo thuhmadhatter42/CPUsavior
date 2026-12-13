@@ -28,7 +28,7 @@ class Surface(GuardCase):
             self.assertIn('__version__ = "%s"' % VERSION, f.read())
 
     def test_help_exists_for_every_command_and_follows_board_talk(self):
-        for args in ([], ["enter"], ["leave"], ["run"], ["status"], ["lane"], ["lane", "set"], ["lane", "rm"], ["pool"], ["pool", "set"], ["pool", "auto"], ["pool", "set-load"],
+        for args in ([], ["enter"], ["leave"], ["run"], ["status"], ["lane"], ["lane", "set"], ["lane", "rm"], ["pool"], ["pool", "set"], ["pool", "auto"], ["pool", "set-load"], ["pool", "reserve"], ["adopt"],
                      ["procs"], ["rule"], ["rule", "add"], ["rule", "ls"], ["rule", "rm"]):
             r = self.cli(*(args + ["--help"]))
             self.assertEqual(r.returncode, 0, "%s: %s" % (args, r.stderr))
@@ -36,11 +36,10 @@ class Surface(GuardCase):
             for w in BANNED:
                 self.assertNotIn(w, low, "%s help says %r" % (args, w))
         out = self.cli("--help").stdout
-        for sub in ("enter", "leave", "run", "status", "lane", "pool", "procs", "rule"):
+        for sub in ("enter", "leave", "run", "status", "lane", "pool", "procs", "rule", "adopt"):
             self.assertIn(sub, out)
-        # each one-line summary in the command list is a phrase, 60 characters at most
-        sub_lines = [l for l in out.splitlines() if re.match(r"^    (enter|leave|run|status|lane|pool|procs|rule) ", l)]
-        self.assertEqual(len(sub_lines), 8)
+        sub_lines = [l for l in out.splitlines() if re.match(r"^    (enter|leave|run|status|lane|pool|procs|rule|adopt) ", l)]
+        self.assertEqual(len(sub_lines), 9)
         for l in sub_lines:
             self.assertLessEqual(len(l.split(None, 1)[1].strip()), 60, l)
 
@@ -287,7 +286,7 @@ class FailOpen(GuardCase):
         # hand-edited values the one writer never writes: before, each read as its default and the file kept the lie
         for cfg, why in (({"lanes": {"X": {"cores": "8"}}}, "lane 'X' cores"), ({"lanes": {"X": {"door": "ajar"}}}, "lane 'X' door"),
                          ({"lanes": {"X": {"priority": "urgent"}}}, "lane 'X' priority"), ({"pool": 0}, "pool 0"),
-                         ({"pool": True}, "pool True"), ({"load_limit": 0.2}, "load_limit 0.2"), ({"rule_seq": "3"}, "rule_seq")):
+                         ({"pool": True}, "pool True"), ({"load_gate": 0.2}, "load_gate 0.2"), ({"reserve": -1}, "reserve -1"), ({"rule_seq": "3"}, "rule_seq")):
             with open(os.path.join(self.home, "config.json"), "w") as f:
                 json.dump(cfg, f)
             s = self.status()

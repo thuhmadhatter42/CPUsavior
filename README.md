@@ -28,6 +28,10 @@ or `npx|pnpm exec playwright` with `test|screenshot|pdf|open|codegen|cr|ff|wk` (
 `install`, `--help`), `node` on a script path containing `puppeteer` or `playwright`. A `render.py`
 outside real-search, `echo render.py`, `grep playwright file` pass. No -j edits for these.
 
+A heavy command inside `sh|bash|zsh|dash|ksh -c "..."` (any flags: `-lc`, `-o pipefail -c`) is gated by its
+own kind with no -j edits: the string stays as typed, so the env caps (`MAKEFLAGS`, ...) apply but an explicit
+`-jN` inside the quotes stays. `bash -c "echo make"` passes.
+
 Plus **custom rules** (`cpu-guard rule add`, below): any command that matches one is gated as kind `custom`
 by the same segment logic (first command word, after `nice`, `time`, `cd x &&`, pipes), with no -j edits.
 
@@ -48,36 +52,73 @@ must not retry.
 
 ## Lanes, cores, priority
 
-- **Pool** = cores the guard hands out. Default is calculated from the Mac: the smaller of logical
-  CPUs and floor(RAM in GB / 2) (MBP 10 threads, 32 GB = 10; Sofia 24 threads, 64 GB = 24), read with
-  `sysctl hw.logicalcpu hw.memsize`. If either cannot be read the CLI says so (and `enter` fails open,
-  logged); it never guesses a number.
-  `cpu-guard pool set N` sets it by hand, `cpu-guard pool auto` (or `pool set auto`) goes back to the
-  calculated value; `status` shows which one is in use (`auto` / `set`).
-- **Load gate** (GNU make `-l` semantics): while at least one admitted job is running, the head of the line
-  also waits until the 1 minute load average is below logical CPUs + 1 (or until the running jobs finish),
-  so load the guard cannot see (browsers, apps) slows admission instead of stacking on top. With nothing
-  running the head goes in at any load (lane, door and cores rules still apply), so outside load can never
-  starve the line. Nobody behind the head jumps ahead; `status` shows `blocked_by: "load"`.
+- **Pool** = cores the guard hands out. Auto = the calculated pool minus the **reserve**. Calculated = the
+  smaller of logical CPUs and floor(RAM in GB / 2) (MBP 10 threads, 32 GB = 10; Sofia 24 threads, 64 GB = 24),
+  read with `sysctl hw.logicalcpu hw.memsize`. If either cannot be read the CLI says so (and `enter` fails
+  open, logged); it never guesses a number.
+- **Reserve** = cores held back for J to use the Mac (default 2): MBP auto pool 10 - 2 = 8, two 4-core
+  builders at once. `cpu-guard pool reserve N` (0 or more; refused when it leaves no cores).
+  `cpu-guard pool set N` sets the pool by hand and is taken as given (no reserve taken off); `pool auto`
+  (or `pool set auto`) goes back to calculated minus reserve; `status` shows which one is in use (`auto` / `set`).
+- **Load gate**, off by default: with free cores and the gate off, a job never waits. `pool set-load N`
+  turns it on: while at least one admitted job is running, the head of the line also waits until measured
+  CPU busy (user + system, `host_statistics` ticks over 0.25 s) is under N percent (1-100). `auto` = the
+  share of cores outside the reserve (MBP 80%); `off` turns it off. With nothing running the head goes in at
+  any load. Nobody behind the head jumps ahead; `status` shows `blocked_by: "load"`.
+  Why not the load average any more (0.1.3-0.1.6): macOS load average counts every runnable and waiting
+  thread on the Mac. On 2026-12-12 20:38 it read 176 with the CPU about 75% busy and 6 cores free, and the
+  gate (limit 11) held a 4-core job for 15 minutes. A `load_limit` left in `config.json` is dropped on the
+  next CLI read, logged (`config: retired load_limit=...`).
   Each waiting job's `blocked_by` is one of `lane busy`, `door closed`, `cores`, `load`, or `ready` (nothing holds it: it goes in at
   its next poll). A job behind a blocked head shows the head's reason.
-  `cpu-guard pool set-load N` (a number, 1 or more) or `pool set-load auto`.
 - **Lane** = one project or agent. Name = git repo name (a worktree or submodule gives its main repo's
   name, a bare `x.git` gives `x`), else the folder name. Read from git's own files (`.git`, `gitdir:`,
   `commondir`), no `git` process, one resolver for `enter`, `run`, the door and `procs`.
   Override with env `CPU_GUARD_LANE` or `CPU_GUARD_LANE=x make`.
   A lane is created with its first job: 4 cores (`status --json` sends it as `default_cores`), `normal`, door `open`.
-- **Cores** per lane = what each of its jobs gets (`-j<cores>`, capped at the pool).
+- **Cores** per lane = what each of its jobs gets (`-j<cores>`, capped at the pool). Changing a lane's cores
+  while its job runs is allowed: the running job keeps the cores it was let in with, the change applies to
+  the lane's next run. `lane set` prints and logs `lane X: t-N keeps 4 cores until it ends; its next run gets 2`;
+  `status --json` running entries carry `cores` (granted), `lane_cores` and `cores_changed`.
 - **Priority** `high` / `normal` / `low`. **Door** `open` / `closed` (closed: its jobs wait, the
   running one is untouched).
 - **Rule:** one job per lane at a time. Order of service = priority, then arrival. The first waiting
   job whose lane is free is the head; it goes in when free cores >= its lane's cores. If it does
-  not fit, nobody behind it jumps ahead. Dead holders and waiters (`kill -0`) are cleared on every
-  pass. Setting changes apply to the next admission only.
+  not fit, nobody behind it jumps ahead. Dead holders and waiters are cleared on every pass, every
+  `status` read included. Liveness is one `ps -o pid=,stat= -p <pids>` call (`live_pids`): a zombie
+  (exited, not yet waited for, which a signal-0 probe calls alive) is dead, and another user's process
+  (where a signal-0 probe gets EPERM, as in a sandbox) is alive. A process table that cannot be read is an
+  error, never a guess. Setting changes apply to the next admission only.
+- **Adopt**: `cpu-guard adopt PID --lane L [--label T]` puts an already-running process (an agent build the
+  door missed) under lane L: it holds the lane's cores against the pool until it ends (reaped like any
+  holder) or `leave --ticket`. It is never paused, stopped or killed. Refused: a process that is not running,
+  one already held, a lane that already runs a job. `status` marks it `adopted`.
 - Parallelism is held to the lane's cores: env (`MAKEFLAGS`, `JOBS`, `CMAKE_BUILD_PARALLEL_LEVEL`,
   `CARGO_BUILD_JOBS`, `CPU_GUARD_JOBS`), explicit `-jN` / `--jobs N` rewritten, and
   `xcodebuild -jobs`, `swift build|test -j`, `ninja -j` added where the tool ignores the env. Tools
   with no knob (npm build, test runners) still count the lane's cores.
+
+## Session map and signal path
+
+Signal path: Bash call -> door `analyze` (tokenize -> `classify`, `shell_c_text` for `sh -c`) -> deny with
+`enter` -> `acquire` (queue -> each poll: `gate_busy` only when the load gate is on -> `pick_head` /
+`blocked_by` against `pool_size` = `auto_pool` (calculated - reserve) or set -> admit, `running_entry`) ->
+exports + trap -> build -> `leave` / `reap` (`live_pids`). By hand: `adopt` -> `running_entry` (adopted).
+Views: `status` -> `snapshot` (`cpu_reading`, `reap`, `wait_reasons`) -> JSON / text.
+
+| group | file | block | one job |
+|---|---|---|---|
+| config | bin/cpu-guard | `_check_config`, `load_config` (`RETIRED_CONFIG`) | check config.json; drop retired keys once, logged |
+| pool | bin/cpu-guard | `calculated_pool`, `auto_pool`, `pool_size` | cores the guard hands out (calculated - reserve, or set) |
+| gate | bin/cpu-guard | `load_gate_mode`, `busy_limit`, `gate_busy` | the optional load gate: off / auto / set, the busy % it waits under |
+| meter | bin/cpu-guard | `cpu_ticks`, `cpu_reading`, `cpu_busy` | the one CPU reading (host_statistics, 0.25 s window) |
+| admission | bin/cpu-guard | `blocked_by`, `pick_head`, `wait_reasons`, `ahead_of` | who goes in next, and why the rest wait |
+| liveness | bin/cpu-guard | `live_pids`, `reap` | which recorded pids are alive (ps; zombie = dead); drop dead holders |
+| lanes | bin/cpu-guard | `ensure_lane`, `lane_cfg`, `lane_need` | a lane's settings; create it with defaults |
+| slots | bin/cpu-guard | `acquire`, `running_entry`, `drop_ticket`, `tell` | wait in line, admit, release; stderr that cannot end the wait |
+| admin | bin/cpu-guard | `cmd_lane`, `cmd_pool`, `cmd_adopt` | lane set (records changes to a running lane), pool / reserve / load gate, adopt |
+| view | bin/cpu-guard | `snapshot`, `cmd_status` | status JSON (cpu, reserve, per-job cores) and text |
+| door | hooks/cpu-guard-door.py | `classify`, `shell_c_text`, `build_edits`, `line_now` | gate heavy commands (also inside `sh -c`); the deny text |
 
 ## CLI
 
@@ -88,9 +129,11 @@ cpu-guard run [--lane L] -- CMD ...                               wait, run, giv
 cpu-guard status [--json]                                         pool, lanes, running, line, log paths
 cpu-guard lane set L [--cores N] [--priority high|normal|low] [--door open|closed]
 cpu-guard lane rm L
-cpu-guard pool set N|auto                                         cores the guard hands out (auto = calculated)
-cpu-guard pool auto                                               back to the calculated pool
-cpu-guard pool set-load N|auto                                    load the head waits under while a job runs (auto = logical CPUs + 1)
+cpu-guard pool set N|auto                                         cores the guard hands out (auto = calculated - reserve)
+cpu-guard pool auto                                               back to calculated - reserve
+cpu-guard pool reserve N                                          cores held back for J (default 2)
+cpu-guard pool set-load off|N|auto                                CPU busy % the head waits under while a job runs (default off)
+cpu-guard adopt PID --lane L [--label T]                          count a running process against the pool
 cpu-guard procs [--json]                                          every process linked to the agent that started it
 cpu-guard rule add --comm NAME | --match GLOB [--label T]         gate one more command
 cpu-guard rule ls [--json]  |  rule rm ID
@@ -133,12 +176,15 @@ is skipped by `rule ls` and never answers for `rule add`.
   guessed holder. A cancel (Ctrl-C, SIGTERM) at any point of `enter`, even before it is in line, is
   `exit 130`/`143`, never an ungated run.
 - `run` forwards SIGINT/SIGTERM/SIGHUP it receives to the child, nothing else. The guard sends no
-  other signal, ever; the only `kill` calls are `kill -0` liveness probes.
+  other signal, ever, and makes no `kill` call (liveness is read from the process table).
+- A waiting `enter` whose stderr closes (the agent's pipe went away) stays in line and logs `stderr closed`
+  once. Before, it died with BrokenPipeError, failed open and let the build run ungated (8 times on
+  2026-12-09, `enter failed: BrokenPipeError` in the log).
 - Waiters poll every 2 s (env `CPU_GUARD_POLL` for tests) and use no CPU between polls.
 
 ## Data and logs
 
-All under `~/.cpu-guard/` (env `CPU_GUARD_HOME`): `config.json` (pool, load limit, lanes, rules), `state.json`
+All under `~/.cpu-guard/` (env `CPU_GUARD_HOME`): `config.json` (pool, reserve, load gate, lanes, rules), `state.json`
 (running + line), `lock`. Only the CLI writes them, under `flock`, atomically. Each file is checked whole
 when read: not JSON, or a value of the wrong kind (a lane's cores, priority or door, the pool, the load
 limit, `rules` not a list, a running or waiting entry missing a field or with a pid under 2) makes it
@@ -150,8 +196,9 @@ read, never half a picture; the door still gates the command and leaves the file
 Logs (house-kit `houselog.py`, local time, rotated at 5 MB x 3), `cpu-guard status` prints both paths:
 
 - `~/.cpu-guard/logs/cpu-guard.log`: CLI errors plus one line per event: `queued`, `admit`
-  (waited, free cores before), `release` (held for), `cleanup` (dead holder or waiter), `lane set`,
-  `pool set`, `load limit set`, `rule added|removed`, `door: gated`.
+  (waited, free cores before), `release` (held for), `cleanup` (dead holder or waiter), `lane set`
+  (plus `keeps N cores until it ends` when a running job's lane changed), `pool set`, `reserve set`,
+  `load gate set`, `adopt`, `stderr closed`, `config: retired`, `rule added|removed`, `door: gated`.
 - `~/.cpu-guard/logs/door-errors.log`: anything the hook could not do. If it could not classify the
   command, the command goes through ungated; if it could only not read the line (for the "N ahead" text),
   it still gates.

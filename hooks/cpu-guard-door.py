@@ -410,20 +410,38 @@ def gate_rule_name(kind, rule):
 
 
 class Hit(collections.namedtuple("Hit", "kind tool sub rule")):
-    """One heavy command: kind (make, waf, browser, ..., custom), tool / sub = indexes into the segment
-    (where -j edits go), rule = the custom rule that matched (None for a built-in)."""
     __slots__ = ()
 
     def gate_rule(self):
         return gate_rule_name(self.kind, self.rule)
 
 
+SHELLS = ("sh", "bash", "zsh", "dash", "ksh")
+
+
+def shell_c_text(name, args):
+    if name not in SHELLS:
+        return None
+    k, has_c = 0, False
+    while k < len(args) and args[k][:1] in ("-", "+") and args[k] != "--":
+        a = args[k]
+        if a in ("-o", "+o", "-O", "+O"):
+            k += 2
+            continue
+        if not a.startswith("--") and "c" in a[1:]:
+            has_c = True
+        k += 1
+    return args[k] if has_c and k < len(args) else None
+
+
 def classify(seg, i, cwd="", rules=None):
-    """-> Hit when seg[i:] is a heavy command, else None. Indexes are into seg.
-    rules = valid custom rules; a command matching one is kind "custom" (after the built-ins), and the Hit carries it."""
+    vals = [t.val for t in seg[i:]]
+    inner = shell_c_text(os.path.basename(vals[0]), vals[1:]) if vals else None
+    if inner is not None:
+        hits = analyze(inner, rules)[1]
+        return Hit(hits[0][1].kind, None, None, hits[0][1].rule) if hits else None
     hit = _classify_builtin(seg, i, cwd)
     if hit is None and rules:
-        vals = [t.val for t in seg[i:]]
         r = custom_rule(os.path.basename(vals[0]), " ".join(vals), rules) if vals else None
         if r is not None:
             return Hit("custom", i, i, r)
@@ -480,11 +498,10 @@ JOBS_TXT = '"$CPU_GUARD_JOBS"'
 
 
 def build_edits(seg, hit):
-    """Text edits (start, end, new) that cap this heavy segment's parallelism. Never touches quoted text of other words."""
     kind, tool, sub = hit.kind, hit.tool, hit.sub
     edits = []
-    if kind in ("browser", "custom"):
-        return edits  # no -j to cap: the line itself is the limit
+    if kind in ("browser", "custom") or tool is None:
+        return edits
     found = False
     k = tool + 1
     while k < len(seg):
@@ -640,17 +657,15 @@ def display_path(p):
 
 
 def line_now(cli, lane):
-    """The line as it stands, read only: the door never writes state. A file that cannot be read is left
-    exactly as it is; `enter` (the one writer) moves a corrupt one aside when the gated command arrives."""
     config = cli.load_config(heal=False)
     state = cli.load_state(heal=False)
     cli.reap(state, quiet=True)
     pool = cli.pool_size(config)
     probe = {"ticket": "~new", "seq": 10 ** 12, "lane": lane}
-    load1 = cli.load_avg()[0]
-    return {"ahead": cli.ahead_of(config, state, probe, pool, load1), "running": len(state["running"]),
-            "by_load": cli.blocked_by(config, state, probe, pool, load1) == "load",
-            "cores": cli.lane_need(config, lane, pool), "load1": load1, "limit": cli.load_limit(config)}
+    busy = cli.gate_busy(config)
+    return {"ahead": cli.ahead_of(config, state, probe, pool, busy), "running": len(state["running"]),
+            "by_load": cli.blocked_by(config, state, probe, pool, busy) == "load",
+            "cores": cli.lane_need(config, lane, pool), "busy": busy, "limit": cli.busy_limit(config)}
 
 
 def run():
@@ -711,9 +726,9 @@ def run():
                    "Once it is sent you are in line: do not retry it. Use run_in_background: true; "
                    "it prints \"in\" when your turn comes." % (line["ahead"], line["running"]))
         elif line["by_load"]:
-            ctx = ("0 ahead, but the machine load is high (load %.1f, limit %.1f): the gated command waits until it drops. "
+            ctx = ("0 ahead, but the CPU is busy (%.0f%%, the load gate waits at %.0f%%): the gated command waits until it drops. "
                    "You are not in line until you send it. Use run_in_background: true; do not retry it once sent."
-                   % (line["load1"], line["limit"]))
+                   % (line["busy"], line["limit"]))
         else:
             ctx = ("0 ahead now. You are not in line until you send the gated command; it starts at once. "
                    "Do not retry it once sent.")

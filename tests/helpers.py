@@ -71,7 +71,7 @@ def validate(inst, schema, path="$"):
     """Tiny JSON-Schema subset: type, required, properties, items, enum, minimum, minItems, maxItems."""
     errs = []
     t = schema.get("type")
-    types = {"object": dict, "array": list, "string": str, "integer": int, "number": (int, float), "null": type(None)}
+    types = {"object": dict, "array": list, "string": str, "integer": int, "number": (int, float), "null": type(None), "boolean": bool}
     if t:
         allowed = t if isinstance(t, list) else [t]
         match = [one for one in allowed if isinstance(inst, types[one]) and not (one in ("integer", "number") and isinstance(inst, bool))]
@@ -109,6 +109,7 @@ class GuardCase(unittest.TestCase):
         self.env["CPU_GUARD_HOME"] = self.home
         self.env["CPU_GUARD_POLL"] = self.poll
         self.env["CPU_GUARD_FAKE_LOAD"] = "0"  # the machine's real load must never gate a test; load tests set their own
+        self.env["CPU_GUARD_FAKE_CPU"] = "0,0,100"
         self.env["PATH"] = py_bin_dir() + os.pathsep + self.env.get("PATH", "")
         self.env["HOME"] = os.environ.get("HOME", "")
         self.procs = []

@@ -3,6 +3,7 @@ import os
 import subprocess
 import unittest
 
+import helpers
 from helpers import GuardCase, load_cli_module
 
 cg = load_cli_module()
@@ -106,9 +107,10 @@ class Admission(unittest.TestCase):
         st = state(running=[run("h", "H", 4)], queue=[job("e", "E", 1), job("f", "F", 2)])
         self.assertEqual(cg.wait_reasons(c, st, 8), {"e": "cores", "f": "cores"})
         # a head held by the load: the line behind it waits on load, not cores
-        c2 = cfg(pool=8, A={"cores": 1}, B={"cores": 1}, H={"cores": 1})
+        c2 = dict(cfg(pool=8, A={"cores": 1}, B={"cores": 1}, H={"cores": 1}), load_gate=40)
         st = state(running=[run("h", "H", 1)], queue=[job("a", "A", 1), job("b", "B", 2)])
-        self.assertEqual(cg.wait_reasons(c2, st, 8, load1=50.0), {"a": "load", "b": "load"})
+        self.assertEqual(cg.wait_reasons(c2, st, 8, busy=50.0), {"a": "load", "b": "load"})
+        self.assertEqual(cg.wait_reasons(dict(c2, load_gate=None), st, 8, busy=50.0), {"a": "ready", "b": "ready"})
         # lane busy / door closed ahead never hold the others; the first free job is the head, and it is ready
         c3 = cfg(pool=8, A={"cores": 1}, B={"cores": 1, "door": "closed"}, C={"cores": 1})
         st = state(running=[run("r", "A", 1)], queue=[job("a2", "A", 1), job("b", "B", 2), job("c", "C", 3)])
@@ -121,12 +123,12 @@ class Admission(unittest.TestCase):
             self.assertIn(why, allowed)
 
     def test_default_pool_is_calculated_from_this_mac(self):
-        # live values: min(logical CPUs, floor(RAM GB / 2)), computed from sysctl here in the test
         logical = int(subprocess.run(["sysctl", "-n", "hw.logicalcpu"], capture_output=True, text=True).stdout)
         mem = int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True).stdout)
         want = max(1, min(logical, (mem >> 30) // 2))
-        self.assertEqual(cg.default_pool(), want)
-        self.assertEqual(cg.pool_size({"pool": None, "lanes": {}}), want)
+        self.assertEqual(cg.calculated_pool(), want)
+        self.assertEqual(cg.pool_size(dict(cg.default_config(), reserve=0)), want)
+        self.assertEqual(cg.pool_size(cg.default_config()), want - cg.RESERVE_DEFAULT)
         self.assertEqual(cg.pool_size({"pool": 3, "lanes": {}}), 3)
 
     def test_lane_defaults(self):
@@ -182,6 +184,39 @@ class Cleanup(GuardCase):
         self.assertIn("export CPU_GUARD_TICKET=t-2", r2.stdout, r2.stderr)
         self.assertIn("cleanup running t-1", self.log_text())
         self.cli("leave", "--ticket", "t-2")
+
+    def test_a_zombie_holder_is_dead(self):
+        z = subprocess.Popen(["true"])
+        self.wait_until(lambda: helpers.ps_field(z.pid, "stat").startswith("Z"))
+        st = state(running=[run("t-465", "tmp", 4, [z.pid])])
+        self.assertTrue(cg.reap(st))
+        self.assertEqual(st["running"], [])
+        z.wait()
+
+    def test_another_users_process_is_alive_and_a_gone_pid_is_dead(self):
+        rows = [l.split() for l in subprocess.run(["/bin/ps", "-axo", "pid=,uid="], capture_output=True, text=True).stdout.splitlines()]
+        root = next(int(p) for p, uid in rows if uid == "0" and int(p) > 1)
+        self.assertEqual(cg.live_pids([root, self.dead_pid(), os.getpid()]), {root, os.getpid()})
+        self.assertEqual(cg.live_pids([]), set())
+
+    def test_a_process_table_that_cannot_be_read_is_an_error_never_a_guess(self):
+        saved = cg.PS
+        cg.PS = "/nonexistent/ps"
+        try:
+            with self.assertRaises(cg.GuardError):
+                cg.live_pids([os.getpid()])
+        finally:
+            cg.PS = saved
+
+    def test_every_status_read_reaps_a_dead_holder(self):
+        h = self.holder()
+        self.cli("enter", "--lane", "tmp", "--holder", str(h.pid))
+        self.assertEqual(len(self.status()["running"]), 1)
+        h.kill()
+        h.wait()
+        s = self.status()
+        self.assertEqual((s["running"], s["cores_in_use"]), ([], 0))
+        self.assertIn("cleanup running t-1", self.log_text())
 
     def test_a_dead_holder_cannot_get_in(self):
         r = self.cli("enter", "--lane", "L", "--holder", str(self.dead_pid()))

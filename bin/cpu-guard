@@ -1,24 +1,7 @@
 #!/usr/bin/env python3
-"""cpu-guard: one door every heavy job waits at.
-
-The one writer of ~/.cpu-guard/ (override: $CPU_GUARD_HOME). Stdlib only, Python 3.9+.
-Nothing here ever pauses, stops or kills a process. The guard only decides who goes in next.
-
-    cpu-guard enter --lane L      wait in line, then print export lines for the shell
-    cpu-guard leave [--ticket T]  give the slot back
-    cpu-guard run -- CMD ...      wait, run CMD, give the slot back, pass its exit code on
-    cpu-guard status [--json]     pool, lanes, running jobs, the line
-    cpu-guard lane set|rm ...     lane cores, priority, door
-    cpu-guard pool set N|auto     cores the guard hands out (auto = calculated from this Mac)
-    cpu-guard pool auto           back to the calculated pool
-    cpu-guard pool set-load N|auto  load the head waits under while a job runs (auto = logical CPUs + 1)
-    cpu-guard procs [--json]      every process linked to the agent (claude session) that started it
-    cpu-guard rule add|ls|rm      custom rules: commands the door gates as well
-
-Spec: PLAN-cpu-guard.md section 1 in the vault folder 10-dev/CPUsavior/.
-"""
 import argparse
 import contextlib
+import ctypes
 import datetime
 import errno
 import fcntl
@@ -42,8 +25,10 @@ __version__ = "0.1.6"  # keep equal to VERSION (a test checks)
 PRIORITIES = ("high", "normal", "low")
 PRIO_RANK = {"high": 0, "normal": 1, "low": 2}
 DOORS = ("open", "closed")
-LANE_DEFAULTS = {"cores": 4, "priority": "normal", "door": "open"}  # a lane's settings until J changes them
-LABEL_MAX = 60  # what the line and the status show of a job's name
+LANE_DEFAULTS = {"cores": 4, "priority": "normal", "door": "open"}
+RESERVE_DEFAULT = 2
+LABEL_MAX = 60
+CPU_WINDOW = 0.25
 SELF_PATH = os.path.realpath(__file__)
 
 # --------------------------------------------------------------------------------------------
@@ -176,7 +161,7 @@ def atomic_write(path, obj):
 
 
 def default_config():
-    return {"version": 1, "pool": None, "load_limit": None, "lanes": {}, "rules": [], "rule_seq": 0}
+    return {"version": 1, "pool": None, "reserve": RESERVE_DEFAULT, "load_gate": None, "lanes": {}, "rules": [], "rule_seq": 0}
 
 
 def default_state():
@@ -187,16 +172,21 @@ def _is_count(v):
     return isinstance(v, int) and not isinstance(v, bool) and v >= 1
 
 
+def _is_percent(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and 1 <= v <= 100
+
+
 def _check_config(c):
-    """config.json as the one writer writes it. An absent key means its default; a value of the wrong kind
-    is a corrupt file (the writer moves it aside, a reader refuses it), never quietly read as a default."""
     if not isinstance(c, dict):
         raise ValueError("config shape")
     if c.get("pool") is not None and not _is_count(c["pool"]):
         raise ValueError("pool %r" % (c["pool"],))
-    ll = c.get("load_limit")
-    if ll is not None and not (isinstance(ll, (int, float)) and not isinstance(ll, bool) and ll >= 1):
-        raise ValueError("load_limit %r" % (ll,))
+    rs = c.get("reserve", RESERVE_DEFAULT)
+    if not (isinstance(rs, int) and not isinstance(rs, bool) and rs >= 0):
+        raise ValueError("reserve %r" % (rs,))
+    gate = c.get("load_gate")
+    if gate is not None and gate != "auto" and not _is_percent(gate):
+        raise ValueError("load_gate %r" % (gate,))
     if not isinstance(c.get("lanes", {}), dict):
         raise ValueError("lanes is not an object")
     for k, v in c.get("lanes", {}).items():
@@ -209,7 +199,7 @@ def _check_config(c):
         if "door" in v and v["door"] not in DOORS:
             raise ValueError("lane %r door %r" % (k, v["door"]))
     if not isinstance(c.get("rules", []), list):
-        raise ValueError("rules is not a list")  # its entries are the door's to judge (valid_rules), one by one
+        raise ValueError("rules is not a list")
     seq = c.get("rule_seq", 0)
     if not (isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0):
         raise ValueError("rule_seq %r" % (seq,))
@@ -217,7 +207,7 @@ def _check_config(c):
 
 
 def _is_pid(v):
-    return isinstance(v, int) and not isinstance(v, bool) and v > 1  # 0, -1 and 1 (launchd) would never die
+    return isinstance(v, int) and not isinstance(v, bool) and v > 1
 
 
 _ENTRY = {"ticket": str, "lane": str, "who": str, "label": str, "since": str, "seq": int, "since_ts": (int, float)}
@@ -225,7 +215,6 @@ _FIELDS = {"running": dict(_ENTRY, cores=int, pids=list), "queue": dict(_ENTRY, 
 
 
 def _check_state(s):
-    """state.json as the one writer writes it (acquire): every entry carries every field. Anything else is corrupt."""
     if not isinstance(s, dict) or not isinstance(s.get("running", []), list) or not isinstance(s.get("queue", []), list):
         raise ValueError("state shape")
     if not isinstance(s.get("seq", 0), int):
@@ -237,6 +226,8 @@ def _check_state(s):
             for k, t in fields.items():
                 if not isinstance(e.get(k), t) or isinstance(e.get(k), bool):
                     raise ValueError("%s entry %s: %s %r" % (part, e.get("ticket"), k, e.get(k)))
+            if part == "running" and not isinstance(e.get("adopted", False), bool):
+                raise ValueError("running entry %s: adopted %r" % (e["ticket"], e.get("adopted")))
             pids = e["pids"] if part == "running" else [e["holder"], e["waiter"]]
             if not pids or not all(_is_pid(p) for p in pids) or (part == "running" and e["cores"] < 1):
                 raise ValueError("%s entry %s: pids/cores" % (part, e["ticket"]))
@@ -271,8 +262,17 @@ def _load(name, default, check, heal):
     return data
 
 
+RETIRED_CONFIG = ("load_limit",)
+
+
 def load_config(heal=True):
-    return _load("config.json", default_config, _check_config, heal)
+    config = _load("config.json", default_config, _check_config, heal)
+    gone = [k for k in RETIRED_CONFIG if k in config]
+    if gone and heal:
+        for k in gone:
+            info("config: retired %s=%r (0.1.6 load-average gate); the load gate is now %s" % (k, config.pop(k), load_gate_mode(config)))
+        atomic_write(path_of("config.json"), config)
+    return config
 
 
 def load_state(heal=True):
@@ -283,14 +283,11 @@ def load_state(heal=True):
 # pool, lanes, admission (pure functions; tested)
 # --------------------------------------------------------------------------------------------
 
-SYSCTL, PS, LSOF = "/usr/sbin/sysctl", "/bin/ps", "/usr/sbin/lsof"  # where macOS keeps them, whatever PATH says
+SYSCTL, PS, LSOF = "/usr/sbin/sysctl", "/bin/ps", "/usr/sbin/lsof"
 _HW = {}
 
 
 def sysctl_int(name):
-    """One integer from sysctl, read once per process. The one source of the hardware numbers: when it cannot be
-    read this raises (there is no second source to fall back to). Tests inject
-    CPU_GUARD_FAKE_SYSCTL="hw.logicalcpu=10,hw.memsize=34359738368"; a name missing from it raises too."""
     fake = os.environ.get("CPU_GUARD_FAKE_SYSCTL")
     key = (fake, name)
     if key not in _HW:
@@ -313,9 +310,16 @@ def ram_gb():
     return sysctl_int("hw.memsize") / float(1 << 30)
 
 
-def default_pool():
-    """The calculated pool: min(logical CPUs, floor(RAM GB / 2)). PLAN section 9."""
+def calculated_pool():
     return max(1, min(logical_cpus(), int(ram_gb() // 2)))
+
+
+def auto_pool(config):
+    left = calculated_pool() - config["reserve"]
+    if left < 1:
+        raise GuardError("reserve %d leaves no cores of the calculated %d; lower it (pool reserve N) or set the pool (pool set N)"
+                         % (config["reserve"], calculated_pool()))
+    return left
 
 
 def pool_is_set(config):
@@ -323,22 +327,25 @@ def pool_is_set(config):
 
 
 def pool_size(config):
-    return config["pool"] if pool_is_set(config) else default_pool()
+    return config["pool"] if pool_is_set(config) else auto_pool(config)
 
 
-def load_limit_is_set(config):
-    return config.get("load_limit") is not None
+def load_gate_mode(config):
+    gate = config.get("load_gate")
+    return "off" if gate is None else "auto" if gate == "auto" else "set"
 
 
-def load_limit(config):
-    """Load average the head must be under while a job is running: config load_limit, else logical CPUs + 1."""
-    return config["load_limit"] if load_limit_is_set(config) else logical_cpus() + 1
+def busy_limit(config):
+    mode = load_gate_mode(config)
+    if mode == "off":
+        return None
+    if mode == "set":
+        return config["load_gate"]
+    n = logical_cpus()
+    return max(1, int(round(100.0 * max(1, n - config["reserve"]) / n)))
 
 
 def load_avg():
-    """The 1, 5 and 15 minute load averages: the one reading of the machine's load (admission, status, procs,
-    the door). Tests inject CPU_GUARD_FAKE_LOAD: a number, or @file holding one (it can change while a waiter
-    polls); the fake stands for all three. A fake that is not a number raises, like a failed real reading."""
     fake = os.environ.get("CPU_GUARD_FAKE_LOAD")
     if fake is None:
         return list(os.getloadavg())
@@ -349,19 +356,70 @@ def load_avg():
     return [v, v, v]
 
 
+_MACH = []
+
+
+def cpu_ticks():
+    if not _MACH:
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        lib.mach_host_self.restype = ctypes.c_uint
+        lib.host_statistics.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)]
+        lib.host_statistics.restype = ctypes.c_int
+        _MACH.extend([lib, lib.mach_host_self()])
+    lib, host = _MACH
+    ticks = (ctypes.c_uint * 4)()
+    count = ctypes.c_uint(4)
+    kr = lib.host_statistics(host, 3, ticks, ctypes.byref(count))
+    if kr != 0:
+        raise GuardError("host_statistics(HOST_CPU_LOAD_INFO) failed: kern_return %d" % kr)
+    return list(ticks)
+
+
+def cpu_reading():
+    fake = os.environ.get("CPU_GUARD_FAKE_CPU")
+    if fake is not None:
+        if fake.startswith("@"):
+            with open(fake[1:]) as f:
+                fake = f.read().strip()
+        user, system, idle = (float(x) for x in fake.split(","))
+        return {"user": round(user, 1), "system": round(system, 1), "idle": round(idle, 1), "window_s": 0.0}
+    t0, a = time.time(), cpu_ticks()
+    time.sleep(CPU_WINDOW)
+    t1, b = time.time(), cpu_ticks()
+    d = [(y - x) % (1 << 32) for x, y in zip(a, b)]
+    total = float(sum(d))
+    if total <= 0:
+        raise GuardError("no CPU ticks in %.2fs" % (t1 - t0))
+    return {"user": round(100 * (d[0] + d[3]) / total, 1), "system": round(100 * d[1] / total, 1),
+            "idle": round(100 * d[2] / total, 1), "window_s": round(t1 - t0, 2)}
+
+
+def cpu_busy(reading):
+    return reading["user"] + reading["system"]
+
+
+def gate_busy(config):
+    return None if load_gate_mode(config) == "off" else cpu_busy(cpu_reading())
+
+
 def lane_cfg(config, name):
-    """A lane's settings: what config.json says (checked at load), the defaults for what it does not."""
     d = config.get("lanes", {}).get(name, {})
     return dict((k, d.get(k, v)) for k, v in LANE_DEFAULTS.items())
 
 
+def ensure_lane(config, lane):
+    if lane in config["lanes"]:
+        return False
+    config["lanes"][lane] = dict(LANE_DEFAULTS)
+    info("lane created %s (defaults: %d cores, %s, %s)" % (lane, LANE_DEFAULTS["cores"], LANE_DEFAULTS["priority"], LANE_DEFAULTS["door"]))
+    return True
+
+
 def lane_need(config, lane, pool):
-    """Cores a job of this lane takes: the lane's cores, capped at the pool."""
     return max(1, min(lane_cfg(config, lane)["cores"], pool))
 
 
 def service_order(config, queue):
-    """Priority first (high, normal, low), then arrival (ticket sequence)."""
     return sorted(queue, key=lambda e: (PRIO_RANK[lane_cfg(config, e["lane"])["priority"]], e["seq"]))
 
 
@@ -369,10 +427,7 @@ def free_cores(state, pool):
     return pool - sum(r["cores"] for r in state["running"])
 
 
-def blocked_by(config, state, entry, pool, load1=None):
-    """Why this job alone could not go in right now (ignores the line ahead of it), or None.
-    load1: current 1 minute load; None = the load gate is not applied (pure tests).
-    The load check is GNU make's -l rule: it applies only while at least one admitted job is running."""
+def blocked_by(config, state, entry, pool, busy=None):
     lc = lane_cfg(config, entry["lane"])
     if lc["door"] == "closed":
         return "door closed"
@@ -380,65 +435,60 @@ def blocked_by(config, state, entry, pool, load1=None):
         return "lane busy"
     if lane_need(config, entry["lane"], pool) > free_cores(state, pool):
         return "cores"
-    if load1 is not None and state["running"] and load1 >= load_limit(config):
+    limit = busy_limit(config)
+    if limit is not None and busy is not None and state["running"] and busy >= limit:
         return "load"
     return None
 
 
-def pick_head(config, state, pool, load1=None):
-    """The one job allowed in next, or None.
-
-    Walk the line in service order, skipping only jobs whose lane already runs one (or whose door
-    is closed). The first one left is the head. It goes in if its cores fit; if not, nobody behind
-    it jumps ahead. GNU make -l rule: while at least one admitted job is running, the head also waits
-    for load1 to drop below the load limit (un-gated load slows admission instead of stacking on top;
-    nobody jumps ahead then either). With nothing running the head goes in whatever the load is, so
-    load from outside the guard can never starve the line."""
+def pick_head(config, state, pool, busy=None):
     for e in service_order(config, state["queue"]):
-        why = blocked_by(config, state, e, pool, load1)
+        why = blocked_by(config, state, e, pool, busy)
         if why in ("lane busy", "door closed"):
             continue
-        return None if why else e  # cores or load: the head waits, and nobody behind it jumps ahead
+        return None if why else e
     return None
 
 
-def wait_reasons(config, state, pool, load1=None):
-    """THE one reason each waiting job is shown with: {ticket: why}. Built on blocked_by. A job's own block comes
-    first; a job with none is held by the head of the line if the head is blocked (pick_head's rule: nobody jumps
-    ahead), else it is "ready": it goes in at the waiter's next poll."""
+def wait_reasons(config, state, pool, busy=None):
     order = service_order(config, state["queue"])
-    own = {e["ticket"]: blocked_by(config, state, e, pool, load1) for e in order}
+    own = {e["ticket"]: blocked_by(config, state, e, pool, busy) for e in order}
     head_why = next((own[e["ticket"]] for e in order if own[e["ticket"]] not in ("lane busy", "door closed")), None)
     return {t: why or head_why or "ready" for t, why in own.items()}
 
 
-def ahead_of(config, state, entry, pool, load1=None):
-    """Jobs in front of this one: the waiting ones ahead, plus one if a running job (or a closed door) holds it."""
+def ahead_of(config, state, entry, pool, busy=None):
     order = service_order(config, state["queue"] + ([entry] if entry["ticket"] not in [q["ticket"] for q in state["queue"]] else []))
     idx = [e["ticket"] for e in order].index(entry["ticket"])
-    why = blocked_by(config, state, entry, pool, load1)
+    why = blocked_by(config, state, entry, pool, busy)
     return idx + (1 if why and why != "load" else 0)
 
 
-def pid_alive(pid):
-    """kill -0, the guard's only use of kill: a probe, never a signal. pid is a checked real pid (> 1)."""
+def live_pids(pids):
+    pids = sorted(set(pids))
+    if not pids:
+        return set()
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True  # alive, another user's
-    return True
+        r = subprocess.run([PS, "-o", "pid=,stat=", "-p", ",".join(str(p) for p in pids)], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise GuardError("the process table could not be read: %s: %s" % (type(e).__name__, e))
+    if r.returncode != 0 and r.stderr.strip():
+        raise GuardError("the process table could not be read: %s" % r.stderr.strip()[:200])
+    alive = set()
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and not parts[1].startswith("Z"):
+            alive.add(int(parts[0]))
+    return alive
 
 
 def reap(state, quiet=False):
-    """Drop dead holders and dead waiters. Returns True if anything changed. Logged, one line each
-    (quiet: read-only callers like the door hook, which never write the state)."""
+    alive = live_pids([p for r in state["running"] for p in r["pids"]] + [p for q in state["queue"] for p in (q["holder"], q["waiter"])])
     changed = False
     keep = []
     for r in state["running"]:
         pids = r["pids"]
-        if any(pid_alive(p) for p in pids):
+        if any(p in alive for p in pids):
             keep.append(r)
         else:
             changed = True
@@ -447,7 +497,7 @@ def reap(state, quiet=False):
     state["running"] = keep
     keep = []
     for q in state["queue"]:
-        if pid_alive(q["holder"]) and pid_alive(q["waiter"]):
+        if q["holder"] in alive and q["waiter"] in alive:
             keep.append(q)
         else:
             changed = True
@@ -564,12 +614,29 @@ def default_holder():
 
 
 def clean_label(text):
-    """THE one label shaper (enter, run and the door all use it): whitespace runs become one space, at most LABEL_MAX characters."""
     return re.sub(r"\s+", " ", text or "").strip()[:LABEL_MAX]
 
 
+_TOLD = {"closed": False}
+
+
+def tell(msg):
+    if _TOLD["closed"]:
+        return
+    try:
+        sys.stderr.write(msg)
+        sys.stderr.flush()
+    except OSError as e:
+        _TOLD["closed"] = True
+        info("stderr closed (%s: %s); still in line, the job stays gated" % (type(e).__name__, e))
+
+
+def running_entry(ticket, seq, lane, who, label, cores, pids, waited, adopted=False):
+    return {"ticket": ticket, "seq": seq, "lane": lane, "who": who or "", "label": label or "", "cores": cores, "pids": pids,
+            "since": now_iso(), "since_ts": time.time(), "waited": waited, "adopted": adopted}
+
+
 def acquire(lane, who, label, holder):
-    """Get in line, wait for the turn, return the running entry. Never signals anyone."""
     label = clean_label(label)
     poll = float(os.environ.get("CPU_GUARD_POLL", "2"))
     t0 = time.time()
@@ -578,10 +645,8 @@ def acquire(lane, who, label, holder):
         config = load_config()
         state = load_state()
         reap(state)
-        if lane not in config["lanes"]:
-            config["lanes"][lane] = dict(LANE_DEFAULTS)
+        if ensure_lane(config, lane):
             atomic_write(path_of("config.json"), config)
-            info("lane created %s (defaults: %d cores, %s, %s)" % (lane, LANE_DEFAULTS["cores"], LANE_DEFAULTS["priority"], LANE_DEFAULTS["door"]))
         state["seq"] += 1
         ticket = "t-%d" % state["seq"]
         entry = {"ticket": ticket, "seq": state["seq"], "lane": lane, "who": who or "", "label": label or "",
@@ -589,9 +654,11 @@ def acquire(lane, who, label, holder):
         state["queue"].append(entry)
         atomic_write(path_of("state.json"), state)
         info("queued %s lane=%s who=%s label=%r holder=%s" % (ticket, lane, who, label, holder))
+    gate_on = load_gate_mode(config) != "off"
     last_ahead = None
     try:
         while True:
+            busy = cpu_busy(cpu_reading()) if gate_on else None
             with locked():
                 config = load_config()
                 state = load_state()
@@ -600,31 +667,27 @@ def acquire(lane, who, label, holder):
                 if not mine:
                     raise GuardError("ticket %s vanished from the line" % ticket)
                 pool = pool_size(config)
-                load1 = load_avg()[0]
-                head = pick_head(config, state, pool, load1)
+                head = pick_head(config, state, pool, busy)
                 if head is not None and head["ticket"] == ticket:
                     need = lane_need(config, lane, pool)
                     free_before = free_cores(state, pool)
                     state["queue"] = [q for q in state["queue"] if q["ticket"] != ticket]
-                    run = {"ticket": ticket, "seq": mine[0]["seq"], "lane": lane, "who": who or "", "label": label or "",
-                           "cores": need, "pids": [holder],
-                           "since": now_iso(), "since_ts": time.time(), "waited": round(time.time() - t0, 2)}
+                    run = running_entry(ticket, mine[0]["seq"], lane, who, label, need, [holder], round(time.time() - t0, 2))
                     state["running"].append(run)
                     atomic_write(path_of("state.json"), state)
                     info("admit %s lane=%s cores=%d waited=%.1fs free_before=%d/%d" % (ticket, lane, need, time.time() - t0, free_before, pool))
-                    sys.stderr.write("cpu-guard: in — lane %s, %d cores, waited %s\n" % (lane, need, fmt_dur(time.time() - t0)))
-                    sys.stderr.flush()
+                    tell("cpu-guard: in — lane %s, %d cores, waited %s\n" % (lane, need, fmt_dur(time.time() - t0)))
                     return run
-                ahead = ahead_of(config, state, mine[0], pool, load1)
+                ahead = ahead_of(config, state, mine[0], pool, busy)
                 need = lane_need(config, lane, pool)
-                by_load = blocked_by(config, state, mine[0], pool, load1) == "load"
-                limit = load_limit(config)
+                by_load = blocked_by(config, state, mine[0], pool, busy) == "load"
+                limit = busy_limit(config)
+                gate_on = load_gate_mode(config) != "off"
                 if changed:
                     atomic_write(path_of("state.json"), state)
             if (ahead, by_load) != last_ahead:
-                extra = (" Machine load %.1f is over %.1f; waiting for it to drop." % (load1, limit)) if by_load else ""
-                sys.stderr.write("cpu-guard: waiting for a CPU slot (%d ahead, lane %s, %d cores).%s You're in line; don't retry.\n" % (ahead, lane, need, extra))
-                sys.stderr.flush()
+                extra = (" CPU %.0f%% busy is at or over %.0f%%; waiting for it to drop." % (busy, limit)) if by_load else ""
+                tell("cpu-guard: waiting for a CPU slot (%d ahead, lane %s, %d cores).%s You're in line; don't retry.\n" % (ahead, lane, need, extra))
                 last_ahead = (ahead, by_load)
             time.sleep(poll)
     except BaseException:
@@ -797,7 +860,7 @@ def host_name():
 
 
 def snapshot():
-    """Everything the views need. Cleans dead entries first (one writer)."""
+    cpu = cpu_reading()
     with locked():
         config = load_config()
         state = load_state()
@@ -805,7 +868,6 @@ def snapshot():
             atomic_write(path_of("state.json"), state)
     pool = pool_size(config)
     load = load_avg()
-    load1 = load[0]
     names = []
     for n in list(config["lanes"].keys()) + [r["lane"] for r in state["running"]] + [q["lane"] for q in state["queue"]]:
         if n not in names:
@@ -817,16 +879,18 @@ def snapshot():
                       "running": len([r for r in state["running"] if r["lane"] == n]),
                       "waiting": len([q for q in state["queue"] if q["lane"] == n])})
     running = [{"ticket": r["ticket"], "lane": r["lane"], "who": r["who"], "label": r["label"], "cores": r["cores"],
-                "pids": r["pids"], "since": r["since"]} for r in sorted(state["running"], key=lambda r: r["seq"])]
+                "lane_cores": lane_cfg(config, r["lane"])["cores"], "cores_changed": lane_need(config, r["lane"], pool) != r["cores"],
+                "adopted": r.get("adopted", False), "pids": r["pids"], "since": r["since"]}
+               for r in sorted(state["running"], key=lambda r: r["seq"])]
     queue = []
-    why = wait_reasons(config, state, pool, load1)
+    why = wait_reasons(config, state, pool, cpu_busy(cpu))
     for pos, q in enumerate(service_order(config, state["queue"]), 1):
         queue.append({"ticket": q["ticket"], "lane": q["lane"], "who": q["who"], "label": q["label"],
                       "position": pos, "blocked_by": why[q["ticket"]], "since": q["since"]})
     return {"version": __version__, "host": host_name(), "pool": pool,
-            "pool_mode": "set" if pool_is_set(config) else "auto", "pool_calculated": default_pool(),
-            "logical_cpus": logical_cpus(), "load_limit": load_limit(config),
-            "load_limit_mode": "set" if load_limit_is_set(config) else "auto",
+            "pool_mode": "set" if pool_is_set(config) else "auto", "pool_calculated": auto_pool(config),
+            "reserve": config["reserve"], "logical_cpus": logical_cpus(), "cpu": cpu,
+            "load_limit": busy_limit(config), "load_limit_mode": load_gate_mode(config),
             "default_cores": LANE_DEFAULTS["cores"],
             "cores_in_use": sum(r["cores"] for r in running), "load": [round(x, 2) for x in load],
             "lanes": lanes, "running": running, "queue": queue}
@@ -847,8 +911,12 @@ def cmd_status(args):
         return 0
     out = []
     out.append("CPU Savior %s · %s" % (s["version"], s["host"]))
-    out.append("pool %d (%s) · in use %d · load %s (door waits at %g, %s)" % (
-        s["pool"], s["pool_mode"], s["cores_in_use"], " ".join("%.1f" % x for x in s["load"]), s["load_limit"], s["load_limit_mode"]))
+    held = ("auto: %d calculated, %d reserved for J" % (s["pool_calculated"] + s["reserve"], s["reserve"])) if s["pool_mode"] == "auto" else "set"
+    gate = "off" if s["load_limit"] is None else "waits at %g%% busy, %s" % (s["load_limit"], s["load_limit_mode"])
+    c = s["cpu"]
+    out.append("pool %d (%s) · in use %d" % (s["pool"], held, s["cores_in_use"]))
+    out.append("CPU %.0f%% user, %.0f%% system, %.0f%% idle · load %s · load gate %s" % (
+        c["user"], c["system"], c["idle"], " ".join("%.1f" % x for x in s["load"]), gate))
     out.append("")
     out.append("Lanes")
     if not s["lanes"]:
@@ -860,7 +928,9 @@ def cmd_status(args):
     if not s["running"]:
         out.append("  (nothing)")
     for r in s["running"]:
-        out.append("  %s  %-14s %d cores  %s  %s  for %s" % (r["ticket"], r["lane"], r["cores"], r["who"] or "-", r["label"] or "-", _age(r["since"])))
+        note = (" (next run %d)" % r["lane_cores"]) if r["cores_changed"] else ""
+        out.append("  %s  %-14s %d cores%s  %s  %s  for %s" % (r["ticket"], r["lane"], r["cores"], note, r["who"] or ("adopted" if r["adopted"] else "-"),
+                                                           r["label"] or "-", _age(r["since"])))
     out.append("")
     out.append("Line")
     if not s["queue"]:
@@ -892,7 +962,8 @@ def cmd_lane(args):
                 sys.stderr.write("cpu-guard: no lane %s\n" % args.name)
                 return 1
             return 0
-        lane = config["lanes"].setdefault(args.name, dict(LANE_DEFAULTS))
+        ensure_lane(config, args.name)
+        lane = config["lanes"][args.name]
         if args.cores is not None:
             lane["cores"] = args.cores
         if args.priority is not None:
@@ -901,6 +972,13 @@ def cmd_lane(args):
             lane["door"] = args.door
         atomic_write(path_of("config.json"), config)
         info("lane set %s cores=%s priority=%s door=%s" % (args.name, lane.get("cores"), lane.get("priority"), lane.get("door")))
+        pool = pool_size(config)
+        for r in load_state()["running"]:
+            nxt = lane_need(config, args.name, pool)
+            if r["lane"] == args.name and nxt != r["cores"]:
+                msg = "lane %s: %s keeps %d cores until it ends; its next run gets %d" % (args.name, r["ticket"], r["cores"], nxt)
+                info(msg)
+                sys.stdout.write(msg + "\n")
     return 0
 
 
@@ -908,14 +986,52 @@ def cmd_pool(args):
     with locked():
         config = load_config()
         if args.pool_cmd == "set-load":
-            config["load_limit"] = None if args.n == "auto" else args.n
+            config["load_gate"] = None if args.n == "off" else args.n
             atomic_write(path_of("config.json"), config)
-            info("load limit set %s" % ("auto" if config["load_limit"] is None else config["load_limit"]))
+            info("load gate set %s (%s)" % (load_gate_mode(config), busy_limit(config)))
+            return 0
+        if args.pool_cmd == "reserve":
+            if args.n >= calculated_pool():
+                sys.stderr.write("cpu-guard: reserve %d leaves no cores of the calculated %d\n" % (args.n, calculated_pool()))
+                return 1
+            config["reserve"] = args.n
+            atomic_write(path_of("config.json"), config)
+            info("reserve set %d (auto pool %d)" % (args.n, auto_pool(config)))
             return 0
         auto = args.pool_cmd == "auto" or args.n == "auto"
         config["pool"] = None if auto else args.n
         atomic_write(path_of("config.json"), config)
-        info("pool set %s" % ("auto (%d)" % default_pool() if auto else config["pool"]))
+        info("pool set %s" % ("auto (%d)" % auto_pool(config) if auto else config["pool"]))
+    return 0
+
+
+def cmd_adopt(args):
+    with locked():
+        config = load_config()
+        state = load_state()
+        if reap(state):
+            atomic_write(path_of("state.json"), state)
+        if args.pid not in live_pids([args.pid]):
+            sys.stderr.write("cpu-guard: process %d is not running\n" % args.pid)
+            return 1
+        holder = [r["ticket"] for r in state["running"] if args.pid in r["pids"]]
+        if holder:
+            sys.stderr.write("cpu-guard: process %d is already held by %s\n" % (args.pid, holder[0]))
+            return 1
+        busy = [r["ticket"] for r in state["running"] if r["lane"] == args.lane]
+        if busy:
+            sys.stderr.write("cpu-guard: lane %s already runs %s (one job per lane)\n" % (args.lane, busy[0]))
+            return 1
+        if ensure_lane(config, args.lane):
+            atomic_write(path_of("config.json"), config)
+        pool = pool_size(config)
+        need = lane_need(config, args.lane, pool)
+        state["seq"] += 1
+        ticket = "t-%d" % state["seq"]
+        state["running"].append(running_entry(ticket, state["seq"], args.lane, "", clean_label(args.label or "pid %d" % args.pid), need, [args.pid], 0.0, adopted=True))
+        atomic_write(path_of("state.json"), state)
+        info("adopt %s lane=%s pid=%d cores=%d free_after=%d/%d" % (ticket, args.lane, args.pid, need, free_cores(state, pool), pool))
+    sys.stdout.write("%s\n" % ticket)
     return 0
 
 
@@ -951,7 +1067,8 @@ def config_rules(config):
 
 def cmd_rule(args):
     if args.rule_cmd == "ls":
-        config = load_config()
+        with locked():
+            config = load_config()
         rules = config_rules(config)
         if args.json:
             sys.stdout.write(json.dumps({"rules": rules}) + "\n")
@@ -1297,15 +1414,25 @@ def _pool_arg(s):
 
 
 def _load_arg(s):
-    if s == "auto":
-        return "auto"
+    if s in ("off", "auto"):
+        return s
     try:
         v = float(s)
     except ValueError:
-        raise argparse.ArgumentTypeError("a number, 1 or more, or auto")
-    if not (1 <= v <= 4096):
-        raise argparse.ArgumentTypeError("a number from 1 to 4096, or auto")
+        raise argparse.ArgumentTypeError("a CPU busy percent from 1 to 100, auto or off")
+    if not _is_percent(v):
+        raise argparse.ArgumentTypeError("a CPU busy percent from 1 to 100, auto or off")
     return int(v) if v == int(v) else v
+
+
+def _reserve_arg(s):
+    try:
+        v = int(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError("a whole number, 0 or more")
+    if v < 0:
+        raise argparse.ArgumentTypeError("a whole number, 0 or more")
+    return v
 
 
 def build_parser():
@@ -1342,13 +1469,20 @@ def build_parser():
     lr = lsub.add_parser("rm", help="Remove a lane", description="Remove a lane. It comes back with defaults on its next job.")
     lr.add_argument("name", help="Lane name")
 
-    pl = sub.add_parser("pool", help="Set the pool and the load gate", description="Cores the guard hands out, and the load the head of the line waits under while a job runs.")
+    pl = sub.add_parser("pool", help="Set the pool, the reserve and the load gate", description="Cores the guard hands out, the cores held back for J, and the CPU busy the head of the line waits under while a job runs.")
     psub = pl.add_subparsers(dest="pool_cmd", metavar="ACTION")
-    ps = psub.add_parser("set", help="Set the pool size", description="Pool size, or 'auto' (the calculated pool: the smaller of logical CPUs and RAM in GB / 2).")
+    ps = psub.add_parser("set", help="Set the pool size", description="Pool size, or 'auto' (the calculated pool, the smaller of logical CPUs and RAM in GB / 2, minus the reserve).")
     ps.add_argument("n", type=_pool_arg, metavar="N", help="Cores, or auto")
-    psub.add_parser("auto", help="Back to the calculated pool", description="Clear an explicit pool; use min(logical CPUs, floor(RAM GB / 2)).")
-    pg = psub.add_parser("set-load", help="Set the load gate", description="While a job is running, the head of the line waits until the 1 minute load average is below N (GNU make -l). With nothing running it goes in at any load. auto = logical CPUs + 1.")
-    pg.add_argument("n", type=_load_arg, metavar="N", help="Load average, or auto")
+    psub.add_parser("auto", help="Back to the calculated pool", description="Clear an explicit pool; use min(logical CPUs, floor(RAM GB / 2)) minus the reserve.")
+    pg = psub.add_parser("set-load", help="Set the load gate", description="Off by default. On, while a job is running the head of the line waits until measured CPU busy (user + system) is under N percent. With nothing running it goes in at any load. auto = the share of cores outside the reserve.")
+    pg.add_argument("n", type=_load_arg, metavar="N", help="CPU busy percent 1-100, auto or off")
+    pv = psub.add_parser("reserve", help="Cores held back for J", description="Cores the auto pool keeps free for J (default 2). The auto pool is the calculated pool minus this. A pool set by hand is taken as given.")
+    pv.add_argument("n", type=_reserve_arg, metavar="N", help="Cores, 0 or more")
+    ad = sub.add_parser("adopt", help="Count a running process against the pool",
+                        description="Put an already-running process under a lane: it holds the lane's cores until it ends. Never paused, stopped or killed.")
+    ad.add_argument("pid", type=_holder_arg, metavar="PID", help="Process id of the running job")
+    ad.add_argument("--lane", required=True, help="Lane it counts against")
+    ad.add_argument("--label", help="What the job is")
     pr = sub.add_parser("procs", help="Processes linked to the agent that started them",
                         description="One snapshot: every process attributed to the nearest claude process above it (one agent), "
                                     "with its folder, lane, CPU, memory, and how much of it runs inside an admitted job (in line) "
@@ -1406,6 +1540,8 @@ def main(argv=None):
             return cmd_pool(args)
         if args.cmd == "procs":
             return cmd_procs(args)
+        if args.cmd == "adopt":
+            return cmd_adopt(args)
         if args.cmd == "rule":
             return cmd_rule(args)
     except SystemExit:
