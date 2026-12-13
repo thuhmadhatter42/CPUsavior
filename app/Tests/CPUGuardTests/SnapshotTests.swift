@@ -3,17 +3,13 @@ import SwiftUI
 import XCTest
 @testable import CPUGuard
 
-/// Draws the popover and a hot agent row off screen into PNGs (the kit's SnapshotTests way), from the fake CLI, so a
-/// person or an agent can LOOK at them without launching the app. Runs only when CPU_GUARD_SNAPSHOT_DIR is set:
-///   CPU_GUARD_SNAPSHOT_DIR=<dir> swift test --filter SnapshotTests
 @MainActor
 final class SnapshotTests: XCTestCase {
     private func shoot<V: View>(_ name: String, _ view: V, size: CGSize, scale: Int = 2, to dir: URL) throws {
-        let rep = try Offscreen.render(view.accentRoot().frame(width: size.width, height: size.height), size: size, scale: scale)
+        let rep = try Offscreen.render(view.accentRoot().frame(width: size.width, height: size.height, alignment: .topLeading).background(Look.bg), size: size, scale: scale)
         try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent("\(name).png"))
     }
 
-    /// Async test: sleep the task (the models answer on the main queue, which a RunLoop spin here would not drain).
     private func waitUntil(_ cond: () -> Bool) async throws {
         let end = Date().addingTimeInterval(10)
         while !cond() && Date() < end { try await Task.sleep(nanoseconds: 50_000_000) }
@@ -32,41 +28,67 @@ final class SnapshotTests: XCTestCase {
         let cli = GuardCLI(path: GuardTests.fakeDir.appendingPathComponent("cpu-guard").path)
         let model = GuardModel(cli: cli)
         let agents = AgentsModel(cli: cli, guardModel: model)
+        let machine = MachineModel()
+        machine.sample()
+        try await Task.sleep(nanoseconds: 400_000_000)
+        machine.sample()
         model.refresh(); agents.refresh(force: true)
         try await waitUntil { model.status != nil && agents.snapshot != nil }
-        let size = CGSize(width: 420, height: 900)
-        try shoot("1-popover", PopoverView(model: model, agents: agents), size: size, to: dir)
+        let c = CustomizeCenter.shared
+        for s in c.stores { await s.reset() }
+        AccentSettings.shared.reset()
+        let popover = { PopoverView(model: model, agents: agents, machine: machine) }
+        let size = CGSize(width: PopoverView.width, height: 400)
+        try shoot("1-popover", popover(), size: size, to: dir)
 
-        let parts = try XCTUnwrap(CustomizeCenter.shared.store("popover"))
-        await parts.set("agents", false)
-        await parts.set("load", false)
-        try shoot("2-popover-agents-and-load-hidden", PopoverView(model: model, agents: agents), size: size, to: dir)
-        await parts.reset()
+        model.setCores("Jtools", 6)
+        try await waitUntil { model.cores(named: "Jtools") == 6 && model.status?.lanes.first?.cores == 6 }
+        try shoot("2-popover-changed-badge", popover(), size: size, to: dir)
+        try shoot("3-changed-badge-hover", Text(ChangedBadge.words).font(Look.font(11)).foregroundColor(Look.label)
+            .fixedSize(horizontal: false, vertical: true).frame(width: 230, alignment: .leading).padding(10).background(Look.panel)
+            .padding(10).background(Look.bg), size: CGSize(width: 270, height: 80), to: dir)
 
-        let a = try XCTUnwrap(agents.agents.first)
-        let store = try XCTUnwrap(CustomizeCenter.shared.store("agents"))
-        try shoot("3-hot-agent-row", AgentRow(agent: a, hot: true, advice: HotAdvice.make(a), laneCores: 4, expanded: true, store: store)
-            .padding(12).background(Accent.base.color), size: CGSize(width: 420, height: 170), to: dir)
+        try shoot("4-ring-details", HStack(alignment: .top, spacing: 10) {
+            MemoryDetail(memory: machine.memory)
+            CPUDetail(cpu: machine.cpu, load: model.status?.load ?? [], procs: agents.snapshot)
+            NetworkDetail(net: machine.net)
+        }.padding(10).background(Look.bg), size: CGSize(width: 700, height: 260), to: dir)
 
-        // the pills close up (4x): Auto off and on, HOT
-        try shoot("4-pills-4x", HStack(spacing: 10) {
-            PoolAutoButton(on: false, label: "Auto") {}
-            PoolAutoButton(on: true, label: "Auto (10)") {}
-            HotBadge()
-        }.padding(10).background(Accent.base.color), size: CGSize(width: 240, height: 40), scale: 4, to: dir)
+        let built = WorkRows.build(status: model.status, agents: agents.agents)
+        let rows = try XCTUnwrap(c.store("rows"))
+        try shoot("5-lanes-panel", LanesPanel(lanes: model.status?.lanes ?? [], model: model, store: rows) {}.background(Look.bg),
+                  size: CGSize(width: PopoverView.width, height: 200), to: dir)
 
-        // squeezed: the pool row (stepper + Auto) with too little room (the popover is a fixed 420 wide, so this is the row alone).
-        // The Auto pill must keep its whole label.
-        try shoot("6-pool-row-squeezed", HStack(spacing: 8) {
-            Text("POOL").font(.system(size: 10, weight: .bold))
-            CoreStepper(value: 10, range: 2...24, unit: "cores") { _ in }
-            PoolAutoButton(on: true, label: "Auto (10)") {}
-            Spacer()
-        }.padding(10).background(Accent.base.color), size: CGSize(width: 190, height: 40), scale: 4, to: dir)
+        let hotRow = try XCTUnwrap(built.rows.first { $0.lane == "CPUsavior" })
+        let colors = try XCTUnwrap(c.store("colors"))
+        try shoot("6-row-expanded", WorkRowView(row: hotRow, model: model, agents: agents, store: rows, colors: colors, expanded: true)
+            .background(Look.bg), size: CGSize(width: PopoverView.width, height: 170), to: dir)
+
+        let display = try XCTUnwrap(c.store("display"))
+        await display.set("load", true)
+        await display.set("pool", true)
+        await display.set("other", true)
+        await rows.set("label", true)
+        await rows.set("memory", true)
+        await colors.set("tintrows", true)
+        try await XCTUnwrap(c.store("presets")).set("chips", true)
+        try shoot("7-popover-everything-on", popover(), size: CGSize(width: PopoverView.width, height: 520), to: dir)
+        for s in c.stores { await s.reset() }
+
+        try shoot("8-status-label", StatusLabel(model: model, agents: agents, machine: machine, display: display)
+            .padding(6).background(Look.bar), size: CGSize(width: 140, height: 28), scale: 3, to: dir)
+
+        try shoot("9-controls-squeezed-4x", HStack(spacing: 6) {
+            Text("a-very-long-lane-name").lineLimit(1)
+            LaneControls(lane: "Jtools", model: model, store: rows)
+        }.frame(width: 150, alignment: .leading).padding(6).background(Look.bg), size: CGSize(width: 170, height: 36), scale: 4, to: dir)
+
+        try shoot("10-customize-colors", CustomizeAreaPane(store: colors, preview: CustomizePanes.preview(for: colors, model: model),
+                                                           extra: CustomizePanes.extra(for: colors, model: model))
+            .background(Accent.base.color), size: CGSize(width: 470, height: 560), to: dir)
     }
 }
 
-/// Off-screen drawing into an explicit bitmap, so the pixels do not depend on the screen of the Mac running the tests.
 @MainActor
 enum Offscreen {
     static func render<V: View>(_ view: V, size: CGSize? = nil, scale: Int = 2) throws -> NSBitmapImageRep {
@@ -85,17 +107,14 @@ enum Offscreen {
     }
 }
 
-/// The pills' ends are round (Look.pill). Stroking the bare Capsule() drew a straight bar about half the pill's height
-/// at each end, so the outermost lit column ran ~50% of the pill's height; a round end runs about a third.
 @MainActor
 final class PillTests: XCTestCase {
-    /// Lit-run length of the leftmost and rightmost lit columns, as a fraction of the lit box's height.
     private func endRuns<V: View>(_ view: V) throws -> (left: Double, right: Double) {
         let rep = try Offscreen.render(view.fixedSize().padding(6).background(Color.black), scale: 2)
-        let data = try XCTUnwrap(rep.bitmapData), row = rep.bytesPerRow, step = rep.samplesPerPixel   // 8-bit RGBA on black
+        let data = try XCTUnwrap(rep.bitmapData), row = rep.bytesPerRow, step = rep.samplesPerPixel
         func lit(_ x: Int, _ y: Int) -> Bool {
             let p = data + y * row + x * step
-            return max(p[0], p[1], p[2]) > 76   // 0.3 of full
+            return max(p[0], p[1], p[2]) > 76
         }
         var minX = Int.max, maxX = -1, minY = Int.max, maxY = -1
         for y in 0..<rep.pixelsHigh {
@@ -121,7 +140,6 @@ final class PillTests: XCTestCase {
         }
     }
 
-    /// Rightmost lit column of a view drawn at 1x on black, in points.
     private func rightEdge<V: View>(_ view: V, width: CGFloat) throws -> Int {
         let rep = try Offscreen.render(view.padding(2).background(Color.black), size: CGSize(width: width, height: 28), scale: 1)
         let data = try XCTUnwrap(rep.bitmapData), row = rep.bytesPerRow, step = rep.samplesPerPixel
@@ -130,13 +148,11 @@ final class PillTests: XCTestCase {
         return right
     }
 
-    /// The Auto pill is as wide as its label however tight the row is: squeezed, it used to cut the label to "Au…".
     func testAutoPillKeepsItsWholeLabelWhenTheRowIsSqueezed() throws {
         let pill = PoolAutoButton(on: true, label: "Auto (10)") {}.accentRoot()
         let roomy = try rightEdge(HStack(spacing: 0) { pill; Spacer() }, width: 160)
         XCTAssertGreaterThan(roomy, 60, "the pill did not draw")
-        // a 30 pt slot is far narrower than the label; the pill still draws to (about) the same right edge
         let squeezed = try rightEdge(HStack(spacing: 0) { pill }.frame(width: 30, alignment: .leading).frame(width: 160, alignment: .leading), width: 160)
-        XCTAssertLessThanOrEqual(abs(squeezed - roomy), 3, "the squeezed pill was cut (right edge \(squeezed) vs \(roomy))")   // cut = about 45 pt short
+        XCTAssertLessThanOrEqual(abs(squeezed - roomy), 3, "the squeezed pill was cut (right edge \(squeezed) vs \(roomy))")
     }
 }

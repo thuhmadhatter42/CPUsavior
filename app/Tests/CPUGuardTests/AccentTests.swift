@@ -1,9 +1,8 @@
 import AppKit
 import SwiftUI
 import XCTest
-@testable import CPUGuard   // CHANGE: the app's module name
+@testable import CPUGuard
 
-/// The accent colour. Lifted from Jlipper's AccentTests (itself modelled on Beat Key's); default is house amber.
 @MainActor
 final class AccentTests: XCTestCase {
     private var suite: String!
@@ -18,13 +17,14 @@ final class AccentTests: XCTestCase {
         defaults.removePersistentDomain(forName: suite)
     }
 
-    func testAmberIsTheDefault() {
+    func testAxiomBlueIsTheDefaultAndAmberStaysAChoice() {
         let a = AccentSettings(defaults: defaults)
-        XCTAssertEqual(a.picked, .amber)
-        XCTAssertEqual(a.effective, .amber)
+        XCTAssertEqual(a.picked, .house)
+        XCTAssertEqual(a.effective, .house)
         XCTAssertFalse(a.clamped)
-        XCTAssertEqual(Accent.amber, Accent(255, 176, 32))
-        XCTAssertEqual(Accent.amber.hex, "#ffb020", "the house amber (Artemis), J 2026-11-18")
+        XCTAssertEqual(Accent.house.hex, "#526fff", "Axiom blue, J 2026-12-12")
+        XCTAssertEqual(Accent.amber.hex, "#ffb020")
+        XCTAssertTrue(Accent.presets.contains { $0.accent == .amber })
         XCTAssertNil(defaults.object(forKey: AccentSettings.key), "nothing saved until the user picks")
     }
 
@@ -34,28 +34,28 @@ final class AccentTests: XCTestCase {
         a.set(sky)
         XCTAssertEqual(defaults.array(forKey: AccentSettings.key) as? [Double], [80, 170, 255])
         XCTAssertEqual(a.effective, sky)
-        let next = AccentSettings(defaults: defaults)      // the next launch
+        let next = AccentSettings(defaults: defaults)
         XCTAssertEqual(next.picked, sky)
         XCTAssertEqual(next.effective, sky)
     }
 
-    func testUnreadableStoredValueFallsBackToAmber() {
+    func testUnreadableStoredValueFallsBackToTheDefault() {
         defaults.set("purple", forKey: AccentSettings.key)
-        XCTAssertEqual(AccentSettings(defaults: defaults).picked, .amber)
+        XCTAssertEqual(AccentSettings(defaults: defaults).picked, .house)
         defaults.set([1.0, 2.0], forKey: AccentSettings.key)
-        XCTAssertEqual(AccentSettings(defaults: defaults).picked, .amber)
+        XCTAssertEqual(AccentSettings(defaults: defaults).picked, .house)
         defaults.set([Double.nan, 2.0, 3.0], forKey: AccentSettings.key)
-        XCTAssertEqual(AccentSettings(defaults: defaults).picked, .amber)
+        XCTAssertEqual(AccentSettings(defaults: defaults).picked, .house)
     }
 
     func testReset() {
         let a = AccentSettings(defaults: defaults)
         a.set(Accent(60, 220, 120))
         a.reset()
-        XCTAssertEqual(a.picked, .amber)
-        XCTAssertEqual(a.effective, .amber)
+        XCTAssertEqual(a.picked, .house)
+        XCTAssertEqual(a.effective, .house)
         XCTAssertNil(defaults.object(forKey: AccentSettings.key))
-        XCTAssertEqual(AccentSettings(defaults: defaults).picked, .amber)
+        XCTAssertEqual(AccentSettings(defaults: defaults).picked, .house)
     }
 
     func testComponentsAreClamped() {
@@ -63,8 +63,6 @@ final class AccentTests: XCTestCase {
         XCTAssertEqual(a.r, 0); XCTAssertEqual(a.g, 255); XCTAssertEqual(a.b, 128)
     }
 
-    /// Text on an accent-filled button is black or white, whichever reads better, and reads at least 4.5:1 for
-    /// every preset.
     func testInkIsBlackOrWhiteAndReadableOnEveryPreset() {
         for (name, p) in Accent.presets {
             XCTAssertTrue(p.ink == .black || p.ink == .white, name)
@@ -80,7 +78,7 @@ final class AccentTests: XCTestCase {
     func testEveryPresetReadsOnTheBaseUnchanged() {
         XCTAssertEqual(Set(Accent.presets.map(\.name)).count, Accent.presets.count, "preset names unique")
         XCTAssertEqual(Set(Accent.presets.map(\.accent)).count, Accent.presets.count, "preset colours unique")
-        XCTAssertEqual(Accent.presets.first?.accent, .amber, "amber is the first swatch")
+        XCTAssertEqual(Accent.presets.first?.accent, .house, "the default is the first swatch")
         for (name, p) in Accent.presets {
             XCTAssertFalse(p.readable().clamped, name)
             XCTAssertGreaterThanOrEqual(p.contrast(with: .base), Accent.minContrast, name)
@@ -97,11 +95,9 @@ final class AccentTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(a.effective.contrast(with: .base), Accent.minContrast - 0.01)
         XCTAssertLessThan(a.effective.contrast(with: .base), Accent.minContrast + 0.2, "lifted just enough")
         XCTAssertEqual(a.effective.hsb.0, navy.hsb.0, accuracy: 0.01, "hue survives the lift")
-        // pure blue cannot get there on brightness alone: it goes paler instead
         let (b, clamped) = Accent(0, 0, 255).readable()
         XCTAssertTrue(clamped)
         XCTAssertGreaterThanOrEqual(b.contrast(with: .base), Accent.minContrast - 0.01)
-        // black lifts too (no hue: a grey)
         XCTAssertGreaterThanOrEqual(Accent(0, 0, 0).readable().accent.contrast(with: .base), Accent.minContrast - 0.01)
         a.set(.amber)
         XCTAssertFalse(a.clamped)
@@ -109,7 +105,7 @@ final class AccentTests: XCTestCase {
 
     func testDragIsCoalescedAndTheLastPickLands() {
         let a = AccentSettings(defaults: defaults)
-        a.set(.amber)                              // just applied: the next drags wait their turn
+        a.set(.amber)
         a.drag(Accent(255, 0, 0))
         a.drag(Accent(0, 255, 0))
         a.drag(Accent(120, 200, 255))
@@ -132,8 +128,8 @@ final class AccentTests: XCTestCase {
         XCTAssertTrue(AccentSettings(defaults: defaults).highContrast, "the next launch")
     }
 
-    func testTheEnvironmentDefaultIsAmber() {
-        XCTAssertEqual(EnvironmentValues().accent, .amber)
+    func testTheEnvironmentDefaultIsTheHouseAccent() {
+        XCTAssertEqual(EnvironmentValues().accent, .house)
         XCTAssertFalse(EnvironmentValues().highContrast)
     }
 }
