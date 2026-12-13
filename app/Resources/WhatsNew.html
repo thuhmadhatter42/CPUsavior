@@ -1,6 +1,15 @@
 <!doctype html><meta charset="utf-8"><title>CPU Savior: What's New</title>
 <body style="background:#1e1e1e;color:#eee;font:15px/1.5 -apple-system,Helvetica Neue,sans-serif;max-width:40em;margin:3em auto">
 <h1>What's New</h1>
+<h2>0.1.7</h2>
+<ul><li>New look, after axiom.trade: darker, denser, one blue accent (amber is still in Customize).</li>
+<li>Three rings at the top: <b>Memory</b>, <b>CPU</b> and <b>Network</b>. The more each ring lights up, the more pressure. Hover for details (used, cached, swap; down and up).</li>
+<li>Two cores are always held for you. The rest go to builders, so two 4-core jobs run at once on a 10-core Mac.</li>
+<li>A job never waits while cores are free. The old load gate (the three numbers) is off; if you turn it on, it now reads real CPU use.</li>
+<li>One row per agent. Set its cores, priority and door right on its row, even while it runs. A small ! on a running worker means: Changes applied to a worker that is already running will take effect on their next run.</li>
+<li>Job details are off by default (Customize turns them on). Customize has many more options and saved presets.</li>
+<li>Starts at login (Customize to turn off).</li>
+<li>Builds started as <code>bash -c "make"</code> wait at the door too, a running process can be added by hand (<code>cpu-guard adopt</code>), and a finished job no longer holds its cores.</li></ul>
 <h2>0.1.6</h2>
 <ul><li>A job that can start right now shows <b>going in</b> in the line. It used to say "needs cores".</li>
 <li>The <b>Auto</b> button next to the pool keeps its whole label when the popover is squeezed.</li>
