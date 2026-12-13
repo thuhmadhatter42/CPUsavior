@@ -303,7 +303,7 @@ every failure -> AppLog -> Report attaches the log
 | view | `Rings.swift` | `RingsStrip`, `RingGauge`, `MemoryDetail`, `CPUDetail`, `NetworkDetail`, `HoverCard` | the three rings, their hover details, the one hover mechanism |
 | view | `WorkRowView.swift` | `WorkRowView`, `LaneControls`, `CoreStepper`, `PriorityMenu`, `DoorButton`, `ChangedBadge`, `LanesPanel`, `PoolRow` | one lane's row with its settings on it; idle lanes and the pool behind the footer |
 | view | `AgentsView.swift` | `AgentDetails`, `HotBadge`, `OtherRow`, `StaleNote`, `PoolAutoButton` | an agent's process groups and Gate this; busy processes no agent started |
-| look | `Look.swift` | `Look` | the Axiom palette, type helpers and the one pill shape |
+| look | `Look.swift` | `Look` | the house black palette (Axiom layout), type helpers and the one pill shape |
 | prefs | `Prefs.swift` | `AppPrefs`, `Ring`, `RingTint` | refresh rate and ring colours, saved; pressure colours |
 | prefs | `Presets.swift` | `NamedPresets` | save, load and delete named presets of every area, accent, ring colours and refresh |
 | prefs | `LoginItem.swift` | `LoginItem` | start at login through SMAppService.mainApp |
