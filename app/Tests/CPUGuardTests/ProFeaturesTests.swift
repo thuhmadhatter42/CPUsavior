@@ -49,9 +49,29 @@ final class ProFeaturesTests: DecodingTestCase {
         XCTAssertEqual(s.queue.last?.offload, "Package needs Swift 5.9; Sofia has 5.7")
     }
 
+    private static let sinceZeroOneNine: [String: [String]] = [
+        "": ["mem_total_gb", "mem_avail_gb", "mem_reserve_gb", "mem_free_gb", "backfill", "head_eta", "backfill_delay", "renice", "reniced_today",
+             "peers", "cleanup_pending", "link", "keepers_lost", "slot_leaks"],
+        "running": ["kind", "mem_need_gb", "mem_source", "mem_now_gb", "mem_peak_gb", "how", "est_end", "keeper", "keeper_why", "jobserver", "host", "remote"],
+        "queue": ["kind", "mem_needs_gb", "offload"],
+        "lanes": ["mem_gb", "offload", "sofia"],
+    ]
+
+    private func olderCLI(_ url: URL) throws -> Data {
+        var doc = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        for (part, keys) in Self.sinceZeroOneNine {
+            if part.isEmpty {
+                for k in keys { doc[k] = nil }
+            } else if let rows = doc[part] as? [[String: Any]] {
+                doc[part] = rows.map { row in row.filter { !keys.contains($0.key) } }
+            }
+        }
+        return try JSONSerialization.data(withJSONObject: doc)
+    }
+
     func testAnOlderCLIDecodesWithNoneOfIt() throws {
         for name in ["status-sample.json", "status-idle-sample.json", "status-load-sample.json"] {
-            let s = try Decoded.status(Data(contentsOf: Self.fake.appendingPathComponent(name)))
+            let s = try Decoded.status(olderCLI(Self.fake.appendingPathComponent(name)))
             XCTAssertNil(s.memFreeGB, name)
             XCTAssertNil(s.link, name)
             XCTAssertEqual(s.peers, [], name)
