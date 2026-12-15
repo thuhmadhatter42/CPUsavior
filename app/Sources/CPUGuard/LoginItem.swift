@@ -47,7 +47,7 @@ enum LoginItem {
         case .reregister:
             AppLog.shared.info("login", "start at login was registered for another copy (\(defaults.string(forKey: pathKey) ?? "unknown")); moving it to \(runningPath)")
             apply(service, "on", defaults: defaults, path: runningPath) {
-                try? service.unregister()
+                do { try service.unregister() } catch { AppLog.shared.warn("login", "removing the old copy's start at login failed: \(error.localizedDescription); registering this copy anyway") }
                 try service.register()
             }
         }
