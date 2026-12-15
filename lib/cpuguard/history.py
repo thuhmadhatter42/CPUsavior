@@ -2,7 +2,7 @@ import json
 import os
 import time
 
-from cpuguard import home, knobs, log
+from cpuguard import home, knobs, log, store
 
 
 NAME = "history.jsonl"
@@ -16,9 +16,13 @@ def key_of(lane, kind):
     return "%s|%s" % (lane, kind or "")
 
 
+OPTIONAL_NUMBERS = ("mem_peak", "mem_need", "cores")
+
+
 def row_ok(r):
-    return (isinstance(r, dict) and isinstance(r.get("lane"), str) and isinstance(r.get("wall_s"), (int, float)) and not isinstance(r.get("wall_s"), bool)
-            and isinstance(r.get("end_ts"), (int, float)) and not isinstance(r.get("end_ts"), bool))
+    if not (isinstance(r, dict) and isinstance(r.get("lane"), str) and store.is_number(r.get("wall_s")) and store.is_number(r.get("end_ts"))):
+        return False
+    return all(r.get(k) is None or not isinstance(r[k], (int, float)) or store.is_number(r[k]) for k in OPTIONAL_NUMBERS)
 
 
 def entry_row(entry, now, cause, host):

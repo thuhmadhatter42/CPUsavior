@@ -134,6 +134,36 @@ class UnreadableHistory(GuardCase):
             os.environ.pop("CPU_GUARD_HOME", None)
 
 
+class NonFiniteHistory(GuardCase):
+    def test_a_row_with_a_non_finite_number_takes_the_corrupt_path(self):
+        good = {"lane": "A", "wall_s": 1.0, "end_ts": 2.0}
+        for field, bad in (("wall_s", "NaN"), ("end_ts", "Infinity"), ("mem_peak", "Infinity"), ("mem_need", "-Infinity"), ("cores", "NaN")):
+            for name in os.listdir(self.home):
+                if name.startswith("history.jsonl"):
+                    os.remove(os.path.join(self.home, name))
+            with open(os.path.join(self.home, "history.jsonl"), "w") as f:
+                f.write(json.dumps(good) + "\n" + json.dumps(good).replace("}", ', "%s": %s}' % (field, bad)) + "\n")
+            os.environ["CPU_GUARD_HOME"] = self.home
+            try:
+                self.assertEqual(cg.history.load(), [], field)
+            finally:
+                os.environ.pop("CPU_GUARD_HOME", None)
+            self.assertEqual(len([n for n in os.listdir(self.home) if ".corrupt-" in n]), 1, field)
+            self.assertIn("history.jsonl is corrupt", self.log_text())
+            for n in os.listdir(self.home):
+                if ".corrupt-" in n:
+                    os.remove(os.path.join(self.home, n))
+
+    def test_a_finite_row_with_empty_optional_numbers_loads(self):
+        with open(os.path.join(self.home, "history.jsonl"), "w") as f:
+            f.write(json.dumps({"lane": "A", "wall_s": 1.0, "end_ts": 2.0, "mem_peak": None, "mem_need": None, "cores": 2}) + "\n")
+        os.environ["CPU_GUARD_HOME"] = self.home
+        try:
+            self.assertEqual(len(cg.history.load()), 1)
+        finally:
+            os.environ.pop("CPU_GUARD_HOME", None)
+
+
 class Cause(GuardCase):
     def rows(self):
         with open(os.path.join(self.home, "history.jsonl")) as f:
@@ -151,6 +181,24 @@ class Cause(GuardCase):
         self.assertEqual(self.left("--rc", "0"), "exited")
         self.assertEqual(self.left("--rc", "2"), "failed")
         self.assertEqual(self.left("--rc", "143"), "killed")
+        self.assertEqual(self.left("--rc", "200"), "failed")
+        self.assertEqual(self.left("--rc", "137"), "killed")
+
+    def test_a_killed_shell_records_killed_in_every_shell_and_frees_the_slot(self):
+        enter = "%s enter --holder $$ --lane A --cores 1" % os.path.join(ROOT, "bin", "cpu-guard")
+        for shell in ("/bin/sh", "/bin/bash", "/bin/zsh"):
+            if not os.path.exists(shell):
+                continue
+            for sig, want in (("TERM", "killed"), ("INT", "killed"), ("HUP", "killed")):
+                before = len(self.rows()) if os.path.exists(os.path.join(self.home, "history.jsonl")) else 0
+                p = subprocess.run([shell, "-c", 'eval "$(%s)"; kill -%s $$; sleep 5' % (enter, sig)], env=self.env, capture_output=True, text=True, timeout=30)
+                rows = self.rows()
+                self.assertEqual(len(rows), before + 1, (shell, sig, p.stderr))
+                self.assertEqual(rows[-1]["cause"], want, (shell, sig))
+                self.assertEqual(self.status()["running"], [], (shell, sig))
+
+    def test_an_old_waiter_without_rc_still_leaves_cleanly(self):
+        self.assertEqual(self.left(), "exited")
 
     def test_the_trap_in_a_real_shell_passes_the_exit_status(self):
         for shell, code, cause in (("/bin/sh", 0, "exited"), ("/bin/bash", 3, "failed"), ("/bin/zsh", 3, "failed")):

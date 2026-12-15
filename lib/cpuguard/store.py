@@ -69,12 +69,12 @@ def in_range(v, lo_hi):
     return isinstance(v, (int, float)) and not isinstance(v, bool) and lo_hi[0] <= v <= lo_hi[1]
 
 
-def _is_number(v):
+def is_number(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 def _is_gb(v):
-    return _is_number(v) and v >= 0
+    return is_number(v) and v >= 0
 
 
 def _is_text(v):
@@ -112,14 +112,14 @@ REMOTE_PHASES = ("copying", "running", "returning", "cleaning", "lost")
 _CONFIG_OPTIONAL = {
     "mem_reserve_gb": _nullable(_is_gb),
     "backfill": _one_of(*knobs.BACKFILL_MODES),
-    "renice": _object_of(mode=_one_of("on", "off"), cores=lambda v: _is_number(v) and v > 0, after_s=_is_gb),
-    "link": _object_of(enabled=lambda v: isinstance(v, bool), default=lambda v: isinstance(v, bool), cap_pct=lambda v: _is_number(v) and 0 < v <= knobs.LINK_CAP_MAX),
+    "renice": _object_of(mode=_one_of("on", "off"), cores=lambda v: is_number(v) and v > 0, after_s=_is_gb),
+    "link": _object_of(enabled=lambda v: isinstance(v, bool), default=lambda v: isinstance(v, bool), cap_pct=lambda v: is_number(v) and 0 < v <= knobs.LINK_CAP_MAX),
     "links": _map_of(_object_of(host=_is_text, enabled=lambda v: isinstance(v, bool), offer=_is_text)),
 }
 
 
 _LANE_OPTIONAL = {
-    "mem_gb": _nullable(lambda v: _is_number(v) and v > 0),
+    "mem_gb": _nullable(lambda v: is_number(v) and v > 0),
     "offload": _one_of(*lanes.OFFLOAD_MODES),
     "offload_return": _list_of(_is_text),
     "sofia": _one_of(*lanes.SOFIA_MODES),
@@ -175,11 +175,11 @@ def is_pid(v):
 _ENTRY = {"ticket": str, "lane": str, "who": str, "label": str, "since": str, "seq": int, "since_ts": (int, float)}
 _FIELDS = {"running": dict(_ENTRY, cores=int, pids=list), "queue": dict(_ENTRY, holder=int, waiter=int)}
 _STATE_OPTIONAL = {
-    "mem_avail": _nullable(_object_of(gb=_is_gb, at=_is_number)),
-    "backfill_delay": _nullable(_object_of(head=_is_text, since=_is_number)),
-    "head_ready": _nullable(_object_of(ticket=_is_text, since=_is_number, told=lambda v: isinstance(v, bool))),
+    "mem_avail": _nullable(_object_of(gb=_is_gb, at=is_number)),
+    "backfill_delay": _nullable(_object_of(head=_is_text, since=is_number)),
+    "head_ready": _nullable(_object_of(ticket=_is_text, since=is_number, told=lambda v: isinstance(v, bool))),
     "backfill_strikes": _map_of(lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0),
-    "meter": _object_of(streaks=_map_of(_is_number), reniced=_list_of(lambda v: isinstance(v, dict))),
+    "meter": _object_of(streaks=_map_of(is_number), reniced=_list_of(lambda v: isinstance(v, dict))),
 }
 
 
@@ -194,8 +194,8 @@ _ENTRY_OPTIONAL = {
         "keeper": _object_of(pid=lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 1, lock=_is_text, fifo=_nullable(_is_text)),
         "host": _is_text,
         "remote": _object_of(transfer_s=_is_gb, run_s=_is_gb, peer=_is_text, cores=lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0, phase=_one_of(*REMOTE_PHASES), tmp=_nullable(_is_text), rc=_nullable(lambda v: isinstance(v, int) and not isinstance(v, bool))),
-        "est_end": _nullable(_is_number),
-        "mem_at": _is_number,
+        "est_end": _nullable(is_number),
+        "mem_at": is_number,
         "mem_unread": lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0,
         "rule": _one_of("a", "b"),
         "struck": lambda v: isinstance(v, bool),
@@ -203,7 +203,7 @@ _ENTRY_OPTIONAL = {
     },
     "queue": {
         "kind": _nullable(_is_text),
-        "mem_asked": _nullable(lambda v: _is_number(v) and v > 0),
+        "mem_asked": _nullable(lambda v: is_number(v) and v > 0),
         "route": _one_of(*ROUTES),
         "returns": _list_of(_is_text),
     },
