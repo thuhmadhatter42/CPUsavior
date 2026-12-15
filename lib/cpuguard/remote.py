@@ -74,7 +74,8 @@ class Journey:
 
     def stop_remote(self, signum, wait):
         pf = self.pidfile
-        send = 'for i in 1 2 3 4 5 6 7 8 9 10; do [ -s %s ] && break; sleep 0.5; done; p=$(cat %s 2>/dev/null) && [ -n "$p" ] && kill -%d "$p"' % (pf, pf, signum)
+        tries = max(10, int(knobs.cleanup_grace_s() * 2))
+        send = 'i=0; while [ ! -s %s ] && [ $i -lt %d ]; do sleep 0.5; i=$((i+1)); done; p=$(cat %s 2>/dev/null) && [ -n "$p" ] && kill -%d "$p"' % (pf, tries, pf, signum)
         rc, _ = transport.ssh_capture(self.host, send)
         if rc != 0:
             log.error("remote: could not pass signal %d on to the job %s on %s" % (signum, self.ticket, self.name))

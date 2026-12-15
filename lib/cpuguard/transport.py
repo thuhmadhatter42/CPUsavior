@@ -10,6 +10,7 @@ from cpuguard import errors, log
 
 
 SSH_FAILED = 255
+SETTLE_S = 3.0
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"]
 _ACTIVE = []
 
@@ -107,13 +108,14 @@ def ssh_stream(host, script, out=None):
     child = _spawn(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     held = None
     rc = None
+    ended_it = False
     try:
         for line in child.stdout:
             m = pattern.match(line.rstrip(b"\n"))
             if m:
                 rc = int(m.group(1))
                 held = None
-                continue
+                break
             if held is not None:
                 out.write(held)
                 held = None
@@ -122,13 +124,18 @@ def ssh_stream(host, script, out=None):
                 continue
             out.write(line)
             out.flush()
-        child.wait()
+        try:
+            child.wait(timeout=SETTLE_S if rc is not None else None)
+        except subprocess.TimeoutExpired:
+            ended_it = True
+            child.terminate()
+            child.wait()
     finally:
         _release(child)
     if held is not None:
         out.write(held)
     out.flush()
-    if child.returncode == SSH_FAILED:
+    if child.returncode == SSH_FAILED and not ended_it:
         rc = None
     if rc is None:
         fail("ssh %s" % host, child.returncode, "no exit code came back")
