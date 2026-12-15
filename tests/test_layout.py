@@ -208,6 +208,84 @@ class Layout(GuardCase):
         with open(os.path.join(self.home, "state.json")) as f:
             return json.load(f)["queue"]
 
+    def pointer_of(self, name):
+        with open(os.path.join(self.lib, name)) as f:
+            return f.read().strip()
+
+    def two_releases(self):
+        self.install()
+        first = self.pointer()
+        self.touch_module()
+        self.install()
+        return first, self.pointer()
+
+    def run_version(self, entry):
+        return subprocess.run([PY, entry, "--version"], capture_output=True, text=True, env=self.env)
+
+    def test_install_records_the_previous_release_and_a_file_list(self):
+        first, second = self.two_releases()
+        self.assertEqual(self.pointer_of("previous"), first)
+        self.assertEqual(self.pointer(), second)
+        with open(os.path.join(self.lib, second, "release.txt")) as f:
+            self.assertEqual(sorted(f.read().split()), py_files(os.path.join(ROOT, "lib", "cpuguard")))
+        self.install()
+        self.assertEqual(self.pointer_of("previous"), first)
+
+    def test_an_entry_that_arrived_before_its_release_runs_the_previous_one(self):
+        first, second = self.two_releases()
+        peer = os.path.join(self.work, "peer-scripts")
+        os.makedirs(os.path.join(peer, "cpu-guard-lib"))
+        shutil.copy(self.entry, peer)
+        for name in ("current", "previous"):
+            shutil.copy(os.path.join(self.lib, name), os.path.join(peer, "cpu-guard-lib", name))
+        shutil.copytree(os.path.join(self.lib, first), os.path.join(peer, "cpu-guard-lib", first))
+        r = self.run_version(os.path.join(peer, "cpu-guard"))
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, VERSION), r.stderr)
+
+    def test_a_release_still_arriving_is_not_run_half_there(self):
+        first, second = self.two_releases()
+        peer = os.path.join(self.work, "peer-scripts")
+        os.makedirs(os.path.join(peer, "cpu-guard-lib"))
+        shutil.copy(self.entry, peer)
+        for name in ("current", "previous"):
+            shutil.copy(os.path.join(self.lib, name), os.path.join(peer, "cpu-guard-lib", name))
+        shutil.copytree(os.path.join(self.lib, first), os.path.join(peer, "cpu-guard-lib", first))
+        shutil.copytree(os.path.join(self.lib, second), os.path.join(peer, "cpu-guard-lib", second))
+        os.remove(os.path.join(peer, "cpu-guard-lib", second, "main.py"))
+        entry = os.path.join(peer, "cpu-guard")
+        self.assertEqual(self.run_version(entry).returncode, 0)
+        loaded = subprocess.run([PY, entry, "status", "--json"], capture_output=True, text=True, env=self.env)
+        self.assertEqual(loaded.returncode, 0, loaded.stderr)
+        shutil.copy(os.path.join(self.lib, second, "main.py"), os.path.join(peer, "cpu-guard-lib", second, "main.py"))
+        self.assertEqual(self.run_version(entry).returncode, 0)
+
+    def test_with_no_previous_pointer_the_newest_complete_release_runs(self):
+        first, second = self.two_releases()
+        os.remove(os.path.join(self.lib, "previous"))
+        with open(os.path.join(self.lib, "current"), "w") as f:
+            f.write("cpuguard-9.9.9-0000000\n")
+        r = self.run_version(self.entry)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, VERSION), r.stderr)
+
+    def test_with_no_release_at_all_it_says_so_in_one_line(self):
+        self.install()
+        shutil.rmtree(os.path.join(self.lib, self.pointer()))
+        r = self.run_version(self.entry)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(len(r.stderr.strip().splitlines()), 1, r.stderr)
+        self.assertTrue(r.stderr.startswith("cpu-guard: the cpuguard package is not at"), r.stderr)
+
+    def test_a_syntax_error_in_an_installed_module_is_one_line_not_a_traceback(self):
+        self.install()
+        with open(os.path.join(self.lib, self.pointer(), "say.py"), "a") as f:
+            f.write("\ndef (:\n")
+        r = self.run_version(self.entry)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(len(r.stderr.strip().splitlines()), 1, r.stderr)
+        self.assertTrue(r.stderr.startswith("cpu-guard: syntax error in "), r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(r.stdout, "")
+
     def test_an_entry_with_no_package_says_so_and_exits_1(self):
         os.makedirs(self.scripts)
         shutil.copy(os.path.join(self.kit, "bin", "cpu-guard"), self.entry)

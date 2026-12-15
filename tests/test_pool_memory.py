@@ -3,6 +3,7 @@ import os
 import time
 import unittest
 
+import helpers
 from test_pool_load import InProcess, PoolCase, cg, job, run
 
 
@@ -68,7 +69,7 @@ class MemoryGate(PoolCase):
         c = dict(cg.store.default_config(), pool=8)
         st = {"seq": 9, "running": [run("r", "B", 4)], "queue": [job("a", "A", 1)]}
         self.assertIsNone(cg.admission.blocked_by(c, st, job("a", "A", 1), 8, None, 1))
-        self.assertEqual(cg.admission.pick_head(c, st, 8, None, 1)["ticket"], "a")
+        self.assertEqual(helpers.pick_head(cg, c, st, 8, None, 1)["ticket"], "a")
         self.assertEqual(cg.admission.wait_reasons(c, st, 8, None, 1)["a"]["blocked_by"], "ready")
         h1 = self.holder()
         r1 = self.cli("enter", "--lane", "first", "--holder", str(h1.pid), timeout=20)
@@ -82,7 +83,7 @@ class MemoryGate(PoolCase):
         st = {"seq": 9, "running": [run("r", "B", 4)], "queue": [job("a", "A", 1)]}
         for level in (2, 4):
             self.assertEqual(cg.admission.blocked_by(c, st, job("a", "A", 1), 8, None, level), "memory")
-            self.assertIsNone(cg.admission.pick_head(c, st, 8, None, level))
+            self.assertIsNone(helpers.pick_head(cg, c, st, 8, None, level))
             w = cg.admission.wait_reasons(c, st, 8, None, level)["a"]
             self.assertEqual((w["blocked_by"], w["reason"]), ("memory", "memory pressure %s" % cg.machine.MEMORY_LEVELS[level]))
         self.assertEqual(cg.admission.line_place(c, {"seq": 9, "running": [run("r", "B", 4)], "queue": []}, job("n", "D", 2), 8, None, 2)["position"], 1)
@@ -151,9 +152,9 @@ class MemoryGate(PoolCase):
     def test_a_held_waiter_keeps_its_place_and_nobody_jumps_ahead(self):
         c = dict(cg.store.default_config(), pool=8, lanes={"E": {"cores": 4}, "F": {"cores": 2}, "R": {"cores": 2}})
         st = {"seq": 9, "running": [run("r", "R", 2)], "queue": [job("e", "E", 1), job("f", "F", 2)]}
-        self.assertIsNone(cg.admission.pick_head(c, st, 8, None, 2))
+        self.assertIsNone(helpers.pick_head(cg, c, st, 8, None, 2))
         self.assertEqual(dict((t, w["blocked_by"]) for t, w in cg.admission.wait_reasons(c, st, 8, None, 2).items()), {"e": "memory", "f": "memory"})
-        self.assertEqual(cg.admission.pick_head(c, st, 8, None, 1)["ticket"], "e")
+        self.assertEqual(helpers.pick_head(cg, c, st, 8, None, 1)["ticket"], "e")
         env = {"CPU_GUARD_FAKE_MEMORY": "@" + pressure_file(self, 2)}
         h1 = self.holder()
         self.cli("enter", "--lane", "first", "--holder", str(h1.pid), env=env, timeout=20)

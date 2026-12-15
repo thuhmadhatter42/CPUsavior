@@ -67,11 +67,6 @@ class OptionalFields(unittest.TestCase):
         old = {"version": 1, "pool": None, "reserve": 2, "lanes": {"A": {"cores": 4, "priority": "normal", "door": "open"}}, "rules": [], "rule_seq": 0}
         checked = cg.store._check_config(dict(old))
         self.assertEqual(checked, old)
-        self.assertEqual(cg.lanes.lane_option(checked, "A", "mem_gb"), None)
-        self.assertEqual(cg.lanes.lane_option(checked, "A", "offload"), "tests")
-        self.assertEqual(cg.lanes.lane_option(checked, "A", "offload_return"), [])
-        self.assertEqual(cg.lanes.lane_option(checked, "A", "sofia"), "auto")
-        self.assertEqual(cg.lanes.lane_option(checked, "nope", "offload"), "tests")
 
     def test_state_accepts_every_new_field(self):
         top = {"mem_avail": {"gb": 12.5, "at": 5.0}, "backfill_delay": {"head": "t-3", "since": 9.0},
@@ -132,7 +127,7 @@ class ViewAndDecision(GuardCase):
         self.assertEqual((g.booked, g.running, round(g.cores_free, 6)), (3, 1, round(v.cores_free + 4 - 3, 6)))
         self.assertEqual((v.booked, v.running), (4, 1))
 
-    def test_decide_admits_exactly_the_ticket_pick_head_picks(self):
+    def test_decide_admits_exactly_the_ticket_the_line_head_is(self):
         config = cg.store.default_config()
         now = time.time()
         for idle, running in ((100.0, []), (20.0, [run_entry(cores=4, since_ts=now - 100)]), (100.0, [run_entry(cores=16, since_ts=now - 100)])):
@@ -140,7 +135,7 @@ class ViewAndDecision(GuardCase):
             state = self.state(running, queue)
             r = self.readings(idle, now)
             v = cg.admission.view(config, state, r, now)
-            head = cg.admission.pick_head(config, state, v.pool, v.busy, v.level, v.cores_free)
+            head = helpers.pick_head(cg, config, state, v.pool, v.busy, v.level, v.cores_free)
             for q in queue:
                 d = cg.admission.decide(config, state, r, q["ticket"])
                 self.assertEqual(d.admit, q["ticket"] if head is not None and head["ticket"] == q["ticket"] else None, (idle, q["ticket"]))

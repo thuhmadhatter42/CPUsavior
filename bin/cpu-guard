@@ -8,14 +8,56 @@ sys.dont_write_bytecode = True
 __version__ = "0.1.9"
 
 
+def read_line(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def complete(package_dir):
+    if not os.path.isfile(os.path.join(package_dir, "__init__.py")):
+        return False
+    manifest = read_line_all(os.path.join(package_dir, "release.txt"))
+    if manifest is None:
+        return not os.path.basename(package_dir).startswith("cpuguard-")
+    return all(os.path.isfile(os.path.join(package_dir, name)) for name in manifest)
+
+
+def read_line_all(path):
+    try:
+        with open(path) as f:
+            return [line.strip() for line in f if line.strip()]
+    except OSError:
+        return None
+
+
+def newest_release(lib):
+    best = None
+    try:
+        names = os.listdir(lib)
+    except OSError:
+        return None
+    for name in names:
+        full = os.path.join(lib, name)
+        if name.startswith("cpuguard-") and os.path.isdir(full) and complete(full):
+            stamp = os.stat(full).st_mtime_ns
+            if best is None or stamp > best[0]:
+                best = (stamp, name)
+    return best[1] if best else None
+
+
 def locate():
     here = os.path.dirname(os.path.realpath(__file__))
-    pointer = os.path.join(here, "cpu-guard-lib", "current")
-    if os.path.isfile(pointer):
-        with open(pointer) as f:
-            release = f.read().strip()
-        return os.path.join(here, "cpu-guard-lib", release), release
-    return os.path.abspath(os.path.join(here, "..", "lib", "cpuguard")), None
+    lib = os.path.join(here, "cpu-guard-lib")
+    named = read_line(os.path.join(lib, "current"))
+    if not named:
+        return os.path.abspath(os.path.join(here, "..", "lib", "cpuguard")), None
+    for release in (named, read_line(os.path.join(lib, "previous")), newest_release(lib)):
+        if release and complete(os.path.join(lib, release)):
+            return os.path.join(lib, release), release
+    return os.path.join(lib, named), named
 
 
 def attach():
@@ -26,8 +68,11 @@ def attach():
     spec = importlib.util.spec_from_file_location("cpuguard", init, submodule_search_locations=[package_dir])
     package = importlib.util.module_from_spec(spec)
     sys.modules["cpuguard"] = package
-    spec.loader.exec_module(package)
-    from cpuguard import home, main
+    try:
+        spec.loader.exec_module(package)
+        from cpuguard import home, main
+    except SyntaxError as e:
+        raise ImportError("syntax error in %s line %s: %s" % (e.filename or package_dir, e.lineno, e.msg))
     home.set_entry(__file__, __version__, locate)
     return main
 

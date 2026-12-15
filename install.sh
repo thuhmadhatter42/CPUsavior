@@ -1,12 +1,9 @@
 #!/bin/sh
-# CPU Savior install. Copies the CLI, its cpuguard package and the door hook into ~/.claude and registers the hook in settings.json.
-# The package goes to scripts/cpu-guard-lib/cpuguard-<VERSION>-<hash of its files>/ and the one-line file scripts/cpu-guard-lib/current
-# is swapped to name it (write a temp file, rename it over: atomic). The entry scripts/cpu-guard is replaced last, so a waiter
-# that sees the new entry always finds its package. The previous release stays; older ones go to the Trash.
+# CPU Savior install. Copies the CLI + door hook into ~/.claude and registers the hook in settings.json.
 # Idempotent. Backs settings.json up into <claude dir>/archive/ before changing it. Never touches ~/.cpu-guard data.
 # After this, run ~/.claude/scripts/sync-claude-setup.sh to carry it to account #2 and Sofia.
 # Env (tests): CPU_GUARD_CLAUDE_DIR (default ~/.claude), CPU_GUARD_SETTINGS (default <claude dir>/settings.json),
-#              CPU_GUARD_HOME (default ~/.cpu-guard), CPU_GUARD_TRASH (trash command for old releases).
+#              CPU_GUARD_HOME (default ~/.cpu-guard).
 # Usage: sh install.sh [--help] [--version]
 set -eu
 REPO=$(cd "$(dirname "$0")" && pwd)
@@ -67,10 +64,17 @@ else
     mkdir -p "$STAGE/$(dirname "$f")"
     cp "$REPO/lib/cpuguard/$f" "$STAGE/$f"
   done
+  (cd "$STAGE" && find . -type f -name '*.py' | sed 's|^\./||' | LC_ALL=C sort > release.txt)
   mv "$STAGE" "$LIBDIR/$RELEASE"
   printf 'installed release %s\n' "$RELEASE"
 fi
 PREVIOUS=$(cat "$LIBDIR/current" 2>/dev/null || true)
+if [ -n "$PREVIOUS" ] && [ "$PREVIOUS" != "$RELEASE" ] && [ -f "$LIBDIR/$PREVIOUS/__init__.py" ]; then
+  printf '%s\n' "$PREVIOUS" > "$LIBDIR/previous.new.$$"
+  mv -f "$LIBDIR/previous.new.$$" "$LIBDIR/previous"
+elif [ "$PREVIOUS" = "$RELEASE" ]; then
+  PREVIOUS=$(cat "$LIBDIR/previous" 2>/dev/null || true)
+fi
 printf '%s\n' "$RELEASE" > "$LIBDIR/current.new.$$"
 mv -f "$LIBDIR/current.new.$$" "$LIBDIR/current"
 for old in "$LIBDIR"/cpuguard-*; do

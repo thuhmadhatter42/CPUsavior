@@ -11,6 +11,9 @@ PS = "/bin/ps"
 LSOF = "/usr/sbin/lsof"
 LIBPROC = "/usr/lib/libproc.dylib"
 PROC_PIDT_SHORTBSDINFO, SHORTBSDINFO_WORDS, SZOMB = 13, 16, 5
+RUSAGE_INFO_V2, RUSAGE_WORDS = 2, 64
+RU_USER_TIME, RU_SYSTEM_TIME, RU_FOOTPRINT = 2, 3, 9
+PID_MAX = 99999
 _LIBPROC = []
 
 
@@ -22,6 +25,10 @@ def libproc():
             raise errors.GuardError("the process table could not be read: %s" % e)
         lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
         lib.proc_pidinfo.restype = ctypes.c_int
+        lib.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.proc_listallpids.restype = ctypes.c_int
+        lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+        lib.proc_pid_rusage.restype = ctypes.c_int
         _LIBPROC.append(lib)
     return _LIBPROC[0]
 
@@ -41,6 +48,51 @@ def live_pids(pids):
         if n != 0 or err != errno.ESRCH:
             raise errors.GuardError("the process table could not be read for pid %d: returned %d, %s" % (pid, n, os.strerror(err)))
     return alive
+
+
+def table():
+    lib = libproc()
+    capacity = PID_MAX + 4096
+    pids = (ctypes.c_int * capacity)()
+    ctypes.set_errno(0)
+    n = lib.proc_listallpids(pids, ctypes.sizeof(pids))
+    if n <= 0:
+        raise errors.GuardError("the process list could not be read: returned %d, %s" % (n, os.strerror(ctypes.get_errno())))
+    rows = {}
+    for pid in pids[:n]:
+        if pid <= 0:
+            continue
+        buf = (ctypes.c_uint32 * SHORTBSDINFO_WORDS)()
+        got = lib.proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, buf, ctypes.sizeof(buf))
+        if got == ctypes.sizeof(buf) and buf[3] != SZOMB:
+            rows[pid] = {"ppid": int(buf[1]), "uid": int(buf[9])}
+    return rows
+
+
+_TIMEBASE = []
+
+
+def timebase():
+    if not _TIMEBASE:
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        info = (ctypes.c_uint32 * 2)()
+        lib.mach_timebase_info(info)
+        _TIMEBASE.append((info[0] or 1, info[1] or 1))
+    return _TIMEBASE[0]
+
+
+def rusage(pid):
+    lib = libproc()
+    buf = (ctypes.c_uint64 * RUSAGE_WORDS)()
+    ctypes.set_errno(0)
+    rc = lib.proc_pid_rusage(pid, RUSAGE_INFO_V2, buf)
+    if rc == 0:
+        numer, denom = timebase()
+        return {"cpu_ns": (buf[RU_USER_TIME] + buf[RU_SYSTEM_TIME]) * numer // denom, "footprint": int(buf[RU_FOOTPRINT])}
+    err = ctypes.get_errno()
+    if err in (errno.EPERM, errno.ESRCH):
+        return None
+    raise errors.GuardError("process usage could not be read for pid %d: %s" % (pid, os.strerror(err)))
 
 
 _SHELLS = ("sh", "bash", "zsh", "dash", "ksh")

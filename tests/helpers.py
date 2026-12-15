@@ -199,3 +199,8 @@ def cpu_seconds(pid):
 def ps_field(pid, field):
     r = subprocess.run(["ps", "-o", field + "=", "-p", str(pid)], capture_output=True, text=True)
     return r.stdout.strip()
+
+
+def pick_head(cg, config, state, pool, busy=None, level=None, free=None):
+    head, why, _ = cg.admission.line_head(config, state, pool, busy, level, free)
+    return None if why else head

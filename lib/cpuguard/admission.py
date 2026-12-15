@@ -2,7 +2,7 @@ import collections
 import math
 import time
 
-from cpuguard import knobs, lanes, machine, say, slots, store
+from cpuguard import knobs, lanes, machine, say, store, sweep
 
 
 RAMP_S = 30
@@ -40,7 +40,7 @@ def decide(config, state, readings, ticket):
 def preview(lane):
     config = store.load_config(heal=False)
     state = store.load_state(heal=False)
-    slots.reap(state, quiet=True)
+    sweep.reap(state, quiet=True)
     pool = knobs.pool_size(config)
     reading = machine.cpu_reading()
     now = time.time()
@@ -118,11 +118,6 @@ def line_head(config, state, pool, busy=None, level=None, free=None):
         if why != "door closed":
             return e, why, pos
     return None, None, None
-
-
-def pick_head(config, state, pool, busy=None, level=None, free=None):
-    head, why, _ = line_head(config, state, pool, busy, level, free)
-    return None if why else head
 
 
 def wait_reasons(config, state, pool, busy=None, level=None, free=None):

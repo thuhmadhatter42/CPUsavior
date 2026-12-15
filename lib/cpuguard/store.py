@@ -99,7 +99,6 @@ def _is_fraction(v):
 MEM_SOURCES = ("asked", "lane", "learned", "default")
 HOWS = ("head", "backfill", "peer")
 ROUTES = ("local", "auto")
-KEEPER_MODES = ("event", "polling")
 REMOTE_PHASES = ("copying", "running", "returning", "cleaning", "lost")
 _CONFIG_OPTIONAL = {
     "mem_reserve_gb": _nullable(_is_gb),

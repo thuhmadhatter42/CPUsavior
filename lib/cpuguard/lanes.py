@@ -10,17 +10,12 @@ DOORS = ("open", "closed")
 LANE_DEFAULTS = {"cores": 4, "priority": "normal", "door": "open"}
 OFFLOAD_MODES = ("off", "tests", "all")
 SOFIA_MODES = ("auto", "yes", "no")
-LANE_OPTIONAL = {"mem_gb": None, "offload": "tests", "offload_return": [], "sofia": "auto"}
 LABEL_MAX = 60
 
 
 def lane_cfg(config, name):
     d = config.get("lanes", {}).get(name, {})
     return dict((k, d.get(k, v)) for k, v in LANE_DEFAULTS.items())
-
-
-def lane_option(config, name, key):
-    return config.get("lanes", {}).get(name, {}).get(key, LANE_OPTIONAL[key])
 
 
 def ensure_lane(config, lane):

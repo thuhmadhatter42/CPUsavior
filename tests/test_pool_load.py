@@ -3,6 +3,7 @@ import os
 import time
 import unittest
 
+import helpers
 from helpers import GuardCase, load_cli_module
 
 cg = load_cli_module()
@@ -137,7 +138,7 @@ class LoadGate(PoolCase):
         st = {"seq": 9, "running": [run("r", "B", 4)], "queue": [job("a", "A", 1)]}
         for busy in (None, 0.0, 99.9, 100.0):
             self.assertIsNone(cg.admission.blocked_by(c, st, job("a", "A", 1), 8, busy))
-            self.assertEqual(cg.admission.pick_head(c, st, 8, busy)["ticket"], "a")
+            self.assertEqual(helpers.pick_head(cg, c, st, 8, busy)["ticket"], "a")
 
     def test_set_load_takes_off_auto_or_a_busy_percent(self):
         self.assertEqual(self.cli("pool", "set-load", "70").returncode, 0)
@@ -178,8 +179,8 @@ class LoadGate(PoolCase):
     def test_nobody_jumps_ahead_while_the_gate_holds_the_head(self):
         c = dict(cg.store.default_config(), pool=8, load_gate=50, lanes={"E": {"cores": 4}, "F": {"cores": 2}, "R": {"cores": 2}})
         st = {"seq": 9, "running": [run("r", "R", 2)], "queue": [job("e", "E", 1), job("f", "F", 2)]}
-        self.assertIsNone(cg.admission.pick_head(c, st, 8, 60.0))
-        self.assertEqual(cg.admission.pick_head(c, st, 8, 10.0)["ticket"], "e")
+        self.assertIsNone(helpers.pick_head(cg, c, st, 8, 60.0))
+        self.assertEqual(helpers.pick_head(cg, c, st, 8, 10.0)["ticket"], "e")
 
     def test_a_waiter_holds_for_cpu_busy_then_goes_in(self):
         cpu = os.path.join(self.work, "cpu")

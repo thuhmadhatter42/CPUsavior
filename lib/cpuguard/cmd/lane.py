@@ -16,8 +16,8 @@ def add(subparsers):
     ls.add_argument("--cores", type=argtypes.posint, help="Cores per job, 1 or more")
     ls.add_argument("--priority", choices=lanes.PRIORITIES, help="high, normal or low")
     ls.add_argument("--door", choices=lanes.DOORS, help="closed = jobs wait")
-    ls.add_argument("--mem", type=argtypes.mem_arg, metavar="GB", help="RAM per job in GB, or auto")
-    ls.add_argument("--sofia", choices=lanes.SOFIA_MODES, help="auto, yes or no: may this lane's jobs run on Sofia")
+    ls.add_argument("--mem", type=argtypes.mem_arg, metavar="GB", help="RAM per job in GB, or auto (takes effect with the RAM feature in 0.2.0)")
+    ls.add_argument("--sofia", choices=lanes.SOFIA_MODES, help="auto, yes or no: may this lane's jobs run on Sofia (takes effect with the Sofia feature in 0.2.0)")
     lr = lsub.add_parser("rm", help="Remove a lane", description="Remove a lane. It comes back with defaults on its next job.")
     lr.add_argument("name", help="Lane name")
 
