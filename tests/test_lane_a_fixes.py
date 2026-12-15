@@ -18,6 +18,10 @@ door = helpers.load_module(os.path.join(ROOT, "hooks", "cpu-guard-door.py"), "do
 NON_FINITE = ("nan", "inf", "-inf", "NaN", "Infinity")
 
 
+def default_signals():
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+
 class NonFinite(GuardCase):
     def files_intact(self):
         for name in ("state.json", "config.json"):
@@ -223,7 +227,7 @@ class Cause(GuardCase):
                 continue
             for sig, want in (("TERM", "killed"), ("INT", "killed"), ("HUP", "killed")):
                 before = len(self.rows())
-                p = subprocess.run([shell, "-c", 'eval "$(%s)"; kill -%s $$; sleep 5' % (enter, sig)], env=self.env, capture_output=True, text=True, timeout=30)
+                p = subprocess.run([shell, "-c", 'eval "$(%s)"; kill -%s $$; sleep 5' % (enter, sig)], env=self.env, capture_output=True, text=True, timeout=30, preexec_fn=default_signals)
                 rows = self.rows()
                 self.assertEqual(len(rows), before + 1, (shell, sig, p.stderr))
                 self.assertEqual(rows[-1]["cause"], want, (shell, sig))
@@ -239,7 +243,7 @@ class Cause(GuardCase):
             if os.path.exists(counter):
                 os.remove(counter)
             enter = '%s %s enter --holder $$ --lane A --cores 1 | sed "s|%s|%s|g"' % (helpers.PY, helpers.CLI, helpers.CLI, wrapper)
-            p = subprocess.Popen([shell, "-c", 'eval "$(%s)"; echo ready; read x; exit 3' % enter], env=self.env, stdin=subprocess.PIPE,
+            p = subprocess.Popen([shell, "-c", 'eval "$(%s)"; echo ready; read x; exit 3' % enter], env=self.env, stdin=subprocess.PIPE, preexec_fn=default_signals,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             self.procs.append(p)
             self.assertEqual(p.stdout.readline().strip(), "ready")
@@ -258,9 +262,8 @@ class Cause(GuardCase):
 
     def shell_in_line(self, shell, after):
         enter = "%s enter --holder $$ --lane A --cores 1" % os.path.join(ROOT, "bin", "cpu-guard")
-        p = subprocess.Popen([shell, "-c", 'eval "$(%s)"; echo ready; read x; %s' % (enter, after)], env=self.env, stdin=subprocess.PIPE,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        p = subprocess.Popen([shell, "-c", 'eval "$(%s)"; echo ready; read x; %s' % (enter, after)], env=self.env, stdin=subprocess.PIPE, preexec_fn=default_signals,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.procs.append(p)
         self.assertEqual(p.stdout.readline().strip(), "ready")
         return p
@@ -327,7 +330,7 @@ class Cause(GuardCase):
                 continue
             h = self.holder()
             enter = "%s enter --holder $$ --lane A --cores 1" % os.path.join(ROOT, "bin", "cpu-guard")
-            subprocess.run([shell, "-c", 'eval "$(%s)"; exit %d' % (enter, code)], env=self.env, capture_output=True, text=True, timeout=30)
+            subprocess.run([shell, "-c", 'eval "$(%s)"; exit %d' % (enter, code)], env=self.env, capture_output=True, text=True, timeout=30, preexec_fn=default_signals)
             self.assertEqual(self.rows()[-1]["cause"], cause, shell)
 
     def test_the_exit_trap_leaves_no_variable_behind_and_still_passes_the_status(self):
@@ -338,7 +341,7 @@ class Cause(GuardCase):
             out = self.cli("enter", "--holder", str(h.pid), "--lane", "A", "--cores", "1").stdout
             handler = shlex.split(out.splitlines()[1])[1]
             before = len(self.rows())
-            r = subprocess.run([shell, "-c", '(exit 3); %s\necho "var=${__cg_rc-unset}"' % handler], env=self.env, capture_output=True, text=True, timeout=30)
+            r = subprocess.run([shell, "-c", '(exit 3); %s\necho "var=${__cg_rc-unset}"' % handler], env=self.env, capture_output=True, text=True, timeout=30, preexec_fn=default_signals)
             self.assertIn("var=unset", r.stdout, (shell, r.stdout, r.stderr))
             self.assertEqual(len(self.rows()), before + 1, shell)
             self.assertEqual(self.rows()[-1]["cause"], "failed", shell)
@@ -354,6 +357,14 @@ class Cause(GuardCase):
         rows = [dict(row, end_ts=float(i)) for i in range(10)]
         self.assertIsNone(cg.history.estimates(rows, "A", "k"))
         self.assertEqual(cg.history.learned_mem(rows), {})
+
+    def test_every_optional_number_in_a_history_row_must_be_finite(self):
+        row = {"lane": "A", "kind": "k", "wall_s": 1.0, "end_ts": 1.0}
+        self.assertTrue(cg.history.row_ok(row))
+        for key in ("mem_peak", "mem_need", "cores", "waited_s", "delayed_head_s"):
+            self.assertTrue(cg.history.row_ok(dict(row, **{key: None})), key)
+            for bad in (float("nan"), float("inf"), "1", True):
+                self.assertFalse(cg.history.row_ok(dict(row, **{key: bad})), (key, bad))
 
     def test_a_non_finite_peak_never_teaches_ram(self):
         row = {"lane": "A", "kind": "k", "host": "h", "cores": 2, "mem_need": 2.0, "wall_s": 0.1, "waited_s": 0.0, "how": "head", "cause": "exited", "end_ts": 1.0, "delayed_head_s": 0}

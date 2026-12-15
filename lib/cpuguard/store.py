@@ -212,7 +212,7 @@ _ENTRY_OPTIONAL = {
 def _check_state(s):
     if not isinstance(s, dict) or not isinstance(s.get("running", []), list) or not isinstance(s.get("queue", []), list):
         raise ValueError("state shape")
-    if not isinstance(s.get("seq", 0), int):
+    if not isinstance(s.get("seq", 0), int) or isinstance(s.get("seq", 0), bool):
         raise ValueError("seq")
     ci = s.get("cpu_idle")
     if ci is not None and not (isinstance(ci, dict) and all(is_number(ci.get(k)) for k in ("idle", "at")) and 0 <= ci["idle"] <= 100):

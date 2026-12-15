@@ -10,7 +10,7 @@ KEEP_PER_KEY = 50
 COMPACT_AT_LINES = 2000
 MIN_RUNS_TIME = 5
 MIN_RUNS_MEM = 3
-OPTIONAL_NUMBERS = ("mem_peak", "mem_need", "cores")
+OPTIONAL_NUMBERS = ("mem_peak", "mem_need", "cores", "waited_s", "delayed_head_s")
 
 
 def key_of(lane, kind):
