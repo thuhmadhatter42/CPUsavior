@@ -70,8 +70,6 @@ for p in "$@"; do mv "$p" "$HOME/.Trash/$(date +%s)-$(basename "$p")"; done
 
 
 FAKE_DF = "#!/bin/sh\necho '/dev/disk1s1 2000000000 1000 900000000 1% 1 1 1% /'\n"
-FAKE_VM = "#!/bin/sh\nprintf 'Mach Virtual Memory Statistics: (page size of 4096 bytes)\\nPages free: 8000000.\\nPages inactive: 1000000.\\nPages speculative: 0.\\nPages purgeable: 0.\\n'\n"
-FAKE_SYSCTL = "#!/bin/sh\ncase \"$*\" in *hw.memsize*) echo 34359738368;; *) exec /usr/sbin/sysctl \"$@\";; esac\n"
 
 
 def write_exec(path, text):
@@ -87,8 +85,6 @@ def build_peer(root, peer_env):
     write_exec(os.path.join(root, "fake-rsync"), FAKE_RSYNC)
     write_exec(os.path.join(rhome, "fakebin", "trash"), FAKE_TRASH)
     write_exec(os.path.join(rhome, "fakebin", "df"), FAKE_DF)
-    write_exec(os.path.join(rhome, "fakebin", "vm_stat"), FAKE_VM)
-    write_exec(os.path.join(rhome, "fakebin", "sysctl"), FAKE_SYSCTL)
     guard_home = os.path.join(root, "peer-guard-home")
     exports = "".join("export %s=%s\n" % (k, v) for k, v in sorted(peer_env.items()))
     write_exec(os.path.join(rhome, ".claude", "scripts", "cpu-guard"),
@@ -109,7 +105,7 @@ def make_repo(path, files):
 
 
 class PeerCase(helpers.GuardCase):
-    peer_env = {"CPU_GUARD_FAKE_CPU": "0,0,100", "CPU_GUARD_FAKE_LOAD": "0", "CPU_GUARD_FAKE_MEMORY": "1"}
+    peer_env = {"CPU_GUARD_FAKE_CPU": "0,0,100", "CPU_GUARD_FAKE_LOAD": "0", "CPU_GUARD_FAKE_MEMORY": "1", "CPU_GUARD_FAKE_MEM_AVAIL": "20"}
 
     def setUp(self):
         helpers.GuardCase.setUp(self)

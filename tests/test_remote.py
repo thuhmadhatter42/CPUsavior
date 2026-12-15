@@ -165,7 +165,7 @@ class Switches(PeerCase):
 
 
 class PeerCap(PeerCase):
-    peer_env = {"CPU_GUARD_FAKE_CPU": "80,10,10", "CPU_GUARD_FAKE_LOAD": "0", "CPU_GUARD_FAKE_MEMORY": "1"}
+    peer_env = {"CPU_GUARD_FAKE_CPU": "80,10,10", "CPU_GUARD_FAKE_LOAD": "0", "CPU_GUARD_FAKE_MEMORY": "1", "CPU_GUARD_FAKE_MEM_AVAIL": "20"}
 
     def test_a_peer_already_over_the_cap_gets_nothing(self):
         self.hog()

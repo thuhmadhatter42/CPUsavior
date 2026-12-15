@@ -11,14 +11,6 @@ from helpers import GuardCase, ROOT, validate
 
 cg = helpers.load_cli_module()
 
-VM = """Mach Virtual Memory Statistics: (page size of 4096 bytes)
-Pages free:                               1000.
-Pages active:                             5000.
-Pages inactive:                           2000.
-Pages speculative:                         500.
-Pages purgeable:                           250.
-"""
-
 
 def peer(**more):
     base = {"name": "sofia", "host": "h", "reachable": True, "unusable": None, "arch": "x86_64", "os": "12.7", "swift": "5.7.2", "version": "0.1.9",
@@ -216,14 +208,12 @@ class PeerView(unittest.TestCase):
         self.assertIsNone(cg.admission.peer_blocked_by(peer(running=0, cores_free=0.0), 4))
 
     def test_the_probe_text_becomes_a_peer(self):
-        self.assertAlmostEqual(cg.peers.vm_available_gb(VM, 4096), 3750 * 4096 / float(1 << 30))
         status = {"version": "0.1.9", "logical_cpus": 24, "pool": 22, "cores_free": 17.0, "cores_busy": 6.0, "cores_in_use": 0, "running": [{"who": "mbp-t-3"}], "queue": [],
-                  "memory": {"level": 1}, "memory_limit": "warn"}
-        text = "@arch\nx86_64\n@os\n12.7.6\n@swift\nswift-driver version: 1 Apple Swift version 5.7.2 (x)\n@ram\n68719476736\n@pagesize\n4096\n@vm\n" + VM + \
-               "@disk\n/dev/disk 1000 1 524288000 1% / /\n@rsync\n/usr/local/bin/rsync\n@trash\n/usr/local/bin/trash\n@guard\n/x\n@status\n" + json.dumps(status) + "\n"
+                  "memory": {"level": 1}, "memory_limit": "warn", "mem_total_gb": 64.0, "mem_avail_gb": 40.0}
+        text = "@arch\nx86_64\n@os\n12.7.6\n@swift\nswift-driver version: 1 Apple Swift version 5.7.2 (x)\n@disk\n/dev/disk 1000 1 524288000 1% / /\n@rsync\n/usr/local/bin/rsync\n@trash\n/usr/local/bin/trash\n@guard\n/x\n@status\n" + json.dumps(status) + "\n"
         p, why = cg.peers.parse("sofia", "h", text)
         self.assertIsNone(why)
-        self.assertEqual((p["arch"], p["os"], p["swift"], p["ram_gb"], p["disk_free_gb"], p["marks"], p["unusable"]), ("x86_64", "12.7", "5.7.2", 64.0, 500.0, ["mbp-t-3"], None))
+        self.assertEqual((p["arch"], p["os"], p["swift"], p["ram_gb"], p["ram_avail_gb"], p["disk_free_gb"], p["marks"], p["unusable"]), ("x86_64", "12.7", "5.7.2", 64.0, 40.0, 500.0, ["mbp-t-3"], None))
         gone, why = cg.peers.parse("sofia", "h", text.replace("@trash\n/usr/local/bin/trash\n", "@trash\n"))
         self.assertIn("no trash", gone["unusable"])
         broken, why = cg.peers.parse("sofia", "h", text.replace("@status", "@x"))

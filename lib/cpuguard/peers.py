@@ -9,9 +9,6 @@ PROBE = r"""
 echo @arch; uname -m
 echo @os; sw_vers -productVersion
 echo @swift; swift --version 2>&1 | head -3
-echo @ram; sysctl -n hw.memsize
-echo @pagesize; sysctl -n hw.pagesize
-echo @vm; vm_stat
 echo @disk; mkdir -p "$HOME/Downloads"; df -k "$HOME/Downloads" | tail -1
 echo @rsync; for p in /usr/local/bin/rsync /opt/homebrew/bin/rsync /usr/bin/rsync; do [ -x "$p" ] && { echo "$p"; break; }; done
 echo @trash; command -v trash || for p in /usr/local/bin/trash /opt/homebrew/bin/trash /usr/bin/trash; do [ -x "$p" ] && { echo "$p"; break; }; done
@@ -54,21 +51,12 @@ def write(name, peer):
 def sections(text):
     out, key = {}, None
     for line in text.splitlines():
-        if line.startswith("@") and line[1:] in ("arch", "os", "swift", "ram", "pagesize", "vm", "disk", "rsync", "trash", "guard", "status"):
+        if line.startswith("@") and line[1:] in ("arch", "os", "swift", "disk", "rsync", "trash", "guard", "status"):
             key = line[1:]
             out[key] = []
         elif key:
             out[key].append(line)
     return dict((k, "\n".join(v).strip()) for k, v in out.items())
-
-
-def vm_available_gb(vm_text, page_size):
-    pages = 0
-    for line in vm_text.splitlines():
-        head, _, tail = line.partition(":")
-        if head.strip() in ("Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"):
-            pages += int(tail.strip().rstrip("."))
-    return pages * page_size / float(1 << 30)
 
 
 def swift_version(text):
@@ -86,15 +74,16 @@ def unreachable(name, host, previous, why):
 
 def parse(name, host, text):
     s = sections(text)
-    for need in ("arch", "os", "ram", "pagesize", "vm", "disk", "status"):
+    for need in ("arch", "os", "disk", "status"):
         if not s.get(need):
             return None, "probe of %s gave no %s" % (host, need)
     try:
         status = json.loads(s["status"].splitlines()[-1])
     except ValueError:
         return None, "the guard on %s did not answer status --json" % host
-    ram_gb = int(s["ram"]) / float(1 << 30)
-    avail = vm_available_gb(s["vm"], int(s["pagesize"]))
+    for key in ("mem_total_gb", "mem_avail_gb"):
+        if key not in status:
+            return None, "the guard on %s is too old: status --json has no %s" % (host, key)
     disk_kb = int(s["disk"].split()[3])
     peer = {"name": name, "host": host, "reachable": True, "checked_ts": time.time(), "checked_at": say.now_iso(),
             "arch": s["arch"], "os": ".".join(s["os"].split(".")[:2]), "swift": swift_version(s.get("swift", "")), "version": status.get("version"),
@@ -102,7 +91,7 @@ def parse(name, host, text):
             "cores_in_use": status["cores_in_use"], "cores_starting": status.get("cores_starting", 0),
             "running": len(status["running"]), "waiting": len(status["queue"]),
             "marks": [e["who"] for e in status["running"] + status["queue"] if e.get("who")],
-            "ram_gb": round(ram_gb, 2), "ram_avail_gb": round(avail, 2), "disk_free_gb": round(disk_kb / float(1 << 20), 1),
+            "ram_gb": status["mem_total_gb"], "ram_avail_gb": status["mem_avail_gb"], "disk_free_gb": round(disk_kb / float(1 << 20), 1),
             "rsync": s.get("rsync") or None, "trash": s.get("trash") or None,
             "gate": {"start_fraction": status.get("start_fraction", knobs.START_FRACTION_DEFAULT), "ceiling_factor": status.get("ceiling_factor", knobs.CEILING_FACTOR_DEFAULT),
                      "load_limit": status.get("load_limit"), "memory_limit": status.get("memory_limit", knobs.MEMORY_GATE_DEFAULT), "memory_level": status["memory"]["level"]},
@@ -129,7 +118,9 @@ def refresh(name, host, force=False):
                 peer = unreachable(name, host, cached, "away, Tailscale down")
             else:
                 peer, why = parse(name, host, text)
-                peer = peer or unreachable(name, host, cached, why)
+                if peer is None:
+                    log.error("peer %s refresh: %s" % (name, why))
+                    peer = unreachable(name, host, cached, why)
             write(name, peer)
             log.info("peer %s refreshed: reachable=%s unusable=%s" % (name, peer["reachable"], peer["unusable"]))
             return peer

@@ -162,7 +162,6 @@ class SchemaFreeze(GuardCase):
         schema, sample = doc("status-schema.json"), doc("status-sample-next.json")
         self.assertEqual(validate(sample, schema), [])
         pending = [k for k, v in schema["properties"].items() if v.get("x-pending")]
-        self.assertTrue(pending)
         self.assertEqual(set(sample) - set(doc("status-sample.json")), set(pending))
         for part, field in (("running", "running"), ("queue", "queue"), ("lanes", "lanes")):
             items = schema["properties"][part]["items"]["properties"]

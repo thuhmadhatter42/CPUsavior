@@ -3,7 +3,7 @@ import os
 import re
 import shlex
 
-from cpuguard import knobs, tree
+from cpuguard import knobs, lanes, tree
 
 
 Job = collections.namedtuple("Job", "kind tool root rel names bytes needs_swift")
@@ -116,7 +116,7 @@ def version_tuple(text):
 
 
 def job_reason(config, lane, argv, cwd, link_offer="all"):
-    mode = config.get("lanes", {}).get(lane, {}).get("offload", "tests")
+    mode = lanes.lane_option(config, lane, "offload")
     if mode == "off":
         return None, "lane %s: offload is off" % lane
     tokens = command_tokens(argv)
