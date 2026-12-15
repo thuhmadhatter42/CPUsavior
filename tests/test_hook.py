@@ -161,10 +161,14 @@ class Fixtures(DoorCase):
         for cmd in ("nice -n 5 echo make", "env -u make echo hi", "timeout 100 echo make", "caffeinate -t make echo hi"):
             self.passes(cmd)
 
-    def test_yarn_since_value_is_not_the_subcommand(self):
-        for cmd in ("yarn workspaces foreach --since main run build", "yarn workspaces foreach --since main exec tsc",
-                    "yarn workspaces foreach --since main tsc", "yarn workspaces foreach --since main build"):
+    def test_yarn_bare_since_takes_no_value_and_equals_form_does(self):
+        for cmd in ("yarn workspaces foreach --since build", "yarn workspaces foreach --since run build",
+                    "yarn workspaces foreach --since=main run build", "yarn workspaces foreach --since=main exec tsc",
+                    "yarn workspaces foreach --since exec tsc", "yarn workspaces foreach --since tsc"):
             self.gated(cmd)
+        for cmd in ("yarn workspaces foreach --since main run build", "yarn workspaces foreach --since main exec tsc",
+                    "yarn workspaces foreach --since=main run test"):
+            self.passes(cmd)
 
     def test_python_flags_go_through_the_one_reader(self):
         rs = "~/.claude/skills/real-search/scripts"
@@ -172,7 +176,7 @@ class Fixtures(DoorCase):
                     "python3 -u -B %s/search.py google q" % rs, "python3 -W error -X utf8 %s/render.py https://x.org" % rs):
             self.gated(cmd)
         for cmd in ("python3 -m pytest", "python3 -m pytest tests/render.py", "python3 -c \"import sys\"", "python3 -cprint(1)",
-                    "python3 -mpytest", "python3 -m render %s/render.py" % rs, "python3 -W ignore -m pytest", "python3 script.py"):
+                    "python3 -mpytest", "python3 -mrender %s/render.py" % rs, "python3 -cx %s/render.py" % rs, "python3 -m render %s/render.py" % rs, "python3 -W ignore -m pytest", "python3 script.py"):
             self.passes(cmd)
 
     def test_value_flags_of_runners_do_not_hide_the_tool(self):

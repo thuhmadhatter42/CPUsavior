@@ -301,7 +301,7 @@ def _arg_start(name, args, words=(), assigns=None):
     key = "python" if PYTHON.match(name) else name
     valued = VALUE_FLAGS.get(key, ())
     inline_flags = INLINE_FLAGS.get(key, ())
-    k, inline, foreach = 0, False, False
+    k, inline = 0, False
     while k < len(args):
         a = args[k]
         if a in valued:
@@ -313,19 +313,16 @@ def _arg_start(name, args, words=(), assigns=None):
             k += 1
             if k < len(args) and args[k] == "foreach":
                 k += 1
-                foreach = True
                 valued = valued + FOREACH_VALUE_FLAGS
-        elif foreach and a == "--since":
+        elif key == "python" and len(a) > 2 and a[0] == "-" and a[1] != "-" and a[:2] in valued:
+            inline = inline or a[:2] in inline_flags
             k += 1
-            if k < len(args) and not args[k].startswith("-"):
-                k += 1
         elif assigns is not None and ASSIGN.match(a):
             m = ASSIGN.match(a)
             assigns[m.group(1)] = m.group(2)
             k += 1
         elif a.startswith("-") or a in words:
-            inline = inline or (key in NODES and a.startswith(("--eval=", "--print="))) \
-                or (key == "python" and not a.startswith("--") and a[:2] in inline_flags)
+            inline = inline or (key in NODES and a.startswith(("--eval=", "--print=")))
             k += 1
         else:
             break
