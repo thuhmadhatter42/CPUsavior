@@ -29,7 +29,7 @@ final class PresetsTests: XCTestCase {
         await rows.set("label", true)
         await rows.move("time", before: "cpu")
         accent.set(.amber)
-        prefs.setTint(.cpu, .violet)
+        prefs.setTint(.cpu, .white)
         prefs.setRefresh(5)
         XCTAssertTrue(presets.save("  Studio  ", center: c, accent: accent, prefs: prefs))
         XCTAssertEqual(presets.names, ["Studio"])
@@ -46,7 +46,7 @@ final class PresetsTests: XCTestCase {
         XCTAssertTrue(rows.shows("label"))
         XCTAssertEqual(rows.order.prefix(2), ["time", "cpu"])
         XCTAssertEqual(accent.picked, .amber)
-        XCTAssertEqual(prefs.tint(.cpu), .violet)
+        XCTAssertEqual(prefs.tint(.cpu), .white)
         XCTAssertEqual(prefs.refreshSeconds, 5)
 
         let next = NamedPresets(defaults: defaults)

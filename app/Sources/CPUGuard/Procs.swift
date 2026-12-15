@@ -119,11 +119,6 @@ struct ProcsSnapshot: Decodable, Equatable {
     static func decode(_ data: Data) throws -> ProcsSnapshot {
         try JSONDecoder().decode(ProcsSnapshot.self, from: data)
     }
-
-    /// The Agents section's order: most CPU first (ties: lower pid first, so rows do not swap places).
-    var sortedAgents: [Agent] {
-        agents.sorted { $0.cpu != $1.cpu ? $0.cpu > $1.cpu : $0.claudePid < $1.claudePid }
-    }
 }
 
 /// The row texts, one place.

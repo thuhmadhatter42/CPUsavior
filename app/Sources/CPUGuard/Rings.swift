@@ -132,11 +132,12 @@ struct DetailCard<Content: View>: View {
 
 struct MemoryDetail: View {
     let memory: MemoryStats?
+    @Environment(\.accent) private var theme
 
     var body: some View {
         DetailCard(title: "Memory") {
             if let m = memory {
-                DetailLine(label: "Pressure", value: m.pressure.words, color: RingTint.color(RingTint.level(m.pressure)))
+                DetailLine(label: "Pressure", value: m.pressure.words, color: RingTint.color(RingTint.level(m.pressure), accent: theme))
                 DetailLine(label: "Used", value: "\(b(m.used)) of \(b(m.total))")
                 DetailLine(label: "App memory", value: b(m.app))
                 DetailLine(label: "Wired", value: b(m.wired))
