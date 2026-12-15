@@ -18,6 +18,7 @@ final class SchemaTests: XCTestCase {
         if let allowed = schema["enum"] as? [Any] {
             let ok = allowed.contains { a in
                 (a is NSNull && value is NSNull) || ((a as? String).map { $0 == value as? String } ?? false)
+                    || ((a as? Int).map { $0 == value as? Int } ?? false)
             }
             if !ok { out.append("\(path): \(value) is not one of \(allowed)") }
         }
