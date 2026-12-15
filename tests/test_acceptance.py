@@ -182,7 +182,7 @@ class Acceptance(GuardCase):
         self.assertEqual([names[t] for t, _ in self.admits_in_log()], ["A1", "B1", "C1", "A2", "D1"])
 
     def test_nobody_jumps_ahead_of_a_head_that_does_not_fit(self):
-        for name, cores in (("H", 4), ("E", 6), ("F", 2)):
+        for name, cores in (("H", 4), ("E", 7), ("F", 2)):
             self.cli("lane", "set", name, "--cores", str(cores))
         h = self.launch("H", "H1", 1, 31, hold=True)
         self.wait_until(lambda: "start H1" in self.marks_list())

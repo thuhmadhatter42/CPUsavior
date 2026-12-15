@@ -74,7 +74,7 @@ must not retry.
   next CLI read, logged (`config: retired load_limit=...`).
   Each waiting job's `blocked_by` is one of `door closed`, `cores`, `load`, `memory`, or `ready` (nothing holds it: it goes in at
   its next poll; `lane busy` is never sent since 0.1.9). A job behind a blocked head shows the head's reason. `reason` says it
-  with numbers: `needs 4 cores, 1.6 free`, `needs 4 cores, ceiling reached`, `memory pressure warn`, `door closed`,
+  with numbers: `needs 4 cores (2.0 to start), 1.6 free`, `needs 4 cores, ceiling reached`, `memory pressure warn`, `door closed`,
   `behind t-1096 (#1)`.
 - **Memory gate**, on by default (`warn`), added 0.1.9: `pool set-memory off|warn|critical`. While at least one
   admitted job is running, the head of the line also waits while macOS memory pressure
@@ -104,7 +104,8 @@ must not retry.
 - **Rule (0.1.9):** cores go to jobs by what the Mac really uses, not to lanes by booking. Many jobs from one lane
   or one agent may run at once. Order of service = priority, then arrival (strict line, no backfill). The head
   (first job whose door is open) goes in when all hold:
-  - `needs <= free`, where `free = idle_cores - reserve - starting`: `idle_cores` = logical CPUs x the Mac's idle
+  - `needs x start_fraction <= free` (`start_fraction` default 0.5, `pool set-start-fraction 0.5..1.0`: declared cores
+    are a cap, `-jN`, and measured use runs far below it; 17:41 had 0.8 of 4 in use), where `free = idle_cores - reserve - starting`: `idle_cores` = logical CPUs x the Mac's idle
     share, smoothed (exponential, `IDLE_TAU_S` 6 s) over every poll and kept in `state.json` (`cpu_idle`) so it survives
     between CLI calls (one 0.25 s sample swung 7.9% to 31.8% idle in 4 s on this Mac); `reserve` = J's cores
     (`pool reserve`, default 2); `starting` = the full size of every job let in less than `RAMP_S` (30 s) ago.
@@ -190,6 +191,7 @@ cpu-guard pool auto                                               back to calcul
 cpu-guard pool reserve N                                          cores held back for J (default 2)
 cpu-guard pool set-load off|N|auto                                CPU busy % the head waits under while a job runs (default off)
 cpu-guard pool set-memory off|warn|critical                       memory pressure the head waits under while a job runs (default warn)
+cpu-guard pool set-start-fraction F                               share of a job's cores that must be free to start, 0.5-1.0 (default 0.5)
 cpu-guard adopt PID --lane L [--label T]                          count a running process against the pool
 cpu-guard procs [--json]                                          every process linked to the agent that started it
 cpu-guard rule add --comm NAME | --match GLOB [--label T]         gate one more command

@@ -32,6 +32,8 @@ MEMORY_SYSCTL = "kern.memorystatus_vm_pressure_level"
 MEMORY_LEVELS = {1: "normal", 2: "warn", 4: "critical"}
 MEMORY_GATES = ("off", "warn", "critical")
 MEMORY_GATE_DEFAULT = "warn"
+START_FRACTION_DEFAULT = 0.5
+START_FRACTION_RANGE = (0.5, 1.0)
 MEMORY_HOLD_AT = {"warn": 2, "critical": 4}
 LABEL_MAX = 60
 CPU_WINDOW = 0.25
@@ -172,7 +174,7 @@ def atomic_write(path, obj):
 
 
 def default_config():
-    return {"version": 1, "pool": None, "reserve": RESERVE_DEFAULT, "load_gate": None, "memory_gate": MEMORY_GATE_DEFAULT, "lanes": {}, "rules": [], "rule_seq": 0}
+    return {"version": 1, "pool": None, "reserve": RESERVE_DEFAULT, "load_gate": None, "memory_gate": MEMORY_GATE_DEFAULT, "start_fraction": START_FRACTION_DEFAULT, "lanes": {}, "rules": [], "rule_seq": 0}
 
 
 def default_state():
@@ -187,6 +189,14 @@ def _is_percent(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) and 1 <= v <= 100
 
 
+def _is_fraction(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and START_FRACTION_RANGE[0] <= v <= START_FRACTION_RANGE[1]
+
+
+def start_fraction(config):
+    return config.get("start_fraction", START_FRACTION_DEFAULT)
+
+
 def _check_config(c):
     if not isinstance(c, dict):
         raise ValueError("config shape")
@@ -198,6 +208,8 @@ def _check_config(c):
     gate = c.get("load_gate")
     if gate is not None and gate != "auto" and not _is_percent(gate):
         raise ValueError("load_gate %r" % (gate,))
+    if not _is_fraction(c.get("start_fraction", START_FRACTION_DEFAULT)):
+        raise ValueError("start_fraction %r" % (c["start_fraction"],))
     if c.get("memory_gate", MEMORY_GATE_DEFAULT) not in MEMORY_GATES:
         raise ValueError("memory_gate %r" % (c["memory_gate"],))
     if not isinstance(c.get("lanes", {}), dict):
@@ -535,7 +547,7 @@ def blocked_by(config, state, entry, pool, busy=None, level=None, free=None):
     need = job_need(config, entry, pool)
     if booked(state) + need > ceiling(pool):
         return "ceiling"
-    if free is not None and need > free:
+    if free is not None and need * start_fraction(config) > free:
         return "cores"
     limit = busy_limit(config)
     if limit is not None and busy is not None and busy >= limit:
@@ -562,11 +574,11 @@ def n_cores(n):
     return "%d core%s" % (n, "" if n == 1 else "s")
 
 
-def wait_text(why, need, free, busy, limit, level):
+def wait_text(why, need, free, busy, limit, level, fraction):
     if why == "ceiling":
         return "needs %s, ceiling reached" % n_cores(need)
     if why == "cores":
-        return "needs %s, %.1f free" % (n_cores(need), max(0.0, free))
+        return "needs %s (%.1f to start), %.1f free" % (n_cores(need), need * fraction, max(0.0, free))
     if why == "load":
         return "CPU %.0f%% busy, the load gate waits at %g%%" % (busy, limit)
     if why == "memory":
@@ -582,7 +594,7 @@ def wait_reasons(config, state, pool, busy=None, level=None, free=None):
         own = blocked_by(config, state, e, pool, busy, level, free)
         if own == "door closed" or e is head:
             behind = None
-            text = wait_text(own, need, free, busy, busy_limit(config), level)
+            text = wait_text(own, need, free, busy, busy_limit(config), level, start_fraction(config))
         else:
             behind = head["ticket"]
             text = "behind %s (#%d)" % (behind, head_pos)
@@ -1142,7 +1154,7 @@ def snapshot():
             "pool_mode": "set" if pool_is_set(config) else "auto", "pool_calculated": auto_pool(config),
             "reserve": config["reserve"], "logical_cpus": logical_cpus(), "cpu": cpu,
             "load_limit": busy_limit(config), "load_limit_mode": load_gate_mode(config),
-            "memory": memory, "memory_limit": memory_gate_mode(config),
+            "memory": memory, "memory_limit": memory_gate_mode(config), "start_fraction": start_fraction(config),
             "default_cores": LANE_DEFAULTS["cores"],
             "cores_in_use": sum(r["cores"] for r in running), "load": [round(x, 2) for x in load],
             "cores_busy": round(busy_cores(idle), 1), "cores_free": round(free, 1), "cpu_idle_smoothed": round(idle, 1),
@@ -1172,7 +1184,7 @@ def cmd_status(args):
     c = s["cpu"]
     starting = (" and %d starting" % s["cores_starting"]) if s["cores_starting"] else ""
     out.append("in use %.1f of %d cores, %.1f free after J's %d%s" % (s["cores_busy"], s["logical_cpus"], max(0.0, s["cores_free"]), s["reserve"], starting))
-    out.append("pool %d (%s) · booked %d, ceiling %d" % (s["pool"], held, s["cores_in_use"], s["ceiling"]))
+    out.append("pool %d (%s) · booked %d, ceiling %d · a job starts with %g of its cores free" % (s["pool"], held, s["cores_in_use"], s["ceiling"], s["start_fraction"]))
     out.append("CPU %.0f%% user, %.0f%% system, %.0f%% idle · load %s · load gate %s" % (
         c["user"], c["system"], c["idle"], " ".join("%.1f" % x for x in s["load"]), gate))
     out.append("memory pressure %s (level %d) · memory gate %s" % (s["memory"]["pressure"], s["memory"]["level"], memory_gate))
@@ -1251,6 +1263,11 @@ def cmd_pool(args):
             config["load_gate"] = None if args.n == "off" else args.n
             atomic_write(path_of("config.json"), config)
             info("load gate set %s (%s)" % (load_gate_mode(config), busy_limit(config)))
+            return 0
+        if args.pool_cmd == "set-start-fraction":
+            config["start_fraction"] = args.f
+            atomic_write(path_of("config.json"), config)
+            info("start fraction set %g" % start_fraction(config))
             return 0
         if args.pool_cmd == "set-memory":
             config["memory_gate"] = args.mode
@@ -1688,6 +1705,16 @@ def _load_arg(s):
     return int(v) if v == int(v) else v
 
 
+def _fraction_arg(s):
+    try:
+        v = float(s)
+    except ValueError:
+        v = None
+    if v is None or not _is_fraction(v):
+        raise argparse.ArgumentTypeError("a fraction from %g to %g" % START_FRACTION_RANGE)
+    return v
+
+
 def _reserve_arg(s):
     try:
         v = int(s)
@@ -1745,6 +1772,8 @@ def build_parser():
     pg.add_argument("n", type=_load_arg, metavar="N", help="CPU busy percent 1-100, auto or off")
     pm = psub.add_parser("set-memory", help="Set the memory gate", description="Default warn. While a job is running the head of the line waits while macOS memory pressure (kern.memorystatus_vm_pressure_level) is at the chosen level or worse: warn = warn and critical, critical = only critical, off = never. With nothing running it goes in at any pressure. Running jobs are never touched.")
     pm.add_argument("mode", choices=MEMORY_GATES, metavar="MODE", help="off, warn or critical")
+    pf = psub.add_parser("set-start-fraction", help="Free share a job needs to start", description="Default 0.5. With a job running, the head of the line goes in when this share of its cores is free (idle cores minus the reserve minus the cores of jobs started in the last 30 s). 1.0 = all of its cores.")
+    pf.add_argument("f", type=_fraction_arg, metavar="F", help="0.5 to 1.0")
     pv = psub.add_parser("reserve", help="Cores held back for J", description="Cores the auto pool keeps free for J (default 2). The auto pool is the calculated pool minus this. A pool set by hand is taken as given.")
     pv.add_argument("n", type=_reserve_arg, metavar="N", help="Cores, 0 or more")
     ad = sub.add_parser("adopt", help="Count a running process against the pool",

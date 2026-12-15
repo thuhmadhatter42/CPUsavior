@@ -201,6 +201,25 @@ class LoadGate(PoolCase):
         self.assertIn("export CPU_GUARD_TICKET=t-2", out)
         self.assertIn("waiting: CPU 90% busy, the load gate waits at 70%", err)
 
+    def test_set_start_fraction_takes_half_to_whole_and_is_kept(self):
+        self.assertEqual(self.status()["start_fraction"], 0.5)
+        for good, want in (("1.0", 1.0), ("0.75", 0.75), ("0.5", 0.5)):
+            r = self.cli("pool", "set-start-fraction", good)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(self.status()["start_fraction"], want)
+            self.assertIn("start fraction set %g" % want, self.log_text())
+        for bad in ("0.4", "1.1", "x", "0", "-1"):
+            r = self.cli("pool", "set-start-fraction", bad)
+            self.assertEqual(r.returncode, 2, bad)
+            self.assertIn("a fraction from 0.5 to 1", r.stderr)
+        with open(os.path.join(self.home, "config.json")) as f:
+            self.assertEqual(json.load(f)["start_fraction"], 0.5)
+        self.assertIn("a job starts with 0.5 of its cores free", self.cli("status").stdout)
+        with open(os.path.join(self.home, "config.json"), "w") as f:
+            json.dump({"start_fraction": 0.2, "lanes": {"X": {}}}, f)
+        self.assertEqual(self.status()["lanes"], [])
+        self.assertIn("start_fraction 0.2", self.log_text())
+
     def test_the_gate_on_still_admits_when_nothing_runs(self):
         self.cli("pool", "set-load", "10")
         h, r = self.enter("only", {"CPU_GUARD_FAKE_CPU": "90,9,1"})

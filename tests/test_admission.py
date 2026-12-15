@@ -47,15 +47,15 @@ class Admission(unittest.TestCase):
         c = cfg(A={}, B={})
         st = state(running=[run("r", "A", 4)], queue=[job("a2", "A", 1), job("b1", "B", 2)])
         self.assertEqual(cg.pick_head(c, st, 8, free=6.0)["ticket"], "a2")
-        self.assertIsNone(cg.pick_head(c, st, 8, free=3.9))
-        self.assertEqual(cg.blocked_by(c, st, st["queue"][0], 8, free=3.9), "cores")
+        self.assertIsNone(cg.pick_head(c, st, 8, free=1.9))
+        self.assertEqual(cg.blocked_by(c, st, st["queue"][0], 8, free=1.9), "cores")
 
     def test_no_jump_ahead(self):
         c = cfg(pool=8, E={"cores": 6}, F={"cores": 2}, R={"cores": 4})
         st = state(running=[run("r", "R", 4)], queue=[job("e", "E", 1), job("f", "F", 2)])
-        self.assertIsNone(cg.pick_head(c, st, 8, free=4.0))
-        self.assertEqual(cg.blocked_by(c, st, st["queue"][1], 8, free=4.0), None)
-        self.assertEqual(cg.wait_reasons(c, st, 8, free=4.0)["f"]["reason"], "behind e (#1)")
+        self.assertIsNone(cg.pick_head(c, st, 8, free=2.9))
+        self.assertEqual(cg.blocked_by(c, st, st["queue"][1], 8, free=2.9), None)
+        self.assertEqual(cg.wait_reasons(c, st, 8, free=2.9)["f"]["reason"], "behind e (#1)")
         st = state(queue=[job("e", "E", 1), job("f", "F", 2)])
         self.assertEqual(self.head(c, st), "e")
 
@@ -80,8 +80,8 @@ class Admission(unittest.TestCase):
         self.assertEqual(cg.job_need(c, job("a", "A", 1, asked=2), 8), 2)
         self.assertEqual(cg.job_need(c, job("a", "A", 1, asked=12), 8), 8)
         st = state(running=[run("r", "B", 1)], queue=[job("a", "A", 1, asked=2)])
-        self.assertEqual(cg.pick_head(c, st, 8, free=2.5)["ticket"], "a")
-        self.assertEqual(cg.wait_reasons(c, st, 8, free=1.0)["a"], {"blocked_by": "cores", "reason": "needs 2 cores, 1.0 free", "behind": None, "needs": 2})
+        self.assertEqual(cg.pick_head(c, st, 8, free=1.0)["ticket"], "a")
+        self.assertEqual(cg.wait_reasons(c, st, 8, free=0.9)["a"], {"blocked_by": "cores", "reason": "needs 2 cores (1.0 to start), 0.9 free", "behind": None, "needs": 2})
 
     def test_lane_cores_capped_at_pool(self):
         c = cfg(pool=8, big={"cores": 12})
@@ -90,7 +90,7 @@ class Admission(unittest.TestCase):
         self.assertEqual(self.head(c, st), "b")  # needs 8 of 8, goes
         c2 = cfg(pool=8, big={"cores": 12}, small={"cores": 1})
         st = state(running=[run("r", "small", 1)], queue=[job("b", "big", 1)])
-        self.assertIsNone(cg.pick_head(c2, st, 8, free=7.0))
+        self.assertIsNone(cg.pick_head(c2, st, 8, free=3.9))
 
     def test_door_closed_waits_others_pass(self):
         c = cfg(A={"door": "closed"}, B={})
@@ -131,7 +131,7 @@ class Admission(unittest.TestCase):
         self.assertEqual(codes(c, state(queue=[job("a", "A", 1)]), 8), {"a": "ready"})
         c = cfg(pool=8, H={"cores": 4}, E={"cores": 6}, F={"cores": 2})
         st = state(running=[run("h", "H", 4)], queue=[job("e", "E", 1), job("f", "F", 2)])
-        self.assertEqual(codes(c, st, 8, free=4.0), {"e": "cores", "f": "cores"})
+        self.assertEqual(codes(c, st, 8, free=2.9), {"e": "cores", "f": "cores"})
         c2 = dict(cfg(pool=8, A={"cores": 1}, B={"cores": 1}, H={"cores": 1}), load_gate=40)
         st = state(running=[run("h", "H", 1)], queue=[job("a", "A", 1), job("b", "B", 2)])
         self.assertEqual(codes(c2, st, 8, busy=50.0), {"a": "load", "b": "load"})
@@ -179,7 +179,7 @@ class RealUse(unittest.TestCase):
     def test_the_reserve_for_j_is_never_handed_out(self):
         now = 1000.0
         for reserve in (0, 2, 3):
-            c = dict(cfg(pool=8, A={"cores": 8}), reserve=reserve)
+            c = dict(cfg(pool=8, A={"cores": 8}), reserve=reserve, start_fraction=1.0)
             st = state(running=[self.running("r", 1, 600, now)], queue=[job("a", "A", 1, asked=10 - reserve)])
             free = cg.free_cores(c, st, 100.0, now)
             self.assertAlmostEqual(free, 10 - reserve)
@@ -199,6 +199,32 @@ class RealUse(unittest.TestCase):
             st["cpu_idle"] = {"idle": idle, "at": at}
             idle, at = cg.smooth_idle(st, {"idle": 8.0 if i % 2 else 32.0}, at + 2.0), at + 2.0
         self.assertTrue(12.0 < idle < 28.0, idle)
+
+    def test_a_job_starts_when_half_its_cores_are_free(self):
+        c = dict(cfg(pool=8, A={"cores": 4}), reserve=2)
+        self.assertEqual(cg.start_fraction(c), cg.START_FRACTION_DEFAULT)
+        self.assertEqual(cg.START_FRACTION_DEFAULT, 0.5)
+        st = state(running=[self.running("r", 4, 600, 1000.0)], queue=[job("a", "A", 1)])
+        self.assertEqual(cg.pick_head(c, st, 8, free=2.0)["ticket"], "a")
+        self.assertIsNone(cg.pick_head(c, st, 8, free=1.9))
+        full = dict(c, start_fraction=1.0)
+        self.assertIsNone(cg.pick_head(full, st, 8, free=3.9))
+        self.assertEqual(cg.pick_head(full, st, 8, free=4.0)["ticket"], "a")
+        self.assertEqual(cg.wait_reasons(full, st, 8, free=3.0)["a"]["reason"], "needs 4 cores (4.0 to start), 3.0 free")
+
+    def test_the_17_41_numbers_pass_the_free_check_and_meet_the_ceiling(self):
+        now = 1000.0
+        c = dict(cfg(pool=8, Artemis={"cores": 4}, thekitchen={"cores": 4}), reserve=2)
+        st = state(running=[self.running("t-1094", 4, 1200, now), self.running("t-1095", 4, 900, now)],
+                   queue=[job("t-1096", "thekitchen", 1), job("t-1097", "Artemis", 2)])
+        free = cg.free_cores(c, st, 58.0, now)
+        self.assertAlmostEqual(free, 3.8)
+        self.assertTrue(4 * cg.start_fraction(c) <= free)
+        self.assertEqual(cg.blocked_by(c, st, st["queue"][0], 8, free=free), "ceiling")
+        self.assertEqual(cg.wait_reasons(c, st, 8, free=free)["t-1096"]["reason"], "needs 4 cores, ceiling reached")
+        one = state(running=[self.running("t-1094", 4, 1200, now)], queue=[job("t-1096", "thekitchen", 1)])
+        self.assertEqual(cg.pick_head(c, one, 8, free=cg.free_cores(c, one, 58.0, now))["ticket"], "t-1096")
+        self.assertIsNone(cg.pick_head(dict(c, start_fraction=1.0), one, 8, free=cg.free_cores(c, one, 58.0, now)))
 
     def test_one_admission_per_tick(self):
         st = state()

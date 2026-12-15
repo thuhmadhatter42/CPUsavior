@@ -132,7 +132,7 @@ class Tonight(CoresCase):
         h = self.holder()
         p = self.popen_cli("enter", "--lane", "thekitchen", "--holder", str(h.pid), env=env)
         d = self.wait_until(lambda: (lambda x: x["queue"] and x)(json.loads(self.cli("status", "--json", env=env).stdout)))
-        self.assertEqual(d["queue"][0]["reason"], "needs 4 cores, 0.0 free")
+        self.assertEqual(d["queue"][0]["reason"], "needs 4 cores (2.0 to start), 0.0 free")
         self.assertEqual((d["cores_busy"], d["cores_free"]), (7.5, -3.5))
         self.assertIsNone(p.poll())
 

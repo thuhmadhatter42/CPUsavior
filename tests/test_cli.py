@@ -28,7 +28,7 @@ class Surface(GuardCase):
             self.assertIn('__version__ = "%s"' % VERSION, f.read())
 
     def test_help_exists_for_every_command_and_follows_board_talk(self):
-        for args in ([], ["enter"], ["leave"], ["run"], ["status"], ["lane"], ["lane", "set"], ["lane", "rm"], ["pool"], ["pool", "set"], ["pool", "auto"], ["pool", "set-load"], ["pool", "set-memory"], ["pool", "reserve"], ["adopt"],
+        for args in ([], ["enter"], ["leave"], ["run"], ["status"], ["lane"], ["lane", "set"], ["lane", "rm"], ["pool"], ["pool", "set"], ["pool", "auto"], ["pool", "set-load"], ["pool", "set-memory"], ["pool", "set-start-fraction"], ["pool", "reserve"], ["adopt"],
                      ["procs"], ["rule"], ["rule", "add"], ["rule", "ls"], ["rule", "rm"]):
             r = self.cli(*(args + ["--help"]))
             self.assertEqual(r.returncode, 0, "%s: %s" % (args, r.stderr))
@@ -66,7 +66,8 @@ class Surface(GuardCase):
         self.assertEqual(s["cores_in_use"], 3)
         self.assertEqual(s["running"][0]["pids"], [holder.pid])
         self.assertEqual((s["queue"][0]["position"], s["queue"][0]["blocked_by"], s["queue"][0]["needs"]), (1, "cores", 3))
-        self.assertEqual(s["queue"][0]["reason"], "needs 3 cores, 0.0 free")
+        self.assertEqual(s["queue"][0]["reason"], "needs 3 cores (1.5 to start), 0.0 free")
+        self.assertEqual(s["start_fraction"], 0.5)
         self.assertEqual((s["queue"][0]["behind"], s["queue"][0]["asked"], s["running"][0]["asked"]), (None, None, None))
         self.assertEqual((s["running"][0]["starting"], s["cores_starting"], s["ramp_s"], s["ceiling"]), (True, 3, 30, int(1.25 * s["pool"])))
         self.assertEqual((s["cores_busy"], s["cpu_idle_smoothed"]), (9.5, 5.0))
