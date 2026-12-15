@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MachineModel.shared.sample()
         }
         AgentsModel.shared.start()
+        UpkeepModel.shared.start()
         ConnectModel.shared.refresh()
         followLoginSwitch()
     }
@@ -44,15 +45,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let behaviour = CustomizeCenter.shared.store("behaviour") else { return }
         Task {
             await behaviour.refresh()
-            LoginItem.sync(wanted: behaviour.shows("login"))
+            let switchOff: () -> Void = { Task { await behaviour.set("login", false) } }
+            LoginItem.sync(wanted: behaviour.shows("login"), onUserOff: switchOff)
             behaviour.$entry.dropFirst().map { _ in behaviour.shows("login") }.removeDuplicates()
-                .sink { LoginItem.sync(wanted: $0) }.store(in: &bag)
+                .sink { LoginItem.sync(wanted: $0, onUserOff: switchOff) }.store(in: &bag)
         }
     }
 
     func applicationWillTerminate(_ note: Notification) {
         ticker.stop()
         AgentsModel.shared.stop()
+        UpkeepModel.shared.stop()
         AppLog.shared.info("app", "quit")
     }
 }
@@ -70,7 +73,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
     private var bag = Set<AnyCancellable>()
 
     init(model: GuardModel) { self.model = model }
-
 
     func install() {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -115,7 +117,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         if item.length != w { item.length = w }
     }
 
-
     @objc private func clicked(_ sender: NSStatusBarButton) {
         let e = NSApp.currentEvent
         if e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true {
@@ -144,7 +145,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         let m = buildMenu()
         m.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
-
 
     private func mi(_ title: String, _ action: Selector, qk: String? = nil, own: Bool = true) -> NSMenuItem {
         let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -246,7 +246,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         if let m = NSApp.mainMenu { QuickKeys.shared.apply(to: m) }
     }
 
-
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let c = ConnectModel.shared
         switch item.action {
@@ -256,7 +255,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         default: return true
         }
     }
-
 
     @objc func refreshNow() { model.refresh() }
     @objc func about() { popover.performClose(nil); HouseAbout.show() }
@@ -329,12 +327,11 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         w.setFrameOrigin(NSPoint(x: v.midX - f.width / 2, y: v.midY - f.height / 2 + v.height * 0.1))
     }
 
-
     private func buildHouseWindow() {
         let root = HouseHost(model: model)
             .accentRoot()
             .quickKeysSheet()
-            .reportSheet(extra: { [model] in model.summary + AgentsModel.shared.summary + MachineModel.shared.summary + ["Start at login: \(LoginItem.state)"] })
+            .reportSheet(extra: { [model] in model.summary + AgentsModel.shared.summary + UpkeepModel.shared.summary + MachineModel.shared.summary + ["Start at login: \(LoginItem.state)"] })
             .uninstallSheet(what: "\(House.appName) (the app only; its Claude Code helper stays unless you Disconnect first)")
             .doctorSheet()
             .customizeSheet(preview: { [model] s in CustomizePanes.preview(for: s, model: model) },
@@ -376,11 +373,9 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         }.store(in: &bag)
     }
 
-
     nonisolated func popoverDidClose(_ notification: Notification) {
         Task { @MainActor in RingClock.shared.live = false }
     }
-
 
     static func doctorChecks() -> [DoctorCheck] {
         [
@@ -401,7 +396,7 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
             },
             DoctorCheck(name: "Guard status") {
                 switch GuardCLI().status() {
-                case let .success(s): return .init(state: .ok, detail: "Pool \(s.pool), \(s.inUseText(pool: s.pool)) used by jobs, \(s.coresInUse) booked, \(s.lanes.count) lanes")
+                case let .success(s): return .init(state: .ok, detail: "Pool \(Shown.count(s.pool)), \(s.inUseText(pool: s.pool)) used by jobs, \(Shown.count(s.coresInUse)) booked, \(s.lanes.count) lanes")
                 case let .failure(e): return .init(state: .fail, detail: e.description)
                 }
             },
@@ -422,6 +417,18 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
     }
 }
 
+enum LabelTone: Equatable {
+    case alarm, warn, running, idle
+
+    static func isOverPool(use: Double?, pool: Int) -> Bool { (use ?? 0) > Double(pool) }
+
+    static func pick(hot: Bool, failing: Bool, use: Double?, pool: Int, running: Bool) -> LabelTone {
+        if hot || isOverPool(use: use, pool: pool) { return .alarm }
+        if failing { return .warn }
+        return running ? .running : .idle
+    }
+}
+
 struct StatusLabel: View {
     @ObservedObject var model: GuardModel
     @ObservedObject var agents: AgentsModel
@@ -431,13 +438,15 @@ struct StatusLabel: View {
         let s = model.status
         let text = s.map { $0.inUseText(pool: model.pool) } ?? "–/–"
         let failing = model.error != nil && s == nil
+        let overPool = LabelTone.isOverPool(use: s?.use, pool: model.pool)
+        let tone = LabelTone.pick(hot: agents.anyHot, failing: failing, use: s?.use, pool: model.pool, running: model.running)
         Text(text)
             .font(.system(size: 12, weight: .semibold, design: .monospaced))
-            .foregroundColor(agents.anyHot ? Look.alarm : failing ? Look.warn : (model.running ? theme.color : Color(nsColor: .labelColor)))
+            .foregroundColor(tone == .alarm ? Look.alarm : tone == .warn ? Look.warn : tone == .running ? theme.color : Color(nsColor: .labelColor))
             .accentGlow(HouseGlow.Full.litText, active: model.running)
             .fixedSize()
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(House.appName): \(failing ? "no reading" : "guarded jobs use \(text) cores, \(s?.coresInUse ?? 0) booked")" + (agents.anyHot ? ", an agent is hot" : ""))
+            .accessibilityLabel("\(House.appName): \(failing ? "no reading" : "guarded jobs use \(s.map { $0.spokenUse(pool: model.pool) } ?? text), \(s?.coresInUse ?? 0) booked")" + (agents.anyHot ? ", an agent is hot" : "") + (overPool ? ", past the pool" : ""))
     }
 }
 
@@ -512,6 +521,6 @@ final class Ticker {
         t.tolerance = seconds * 0.1
         RunLoop.main.add(t, forMode: .common)
         timer = t
-        AppLog.shared.info("app", "refreshing every \(Int(seconds)) s")
+        AppLog.shared.info("app", "refreshing every \(Shown.count(seconds)) s")
     }
 }

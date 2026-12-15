@@ -25,8 +25,8 @@ enum Smoke {
         machine.sample()
         Thread.sleep(forTimeInterval: 0.3)
         machine.sample()
-        check("machine memory", (machine.memory?.total ?? 0) > 0, machine.memory.map { "\(MachineText.bytes(Double($0.used))) used, pressure \($0.pressure.words)" } ?? "no reading")
-        check("machine cpu", machine.cpu != nil, machine.cpu.map { MachineText.percent($0.busy) + " busy" } ?? "no reading")
+        check("machine memory", (machine.memory?.total ?? 0) > 0, machine.memory.map { "\(Shown.bytes(Double($0.used))) used, pressure \($0.pressure.words)" } ?? "no reading")
+        check("machine cpu", machine.cpu != nil, machine.cpu.map { Shown.percent($0.busy) + " busy" } ?? "no reading")
         check("machine network", machine.net != nil, machine.net.map { "\($0.interfaces) interfaces" } ?? "no reading")
         if ProcessInfo.processInfo.environment[House.cliEnv] != nil {
             switch GuardCLI().status() {

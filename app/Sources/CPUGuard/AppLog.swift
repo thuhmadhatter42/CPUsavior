@@ -1,11 +1,6 @@
 import Foundation
 import os
 
-/// App-wide log: `~/Library/Logs/<House.logFolder>/<stem>.log` (rotating, 5 MB x 3) + OSLog subsystem `House.bundleID`.
-/// Lifted from Jlipper (JlipperCore/Logging/AppLog.swift). House rule: everything we build logs its errors;
-/// a `catch` or a failed write that says nothing is a bug.
-///
-///     AppLog.shared.error("export", "could not write \(url.path): \(error.localizedDescription)")
 final class AppLog: @unchecked Sendable {
     static let shared = AppLog()
     static var subsystem: String { House.bundleID }
@@ -15,14 +10,11 @@ final class AppLog: @unchecked Sendable {
     private let lock = NSLock()
     private let osLog: Logger
     let directory: URL
-    /// File stem: the log folder's name in lower case, no spaces ("Beat Key" -> "beat-key.log").
     let stem: String
     var fileURL: URL { directory.appendingPathComponent("\(stem).log") }
     private let maxBytes: UInt64
     private let keep = 3
 
-    /// `directory` wins, then the `House.logDirEnv` environment variable, then (under XCTest) a temp folder so a
-    /// test run never writes into the user's real log, then ~/Library/Logs/<House.logFolder>.
     init(directory: URL? = nil, maxBytes: UInt64 = 5 * 1024 * 1024) {
         self.maxBytes = maxBytes
         self.osLog = Logger(subsystem: House.bundleID, category: "app")
@@ -39,7 +31,6 @@ final class AppLog: @unchecked Sendable {
         try? FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
     }
 
-    /// `fileToo: false` = unified log only (used once the log folder itself has been uninstalled).
     func log(_ level: Level, _ category: String, _ message: String, fileToo: Bool = true) {
         let clean = Redactor.redact(message)
         switch level {
@@ -60,7 +51,6 @@ final class AppLog: @unchecked Sendable {
     func warn(_ category: String, _ message: String) { log(.warn, category, message) }
     func error(_ category: String, _ message: String) { log(.error, category, message) }
 
-    /// The first line of every launch: what is running, on what. A Report then always says which build it was.
     func launchLine() {
         let os = ProcessInfo.processInfo.operatingSystemVersionString
         #if arch(arm64)
@@ -71,7 +61,6 @@ final class AppLog: @unchecked Sendable {
         info("launch", "\(House.appName) \(House.version) on macOS \(os) (\(cpu))")
     }
 
-    /// Every log file, newest first: the live one, then the rotated copies. The Report attaches these.
     func logFiles() -> [URL] {
         let fm = FileManager.default
         let names = (try? fm.contentsOfDirectory(atPath: directory.path)) ?? []
@@ -81,7 +70,6 @@ final class AppLog: @unchecked Sendable {
     private func append(_ line: String) {
         let data = Data(line.utf8)
         let fm = FileManager.default
-        // The folder can vanish under a running app (a cleaner, Uninstall with a failed step): put it back.
         if !fm.fileExists(atPath: directory.path) {
             do { try fm.createDirectory(at: directory, withIntermediateDirectories: true) }
             catch { osLog.error("log folder \(self.directory.path, privacy: .public) could not be made: \(error.localizedDescription, privacy: .public)"); return }
@@ -111,7 +99,6 @@ final class AppLog: @unchecked Sendable {
     }
 }
 
-/// Local-time ISO-8601 timestamps with offset (J's rule: local, never UTC).
 enum LocalTime {
     static func now() -> String { string(Date()) }
     static func string(_ date: Date) -> String {
@@ -122,7 +109,6 @@ enum LocalTime {
     }
 }
 
-/// Strips secrets (API keys, auth headers, cookies) from anything that gets logged.
 enum Redactor {
     private static let patterns: [(NSRegularExpression, String)] = {
         let specs: [(String, String)] = [

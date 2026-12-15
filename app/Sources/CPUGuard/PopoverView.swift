@@ -16,15 +16,17 @@ struct PopoverView: View {
     @State private var lanesOpen = false
     @State private var open: Set<String> = []
     @State private var otherOpen = false
+    @State private var whoOpen = false
 
     var body: some View {
         if let display = customize.store("display"), let rows = customize.store("rows"), let colors = customize.store("colors"),
-           let presets = customize.store("presets") {
-            content(display: display, rows: rows, colors: colors, presets: presets)
+           let presets = customize.store("presets"), let links = customize.store("links") {
+            content(display: display, rows: rows, colors: colors, presets: presets, links: links)
         }
     }
 
-    private func content(display: CustomizeStore, rows: CustomizeStore, colors: CustomizeStore, presets: CustomizeStore) -> some View {
+    private func content(display: CustomizeStore, rows: CustomizeStore, colors: CustomizeStore, presets: CustomizeStore,
+                         links: CustomizeStore) -> some View {
         let built = WorkRows.build(status: model.status, agents: agents.agents)
         return VStack(alignment: .leading, spacing: 0) {
             Header(model: model, presets: presets, showMenu: showMenu)
@@ -33,7 +35,7 @@ struct PopoverView: View {
             }
             RingsStrip(machine: machine, display: display, colors: colors, prefs: prefs, status: model.status, procs: agents.snapshot)
                 .padding(.top, 14).padding(.bottom, 12)
-            GuardStrip(model: model, display: display).padding(.horizontal, 12).padding(.bottom, 10)
+            GuardStrip(model: model, display: display, links: links).padding(.horizontal, 12).padding(.bottom, 10)
             Hairline()
             if lanesOpen {
                 LanesPanel(lanes: built.hiddenLanes, model: model, store: rows) { lanesOpen = false }
@@ -41,7 +43,7 @@ struct PopoverView: View {
                 list(built.rows, display: display, rows: rows, colors: colors)
             }
             Hairline()
-            Footer(model: model, idle: built.hiddenLanes.count, lanesOpen: lanesOpen) { lanesOpen.toggle() }
+            Footer(model: model, upkeep: UpkeepModel.shared, idle: built.hiddenLanes.count, lanesOpen: lanesOpen) { lanesOpen.toggle() }
         }
         .frame(width: Self.width)
         .background(Look.bg)
@@ -57,7 +59,9 @@ struct PopoverView: View {
                     WorkRowView(row: r, model: model, agents: agents, store: rows, colors: colors, expanded: open.contains(r.id),
                                 toggle: { if open.contains(r.id) { open.remove(r.id) } else { open.insert(r.id) } }, gate: gate)
                 }
-                if display.shows("other"), let other = agents.snapshot?.other, !other.isEmpty {
+                if display.shows("other"), let p = agents.snapshot, let classes = p.classes {
+                    WhoUsesSection(procs: p, classes: classes, now: model.now, expanded: whoOpen) { whoOpen.toggle() }
+                } else if display.shows("other"), let other = agents.snapshot?.other, !other.isEmpty {
                     OtherRow(other: other, expanded: otherOpen) { otherOpen.toggle() }
                 }
                 if agents.unsupported {
@@ -125,6 +129,7 @@ struct PresetChips: View {
 struct GuardStrip: View {
     @ObservedObject var model: GuardModel
     @ObservedObject var display: CustomizeStore
+    @ObservedObject var links: CustomizeStore
     @Environment(\.accent) private var theme
 
     var body: some View {
@@ -132,14 +137,18 @@ struct GuardStrip: View {
             if display.shows("cores") {
                 HStack(spacing: 8) {
                     Text("Guard").font(Look.font(11)).foregroundColor(Look.dim)
-                    CoreBar(inUse: model.status?.litCores(pool: model.pool) ?? 0, pool: model.pool, booked: model.status?.coresInUse ?? 0)
+                    CoreBar(inUse: model.status?.litCores(pool: model.pool), pool: model.pool, booked: model.status?.coresInUse)
                     Text(model.status.map { $0.inUseText(pool: model.pool) } ?? "–/–")
                         .font(Look.number(11, .medium))
                         .foregroundColor(model.running ? theme.color : Look.label)
                         .fixedSize()
+                    if links.shows("strip"), let free = JobText.linkedFree(model.status), free > 0 {
+                        Text("+ \(Shown.count(free)) free").font(Look.number(11)).foregroundColor(Look.dim).fixedSize()
+                    }
                 }
                 .tip(HouseTips.guardCores)
             }
+            PeerStrip(status: model.status, links: links)
             if display.shows("pool") { PoolRow(model: model) }
             if display.shows("load"), let l = model.status?.load, l.count >= 3 {
                 HStack(spacing: 10) {
@@ -147,7 +156,7 @@ struct GuardStrip: View {
                     ForEach(Array(zip(["1m", "5m", "15m"], l.prefix(3))), id: \.0) { k, v in
                         HStack(spacing: 3) {
                             Text(k).font(Look.font(10)).foregroundColor(Look.faint)
-                            Text(String(format: "%.1f", v)).font(Look.number(11)).foregroundColor(Look.label)
+                            Text(Shown.load(v)).font(Look.number(11)).foregroundColor(Look.label)
                         }
                     }
                     Spacer(minLength: 0)
@@ -160,6 +169,7 @@ struct GuardStrip: View {
 
 struct Footer: View {
     @ObservedObject var model: GuardModel
+    @ObservedObject var upkeep: UpkeepModel
     let idle: Int
     let lanesOpen: Bool
     let toggle: () -> Void
@@ -176,12 +186,25 @@ struct Footer: View {
                 .padding(.horizontal, 12).padding(.top, 6)
                 .tip(HouseTips.inLog)
             }
+            if let line = upkeep.problemLine {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundColor(Look.warn)
+                    Text(line).foregroundColor(Look.warn)
+                }
+                .font(Look.font(11))
+                .padding(.horizontal, 12).padding(.top, 6)
+                .tip(HouseTips.inLog)
+            }
+            if let leak = JobText.leakLine(model.status) {
+                Text(leak).font(Look.font(11)).foregroundColor(Look.dim).lineLimit(2)
+                    .padding(.horizontal, 12).padding(.top, 6).tip(HouseTips.full(leak))
+            }
             HStack(spacing: 6) {
                 Button(action: toggle) {
                     HStack(spacing: 4) {
                         Image(systemName: "slider.vertical.3").font(.system(size: 10))
                         Text("Lanes and pool").font(Look.font(11))
-                        if idle > 0 { Text("· \(idle) idle").font(Look.number(11)).foregroundColor(Look.faint) }
+                        if idle > 0 { Text("· \(Shown.count(idle)) idle").font(Look.number(11)).foregroundColor(Look.faint) }
                     }
                     .foregroundColor(lanesOpen ? Look.text : Look.dim)
                     .contentShape(Rectangle())
@@ -204,15 +227,15 @@ struct ContentHeight: PreferenceKey {
 }
 
 struct CoreBar: View {
-    let inUse: Int
+    let inUse: Int?
     let pool: Int
-    var booked = 0
+    var booked: Int?
     @Environment(\.accent) private var theme
 
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(0..<max(pool, max(inUse, 1)), id: \.self) { i in
-                let lit = i < inUse
+            ForEach(0..<max(pool, max(inUse ?? 0, 1)), id: \.self) { i in
+                let lit = inUse.map { i < $0 } ?? false
                 let over = i >= pool
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                     .fill(lit ? (over ? Look.alarm : theme.color) : Look.selected)
@@ -221,7 +244,7 @@ struct CoreBar: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("guarded jobs use about \(inUse) of \(pool) cores, \(booked) booked")
+        .accessibilityLabel("guarded jobs use about \(Shown.count(inUse)) of \(Shown.count(pool)) cores, \(Shown.count(booked)) booked")
     }
 }
 

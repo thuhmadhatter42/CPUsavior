@@ -30,16 +30,20 @@ struct RingsStrip: View {
             return Self.memoryGauge(machine.memory, tint: prefs.tint(.memory), glow: glow, accent: theme)
         case .cpu:
             let c = machine.cpu
-            let level = RingTint.level(fill: c?.busy ?? 0)
+            let level = RingTint.level(fill: c?.busy)
             return RingGauge(fill: c?.busy, color: prefs.tint(.cpu).color(level: level, accent: theme), glow: glow,
-                             value: c.map { MachineText.percent($0.busy) } ?? "–", sub: nil, caption: "CPU",
-                             spoken: c.map { "\(MachineText.percent($0.busy)) busy" } ?? "no reading", big: true)
+                             value: Shown.percent(c?.busy), sub: nil, caption: "CPU",
+                             spoken: c?.busy.map { "\(Shown.percent($0)) busy" } ?? "no reading", big: true)
+        case .jobram:
+            let j = JobRam(status)
+            return RingGauge(fill: j?.fill, color: prefs.tint(.jobram).color(level: RingTint.level(fill: j?.fill), accent: theme),
+                             glow: glow, value: j?.value ?? "–", sub: j?.sub, caption: "Job RAM", spoken: j?.spoken ?? "no reading")
         case .network:
             let n = machine.net
-            return RingGauge(fill: n?.fill, color: prefs.tint(.network).color(level: RingTint.level(fill: n?.fill ?? 0), accent: theme),
-                             glow: glow, value: n.map { "↓" + MachineText.bytes($0.inPerSecond) } ?? "–",
-                             sub: n.map { "↑" + MachineText.bytes($0.outPerSecond) }, caption: "Network",
-                             spoken: n.map { "in \(MachineText.rate($0.inPerSecond)), out \(MachineText.rate($0.outPerSecond))" } ?? "no reading")
+            return RingGauge(fill: n?.fill, color: prefs.tint(.network).color(level: RingTint.level(fill: n?.fill), accent: theme),
+                             glow: glow, value: n.map { "↓" + Shown.bytes($0.inPerSecond) } ?? "–",
+                             sub: n.map { "↑" + Shown.bytes($0.outPerSecond) }, caption: "Network",
+                             spoken: n.map { "in \(Shown.rate($0.inPerSecond)), out \(Shown.rate($0.outPerSecond))" } ?? "no reading")
         }
     }
 
@@ -47,8 +51,8 @@ struct RingsStrip: View {
         let state = m?.state ?? .calm
         let level = RingTint.level(state)
         return RingGauge(fill: m?.fill, color: tint.color(level: level, accent: accent), glow: glow,
-                         value: m.map { MachineText.bytes(Double($0.used)) } ?? "–",
-                         sub: m.map { "of " + MachineText.bytes(Double($0.total)) }, caption: "Memory",
+                         value: m.map { Shown.bytes(Double($0.used)) } ?? "–",
+                         sub: m.map { "of " + Shown.bytes(Double($0.total)) }, caption: "Memory",
                          spoken: m.map { MemoryNote.spoken($0) } ?? "no reading",
                          note: m.flatMap { MemoryNote.line($0) },
                          noteColor: MemoryNote.color(state))
@@ -59,6 +63,7 @@ struct RingsStrip: View {
         case .memory: MemoryDetail(memory: machine.memory)
         case .cpu: CPUDetail(cpu: machine.cpu, load: status?.load ?? procs?.load ?? [], procs: procs)
         case .network: NetworkDetail(net: machine.net)
+        case .jobram: JobRamDetail(status: status)
         }
     }
 }
@@ -80,17 +85,17 @@ struct RingGauge: View {
     @Environment(\.highContrast) private var highContrast
 
     var body: some View {
-        let f = min(1, max(0, fill ?? 0))
-        let lit = glow && !highContrast && fill != nil
+        let lit = glow && !highContrast
         VStack(spacing: 6) {
             ZStack {
-                Circle().fill(color.opacity(lit ? 0.04 + 0.10 * f : 0))
+                if let f = fill { Circle().fill(color.opacity(lit ? 0.04 + 0.10 * f : 0)) }
                 Circle().stroke(Look.stroke, lineWidth: Self.line)
-                Circle().trim(from: 0, to: max(0.002, f))
-                    .stroke(color, style: StrokeStyle(lineWidth: Self.line, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .shadow(color: lit ? color.opacity(0.25 + 0.5 * f) : .clear, radius: lit ? 2 + 6 * f : 0)
-                    .opacity(fill == nil ? 0 : 1)
+                if let f = fill {
+                    Circle().trim(from: 0, to: f > 0 ? max(0.002, f) : 0)
+                        .stroke(color, style: StrokeStyle(lineWidth: Self.line, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .shadow(color: lit ? color.opacity(0.25 + 0.5 * f) : .clear, radius: lit ? 2 + 6 * f : 0)
+                }
                 VStack(spacing: 0) {
                     Text(value).font(Look.number(big ? 15 : 12, .medium)).foregroundColor(Look.text)
                     if let sub { Text(sub).font(Look.number(note == nil ? 10 : 9)).foregroundColor(Look.dim) }
@@ -115,7 +120,7 @@ enum MemoryNote {
 
     static func line(_ m: MemoryStats) -> String? {
         if m.swappingNow { return "swapping" }
-        return m.swapUsed > 0 ? "swap " + MachineText.bytes(Double(m.swapUsed)) : nil
+        return m.swapUsed > 0 ? "swap " + Shown.bytes(Double(m.swapUsed)) : nil
     }
 
     static func color(_ s: MemoryState) -> Color {
@@ -127,9 +132,9 @@ enum MemoryNote {
     }
 
     static func spoken(_ m: MemoryStats) -> String {
-        let base = "\(MachineText.bytes(Double(m.used))) used, pressure \(m.pressure.words)"
+        let base = "\(Shown.bytes(Double(m.used))) used, pressure \(m.pressure.words)"
         if m.swappingNow { return base + ", swapping now" }
-        return m.swapUsed > 0 ? base + ", \(MachineText.bytes(Double(m.swapUsed))) swap not moving" : base
+        return m.swapUsed > 0 ? base + ", \(Shown.bytes(Double(m.swapUsed))) swap not moving" : base
     }
 }
 
@@ -142,7 +147,8 @@ struct DetailLine: View {
         HStack(spacing: 12) {
             Text(label).foregroundColor(Look.dim)
             Spacer(minLength: 8)
-            Text(value).font(Look.number(11)).foregroundColor(color)
+            Text(value).font(Look.number(11)).foregroundColor(color).lineLimit(1).truncationMode(.tail)
+                .tip(HouseTips.full(value))
         }
         .font(Look.font(11))
     }
@@ -178,9 +184,9 @@ struct MemoryDetail: View {
                 DetailLine(label: "Cached files", value: b(m.cached))
                 DetailLine(label: "Swap used", value: m.swapTotal == 0 ? "none" : "\(b(m.swapUsed)) of \(b(m.swapTotal))")
                 if let f = m.flow {
-                    DetailLine(label: "Swapping out", value: MachineText.rate(f.outPerSecond),
+                    DetailLine(label: "Swapping out", value: Shown.rate(f.outPerSecond),
                                color: m.swappingNow ? Look.warn : Look.text)
-                    DetailLine(label: "Swapping in", value: MachineText.rate(f.inPerSecond))
+                    DetailLine(label: "Swapping in", value: Shown.rate(f.inPerSecond))
                 } else {
                     DetailLine(label: "Swapping", value: "reading after the next tick")
                 }
@@ -195,7 +201,27 @@ struct MemoryDetail: View {
         }
     }
 
-    private func b(_ v: UInt64) -> String { MachineText.bytes(Double(v)) }
+    private func b(_ v: UInt64) -> String { Shown.bytes(Double(v)) }
+}
+
+struct JobRamDetail: View {
+    let status: GuardStatus?
+
+    var body: some View {
+        DetailCard(title: "Job RAM") {
+            if let s = status, let j = JobRam(s) {
+                DetailLine(label: "Free for jobs", value: Shown.gb(j.free))
+                if let a = s.memAvailGB { DetailLine(label: "Free on the Mac", value: Shown.gb(a)) }
+                if let r = j.reserve { DetailLine(label: "Kept for you", value: Shown.gb(r)) }
+                DetailLine(label: "Total", value: Shown.gb(j.total))
+                let needs = s.running.compactMap(\.memNeedGB)
+                let held = needs.reduce(0, +)
+                if !s.running.isEmpty, needs.allSatisfy({ Shown.valid($0, .gb) != nil }) { DetailLine(label: "Booked by jobs", value: Shown.gb(held)) }
+            } else {
+                Text("This cpu-guard sends no memory numbers yet.").font(Look.font(11)).foregroundColor(Look.dim)
+            }
+        }
+    }
 }
 
 struct CPUDetail: View {
@@ -206,21 +232,21 @@ struct CPUDetail: View {
     var body: some View {
         DetailCard(title: "CPU") {
             if let c = cpu {
-                DetailLine(label: "Busy", value: MachineText.percent(c.busy))
-                DetailLine(label: "User", value: MachineText.percent(c.user))
-                DetailLine(label: "System", value: MachineText.percent(c.system))
-                DetailLine(label: "Idle", value: MachineText.percent(c.idle))
+                DetailLine(label: "Busy", value: Shown.percent(c.busy))
+                DetailLine(label: "User", value: Shown.percent(c.user))
+                DetailLine(label: "System", value: Shown.percent(c.system))
+                DetailLine(label: "Idle", value: Shown.percent(c.idle))
             } else {
                 Text("Reading after the next tick.").font(Look.font(11)).foregroundColor(Look.dim)
             }
             DetailLine(label: "Logical cores", value: "\(ProcessInfo.processInfo.activeProcessorCount)")
             if load.count >= 3 {
-                DetailLine(label: "Load 1 · 5 · 15m", value: load.prefix(3).map { String(format: "%.1f", $0) }.joined(separator: " · "))
+                DetailLine(label: "Load 1 · 5 · 15m", value: load.prefix(3).map { Shown.load($0) }.joined(separator: " · "))
             }
             let top = CPUDetail.top(procs)
             if !top.isEmpty {
                 Rectangle().fill(Look.stroke).frame(height: 1).padding(.vertical, 2)
-                ForEach(top, id: \.name) { DetailLine(label: $0.name, value: ProcText.cores($0.cpu)) }
+                ForEach(top, id: \.name) { DetailLine(label: $0.name, value: Shown.pointsPhrase($0.cpu)) }
             }
         }
     }
@@ -238,10 +264,10 @@ struct NetworkDetail: View {
     var body: some View {
         DetailCard(title: "Network") {
             if let n = net {
-                DetailLine(label: "Data in", value: MachineText.rate(n.inPerSecond))
-                DetailLine(label: "Data out", value: MachineText.rate(n.outPerSecond))
-                DetailLine(label: "Packets in", value: String(format: "%.0f/s", n.inPacketsPerSecond))
-                DetailLine(label: "Packets out", value: String(format: "%.0f/s", n.outPacketsPerSecond))
+                DetailLine(label: "Data in", value: Shown.rate(n.inPerSecond))
+                DetailLine(label: "Data out", value: Shown.rate(n.outPerSecond))
+                DetailLine(label: "Packets in", value: Shown.perSecond(n.inPacketsPerSecond))
+                DetailLine(label: "Packets out", value: Shown.perSecond(n.outPacketsPerSecond))
                 DetailLine(label: "Links moving data", value: "\(n.interfaces)")
             } else {
                 Text("Reading after the next tick.").font(Look.font(11)).foregroundColor(Look.dim)

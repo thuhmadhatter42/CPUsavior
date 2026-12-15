@@ -20,7 +20,8 @@ enum CustomizePanes {
     @MainActor static func extra(for store: CustomizeStore, model: GuardModel) -> AnyView? {
         switch store.id {
         case "colors": return AnyView(ColorsPane())
-        case "behaviour": return AnyView(BehaviourPane())
+        case "behaviour": return AnyView(BehaviourPane(model: model))
+        case "links": return AnyView(LinkedMacsPane(model: model))
         case "presets": return AnyView(PresetsPane())
         default: return nil
         }
@@ -70,6 +71,7 @@ struct ColorsPane: View {
 }
 
 struct BehaviourPane: View {
+    @ObservedObject var model: GuardModel
     @ObservedObject private var prefs = AppPrefs.shared
     @Environment(\.accent) private var theme
 
@@ -80,7 +82,7 @@ struct BehaviourPane: View {
                 ForEach(AppPrefs.refreshChoices, id: \.self) { s in
                     let on = prefs.refreshSeconds == s
                     Button { prefs.setRefresh(s) } label: {
-                        Text("\(Int(s)) s").font(Look.number(11, .medium))
+                        Text("\(Shown.count(s)) s").font(Look.number(11, .medium))
                             .foregroundColor(on ? Look.text : Look.dim)
                             .frame(width: 44, height: 22)
                             .background(Look.pill.fill(on ? theme.color(0.16) : Look.control))
@@ -88,11 +90,12 @@ struct BehaviourPane: View {
                             .contentShape(Look.pill)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Refresh every \(Int(s)) seconds")
+                    .accessibilityLabel("Refresh every \(Shown.count(s)) seconds")
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
             Text("Start at login is \(LoginItem.state).").font(Look.font(11)).foregroundColor(Look.dim)
+            EngineSection(model: model).padding(.top, 6)
         }
     }
 }

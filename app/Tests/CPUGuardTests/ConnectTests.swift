@@ -4,15 +4,12 @@ import SwiftUI
 import XCTest
 @testable import CPUGuard
 
-/// Everything runs in a temp folder: a fake "Claude Code" folder, a fake home, a fake trash. The repo's REAL
-/// install.sh / uninstall.sh are the kit (that is what the build copies into the app), never the live ~/.claude.
 final class ConnectTests: XCTestCase {
     private var tmp: URL!
     private var claude: URL!
-    private var kit: URL!                  // a fake kit: only a VERSION file (for the state tests)
+    private var kit: URL!
     private var env: [String: String] = [:]
 
-    /// The repo root, from this file: <repo>/app/Tests/CPUGuardTests/ConnectTests.swift
     private var repo: URL { URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent() }
 
@@ -48,8 +45,6 @@ final class ConnectTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: f.path)
     }
 
-    // MARK: version compare
-
     func testDottedVersionsCompareAsNumbers() {
         XCTAssertEqual(DottedVersion.compare("0.1.10", "0.1.2"), .orderedDescending, "10 is more than 2, not a text compare")
         XCTAssertEqual(DottedVersion.compare("0.1.1", "0.1.2"), .orderedAscending)
@@ -60,8 +55,6 @@ final class ConnectTests: XCTestCase {
         XCTAssertNil(DottedVersion.compare("none", "0.1.2"))
         XCTAssertNil(DottedVersion.parse(""))
     }
-
-    // MARK: the card's three states (plus no Claude Code)
 
     func testNoClaudeFolderMeansClaudeIsNotInstalled() {
         XCTAssertEqual(ConnectProbe.state(paths: paths()), .claudeMissing)
@@ -134,8 +127,6 @@ final class ConnectTests: XCTestCase {
         bag.cancel()
     }
 
-    // MARK: the scripts, for real, against the temp Claude folder
-
     private func log() -> AppLog { AppLog(directory: tmp.appendingPathComponent("logs")) }
 
     func testConnectRunsTheRealInstallerThenDisconnectRemovesIt() throws {
@@ -182,7 +173,6 @@ final class ConnectTests: XCTestCase {
         XCTAssertTrue(text.contains("connect: exit 1"), text)
     }
 
-    /// An installed command that will not say its version is an error in the log, with what it printed.
     func testAnUnreadableVersionIsLogged() throws {
         try installFakeCLI(printing: "cpu-guard: broken", exit: 3)
         let l = log()
@@ -198,8 +188,6 @@ final class ConnectTests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: l.fileURL, encoding: .utf8).contains("ERROR [connect]"))
     }
 
-    // MARK: the rename
-
     func testTheNameIsCPUSaviorEverywhereAPersonSees() throws {
         XCTAssertEqual(House.appName, "CPU Savior")
         XCTAssertEqual(House.bundleID, "com.jshriver.cpusavior")
@@ -207,7 +195,7 @@ final class ConnectTests: XCTestCase {
         let res = repo.appendingPathComponent("app/Resources")
         for n in try FileManager.default.contentsOfDirectory(atPath: res.path) where ["html", "txt", "manifest"].contains((n as NSString).pathExtension) {
             let s = try String(contentsOf: res.appendingPathComponent(n), encoding: .utf8)
-                .replacingOccurrences(of: "(it was CPU Guard)", with: "")   // What's New names the old name once, on purpose
+                .replacingOccurrences(of: "(it was CPU Guard)", with: "")
             XCTAssertFalse(s.contains("CPU Guard"), "\(n) still says CPU Guard")
             XCTAssertFalse(s.contains("com.jshriver.cpuguard"), "\(n) still has the old bundle id")
         }
