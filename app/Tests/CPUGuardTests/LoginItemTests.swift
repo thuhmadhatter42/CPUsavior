@@ -28,6 +28,20 @@ final class LoginItemTests: XCTestCase {
         }
     }
 
+    func testAGapInThePlanTableLogsAnErrorAndLeavesTheItemAlone() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("login-gap-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let log = AppLog(directory: dir)
+        var gaps: [String] = []
+        let short = LoginPlan.rules.filter { !($0.wanted && !$0.registered && $0.recorded == .otherCopy) }
+        XCTAssertEqual(short.count, LoginPlan.rules.count - 1)
+        let action = LoginPlan.decide(wanted: true, runningPath: home, registered: false, registeredPath: trashed, rules: short, log: log) { gaps.append($0) }
+        XCTAssertEqual(action, .leaveAlone)
+        XCTAssertEqual(gaps.count, 1)
+        let text = try String(contentsOf: log.fileURL, encoding: .utf8)
+        XCTAssertTrue(text.contains("ERROR [login] no plan for wanted true, registered false, recorded otherCopy"), text)
+    }
+
     func testACopyOutsideApplicationsNeverTouchesTheItem() {
         for wanted in [true, false] {
             for registered in [true, false] {

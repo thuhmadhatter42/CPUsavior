@@ -4,7 +4,7 @@ import XCTest
 @testable import CPUGuard
 
 @MainActor
-final class AppShellTests: XCTestCase {
+final class AppShellTests: DecodingTestCase {
     private func items(_ m: NSMenu) -> [NSMenuItem] { m.items.flatMap { [$0] + ($0.submenu.map(items) ?? []) } }
     private func controller() -> StatusController {
         _ = NSApplication.shared

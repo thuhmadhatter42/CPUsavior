@@ -1,7 +1,7 @@
 import XCTest
 @testable import CPUGuard
 
-final class AgentsTests: XCTestCase {
+final class AgentsTests: DecodingTestCase {
     var fakeCLI: String { GuardTests.fakeDir.appendingPathComponent("cpu-guard").path }
     func procsSample() throws -> ProcsSnapshot {
         try Decoded.procs(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("procs-sample.json")))

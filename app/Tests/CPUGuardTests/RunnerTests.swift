@@ -1,7 +1,7 @@
 import XCTest
 @testable import CPUGuard
 
-final class RunnerTests: XCTestCase {
+final class RunnerTests: DecodingTestCase {
     func testOutputAndExitCodeComeBack() {
         guard case let .success(o) = Runner.run("/bin/sh", ["-c", "echo ' out '; echo err >&2; exit 3"], timeout: 5) else { return XCTFail() }
         XCTAssertEqual(o.status, 3)

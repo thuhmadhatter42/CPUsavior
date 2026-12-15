@@ -16,15 +16,18 @@ final class MachineModel: ObservableObject {
     private var lastVMAt: Date?
     private var swapWindow = SwapWindow()
     private var failing: [String: MachineError] = [:]
+    private let source: MachineSource
+
+    init(source: MachineSource = .live) { self.source = source }
 
     func sample(now: Date = Date()) {
-        if let t = take("cpu", MachineReader.cpuTicks()) {
+        if let t = take("cpu", source.cpuTicks()) {
             if let was = lastTicks { cpu = CPULoad.between(was, t) }
             lastTicks = t
         }
-        let vm = take("memory", MachineReader.vm())
-        let swap = take("swap", MachineReader.swap())
-        let pressure = take("pressure", MachineReader.pressure())
+        let vm = take("memory", source.vm())
+        let swap = take("swap", source.swap())
+        let pressure = take("pressure", source.pressure())
         var flow: SwapFlow?
         if let vm {
             if let was = lastVM, let at = lastVMAt {
@@ -51,7 +54,7 @@ final class MachineModel: ObservableObject {
         } else {
             memory = nil
         }
-        if let ifs = take("network", MachineReader.interfaces()) {
+        if let ifs = take("network", source.interfaces()) {
             if let was = lastIfs, let at = lastAt { net = NetRate.between(was, ifs, seconds: now.timeIntervalSince(at)) }
             lastIfs = ifs
             lastAt = now

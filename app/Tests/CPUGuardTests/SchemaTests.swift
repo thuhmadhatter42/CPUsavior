@@ -1,7 +1,7 @@
 import XCTest
 @testable import CPUGuard
 
-final class SchemaTests: XCTestCase {
+final class SchemaTests: DecodingTestCase {
     static var docs: URL {
         GuardTests.fakeDir.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("docs")

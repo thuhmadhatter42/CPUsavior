@@ -94,21 +94,68 @@ final class MachineStatsTests: XCTestCase {
         XCTAssertEqual(RingTint.level(MemoryPressure.critical), .high)
     }
 
+    private final class Feed {
+        var ticks: [CPUTicks]
+        var ifs: [[String: IfCounters]]
+        init(ticks: [CPUTicks], ifs: [[String: IfCounters]]) { self.ticks = ticks; self.ifs = ifs }
+
+        var source: MachineSource {
+            MachineSource(
+                cpuTicks: { [self] in .success(ticks.count > 1 ? ticks.removeFirst() : ticks[0]) },
+                vm: { .success(VMCounts(wired: 10, internalPages: 10)) },
+                swap: { .success((used: 0, total: 0)) },
+                pressure: { .success(.normal) },
+                interfaces: { [self] in .success(ifs.count > 1 ? ifs.removeFirst() : ifs[0]) })
+        }
+    }
+
     @MainActor
-    func testTheRealMachineReadsAfterTwoSamples() throws {
-        let m = MachineModel()
-        m.sample()
+    func testTheModelReadsFromTheInjectedSourceAfterTwoSamples() throws {
+        let feed = Feed(ticks: [CPUTicks(user: 100, system: 50, idle: 850, nice: 0), CPUTicks(user: 160, system: 70, idle: 920, nice: 0)],
+                        ifs: [["en0": IfCounters(inBytes: 1000, outBytes: 500, inPackets: 10, outPackets: 5)],
+                              ["en0": IfCounters(inBytes: 3000, outBytes: 700, inPackets: 30, outPackets: 7)]])
+        let m = MachineModel(source: feed.source)
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        m.sample(now: t0)
         XCTAssertNil(m.cpu, "one reading is no rate yet")
         XCTAssertNotNil(m.memory)
-        Thread.sleep(forTimeInterval: 0.3)
-        m.sample()
+        m.sample(now: t0.addingTimeInterval(2))
         let cpu = try XCTUnwrap(m.cpu)
-        XCTAssertTrue((0...1).contains(cpu.busy))
-        XCTAssertNotNil(m.net)
+        XCTAssertEqual(cpu.busy, 80.0 / 150.0, accuracy: 1e-9)
+        let net = try XCTUnwrap(m.net)
+        XCTAssertEqual(net.inPerSecond, 1000, accuracy: 1e-9)
         let mem = try XCTUnwrap(m.memory)
         XCTAssertEqual(mem.total, ProcessInfo.processInfo.physicalMemory)
         XCTAssertGreaterThan(mem.used, 0)
         XCTAssertFalse(m.summary.contains { $0.contains("failing") }, m.summary.joined(separator: "\n"))
+    }
+
+    @MainActor
+    func testTicksThatDidNotAdvanceGiveNoCPUReadingInsteadOfAFakeOne() {
+        let still = CPUTicks(user: 5, system: 5, idle: 5, nice: 0)
+        let m = MachineModel(source: Feed(ticks: [still], ifs: [[:]]).source)
+        m.sample()
+        m.sample()
+        XCTAssertNil(m.cpu)
+    }
+
+    @MainActor
+    func testTheLiveSourceReadsMemoryAndNetworkWithoutFailing() {
+        let m = MachineModel()
+        m.sample()
+        XCTAssertNotNil(m.memory)
+        XCTAssertFalse(m.summary.contains { $0.contains("failing") }, m.summary.joined(separator: "\n"))
+    }
+
+    func testNonFiniteNumbersShowTheNoReadingDashNotAZero() {
+        for bad in [Double.nan, .infinity, -.infinity] {
+            XCTAssertEqual(MachineText.bytes(bad), "–")
+            XCTAssertEqual(MachineText.rate(bad), "–")
+            XCTAssertEqual(MachineText.percent(bad), "–")
+            XCTAssertEqual(ProcText.cores(bad), "–")
+            XCTAssertEqual(ProcText.memory(bad), "–")
+            XCTAssertEqual(JobText.gb(bad), "–")
+        }
     }
 
     private func mem(pressure: MemoryPressure = .normal, swapUsed: UInt64, swapping: Bool) -> MemoryStats {

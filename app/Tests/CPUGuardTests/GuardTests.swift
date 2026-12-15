@@ -1,7 +1,7 @@
 import XCTest
 @testable import CPUGuard
 
-final class GuardTests: XCTestCase {
+final class GuardTests: DecodingTestCase {
     static var fakeDir: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("fake-cpu-guard")

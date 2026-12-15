@@ -354,7 +354,7 @@ struct GuardStatus: Decodable, Equatable {
     }
     var use: Double { guardedUse ?? Double(coresInUse) }
     func litCores(pool: Int) -> Int {
-        let n = Whole.clamped(use.rounded())
+        guard let n = Whole.finite(use.rounded()) else { return min(coresInUse, pool) }
         return use > Double(pool) ? max(n, pool + 1) : min(n, pool)
     }
     func spokenUse(pool: Int) -> String {
@@ -370,7 +370,7 @@ struct GuardStatus: Decodable, Equatable {
         if let r = job.reason, !r.isEmpty { return r }
         guard job.blockedBy == "load" else { return job.why }
         let now = cpuIdle.map { String(format: "CPU %.0f%% busy", max(0, 100 - $0)) } ?? "CPU busy"
-        guard let lim = loadLimit else { return now }
+        guard let lim = loadLimit, lim.isFinite else { return now }
         let limText = lim == lim.rounded() ? String(Whole.clamped(lim)) : String(format: "%.1f", lim)
         return "\(now), waits at \(limText)%"
     }
@@ -394,13 +394,13 @@ enum Elapsed {
     }
 
     static func text(since iso: String, now: Date = Date()) -> String {
-        guard let d = date(iso) else { return "–" }
-        return text(seconds: max(0, Whole.clamped(now.timeIntervalSince(d))))
+        guard let d = date(iso), let s = Whole.finite(now.timeIntervalSince(d)) else { return "–" }
+        return text(seconds: max(0, s))
     }
 
     static func short(since iso: String, now: Date = Date()) -> String {
-        guard let d = date(iso) else { return "–" }
-        return short(seconds: max(0, Whole.clamped(now.timeIntervalSince(d))))
+        guard let d = date(iso), let s = Whole.finite(now.timeIntervalSince(d)) else { return "–" }
+        return short(seconds: max(0, s))
     }
 
     static func short(seconds s: Int) -> String {

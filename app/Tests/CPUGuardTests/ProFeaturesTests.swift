@@ -1,7 +1,7 @@
 import XCTest
 @testable import CPUGuard
 
-final class ProFeaturesTests: XCTestCase {
+final class ProFeaturesTests: DecodingTestCase {
     static var fake: URL { GuardTests.fakeDir }
 
     private func pro() throws -> GuardStatus {
@@ -424,6 +424,34 @@ final class ProFeaturesTests: XCTestCase {
             for o in p.other { _ = ProcText.cores(o.cpu); _ = ProcText.memory(o.rssMB) }
             _ = MachineText.bytes(huge)
             _ = MachineText.percent(huge)
+        }
+    }
+
+    func testNonFiniteNumbersHideTheirLineInsteadOfShowingZero() throws {
+        for bad in [Double.nan, .infinity, -.infinity] {
+            var s = try Decoded.status(Data(contentsOf: Self.fake.appendingPathComponent("status-pro-sample.json")))
+            s.memFreeGB = bad
+            s.loadLimit = bad
+            for i in s.running.indices { s.running[i].memNeedGB = bad; s.running[i].coresUsed = bad }
+            for i in s.peers.indices { s.peers[i].coresFree = bad; s.peers[i].memFreeGB = bad }
+            XCTAssertNil(JobRam(s), "\(bad)")
+            XCTAssertFalse(s.loadText.contains("nan") || s.loadText.contains("inf"))
+            for r in s.running {
+                XCTAssertNil(JobText.size(r))
+                XCTAssertNil(JobText.sizeWords(r))
+            }
+            XCTAssertLessThanOrEqual(s.litCores(pool: 8), 8)
+            XCTAssertEqual(s.litCores(pool: 8), min(s.coresInUse, 8))
+            for p in s.peers.filter(\.reachable) where p.unusable == nil {
+                let line = JobText.peerLine(p)
+                XCTAssertEqual(line, "cores free unknown · RAM free unknown")
+            }
+            XCTAssertEqual(JobText.linkedFree(s), 0)
+            let nowBad = Date(timeIntervalSinceReferenceDate: bad)
+            XCTAssertEqual(Elapsed.short(since: "2026-12-14T21:25:00-08:00", now: nowBad), "–")
+            XCTAssertEqual(Elapsed.text(since: "2026-12-14T21:25:00-08:00", now: nowBad), "–")
+            let agent = ProcsSnapshot.Agent(claudePid: 1, folder: "x")
+            XCTAssertEqual(WhoUses.loweredWords(agent, now: nowBad), "lowered")
         }
     }
 

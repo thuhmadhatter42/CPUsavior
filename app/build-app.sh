@@ -30,7 +30,7 @@ gated() {
 say "CPU Savior $VERSION: building into $OUT"
 if [ "$TEST" = 1 ]; then
   ( cd "$HERE" && gated "swift test -j \"\${CPU_GUARD_JOBS:-2}\" --scratch-path '$OUT/swiftpm-test'" ) >>"$LOG" 2>&1 || die "swift test failed"
-  say "swift test passed ($(grep -Eo 'Executed [0-9]+ tests?, with [^(]*0 failures' "$LOG" | tail -1))"
+  say "swift test passed ($(grep -Eo 'Executed [0-9]+ tests?, with ([0-9]+ tests? skipped and )?0 failures' "$LOG" | tail -1))"
 fi
 ( cd "$HERE" && gated "swift build -c release ${ARCHS[*]} -j \"\${CPU_GUARD_JOBS:-2}\" --scratch-path '$SCRATCH'" ) >>"$LOG" 2>&1 || die "swift build failed"
 BINDIR="$(cd "$HERE" && swift build -c release "${ARCHS[@]}" --scratch-path "$SCRATCH" --show-bin-path 2>>"$LOG")"

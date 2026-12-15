@@ -4,7 +4,7 @@ import XCTest
 @testable import CPUGuard
 
 @MainActor
-final class SnapshotTests: XCTestCase {
+final class SnapshotTests: DecodingTestCase {
     private func shoot<V: View>(_ name: String, _ view: V, size: CGSize, scale: Int = 2, to dir: URL) throws {
         let rep = try Offscreen.render(view.accentRoot().frame(width: size.width, height: size.height, alignment: .topLeading).background(Look.bg), size: size, scale: scale)
         try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent("\(name).png"))
@@ -215,7 +215,7 @@ enum Offscreen {
 }
 
 @MainActor
-final class PillTests: XCTestCase {
+final class PillTests: DecodingTestCase {
     private func endRuns<V: View>(_ view: V) throws -> (left: Double, right: Double) {
         let rep = try Offscreen.render(view.fixedSize().padding(6).background(Color.black), scale: 2)
         let data = try XCTUnwrap(rep.bitmapData), row = rep.bytesPerRow, step = rep.samplesPerPixel

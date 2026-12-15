@@ -300,7 +300,7 @@ final class QuickKeys: ObservableObject {
 
     private func save() {
         var out: [String: [String: Any]] = [:]
-        for (id, c) in overrides { out[id] = ["key": c.key, "mods": Int(c.mods.rawValue)] }
+        for (id, c) in overrides { out[id] = ["key": c.key, "mods": Int(bitPattern: c.mods.rawValue)] }
         defaults.set(out, forKey: QuickKeys.storageKey)
         if defaults.dictionary(forKey: QuickKeys.storageKey)?.count != out.count {
             AppLog.shared.error("quickkeys", "save failed: \(QuickKeys.storageKey) did not read back")
@@ -316,11 +316,11 @@ final class QuickKeys: ObservableObject {
         var out: [String: QuickChord] = [:]
         for (id, v) in dict {
             guard known.contains(id) else { continue }
-            guard let e = v as? [String: Any], let key = e["key"] as? String, let mods = e["mods"] as? Int, mods >= 0 else {
+            guard let e = v as? [String: Any], let key = e["key"] as? String, let mods = e["mods"] as? Int else {
                 AppLog.shared.error("quickkeys", "stored shortcut for \(id) unreadable, using its default")
                 continue
             }
-            out[id] = QuickChord(key: key, mods: NSEvent.ModifierFlags(rawValue: UInt(mods)))
+            out[id] = QuickChord(key: key, mods: NSEvent.ModifierFlags(rawValue: UInt(bitPattern: mods)))
         }
         return out
     }

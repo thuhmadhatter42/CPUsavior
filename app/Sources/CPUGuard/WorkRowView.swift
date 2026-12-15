@@ -121,7 +121,7 @@ struct WorkRowView: View {
                 if let t = JobText.timing(r) { DetailLine(label: "Time", value: t) }
             }
             if let j = row.running, let s = JobText.sharesLine(j) { DetailLine(label: "Tools", value: s) }
-            if let j = row.running, let g = j.memNeedGB {
+            if let j = row.running, let g = j.memNeedGB, g.isFinite {
                 DetailLine(label: "RAM", value: "\(JobText.gb(g)), \(JobText.sourceWords(j.memSource))")
             }
             if let h = row.head, let o = h.offload { DetailLine(label: "Other Mac", value: o == "eligible" ? "may run there" : o) }

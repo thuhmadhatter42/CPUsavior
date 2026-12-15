@@ -6,8 +6,8 @@ struct JobRam: Equatable {
     var reserve: Double?
 
     init?(_ s: GuardStatus?) {
-        guard let s, let free = s.memFreeGB, let total = s.memTotalGB, total > 0 else { return nil }
-        self.free = free; self.total = total; self.reserve = s.memReserveGB
+        guard let s, let free = s.memFreeGB, let total = s.memTotalGB, free.isFinite, total.isFinite, total > 0 else { return nil }
+        self.free = free; self.total = total; self.reserve = s.memReserveGB.flatMap { $0.isFinite ? $0 : nil }
     }
 
     var fill: Double { min(1, max(0, 1 - max(free, 0) / total)) }
@@ -48,12 +48,13 @@ enum MacNames {
 
 enum JobText {
     static func gb(_ v: Double, unit: Bool = true) -> String {
+        guard v.isFinite else { return "–" }
         let n = v == v.rounded() ? String(Whole.clamped(v)) : String(format: "%.1f", v)
         return unit ? "\(n) GB" : n
     }
 
     static func size(_ job: GuardStatus.RunningJob, withCores: Bool = true) -> String? {
-        guard let g = job.memNeedGB else { return nil }
+        guard let g = job.memNeedGB, g.isFinite else { return nil }
         let ram = (job.memSource == "default" ? "~" : "") + gb(g)
         return withCores ? "\(job.remote?.cores ?? job.cores) cores · \(ram)" : ram
     }
@@ -94,9 +95,9 @@ enum JobText {
     }
 
     static func sizeWords(_ job: GuardStatus.RunningJob) -> String? {
-        guard let g = job.memNeedGB else { return nil }
+        guard let g = job.memNeedGB, g.isFinite else { return nil }
         var s = "Booked \(job.cores) cores and \(gb(g)) of RAM, \(sourceWords(job.memSource))."
-        if let now = job.memNowGB { s += " Holding \(gb(now)) now" + (job.memPeakGB.map { ", peak \(gb($0))" } ?? "") + "." }
+        if let now = job.memNowGB, now.isFinite { s += " Holding \(gb(now)) now" + (job.memPeakGB.flatMap { $0.isFinite ? ", peak \(gb($0))" : nil } ?? "") + "." }
         return s
     }
 
@@ -160,7 +161,8 @@ enum JobText {
     }
 
     static func timing(_ r: GuardStatus.Remote) -> String? {
-        let parts = [r.transferS.map { "copy " + Elapsed.text(seconds: Whole.clamped($0)) }, r.runS.map { "run " + Elapsed.text(seconds: Whole.clamped($0)) }]
+        let parts = [r.transferS.flatMap { Whole.finite($0) }.map { "copy " + Elapsed.text(seconds: $0) },
+                     r.runS.flatMap { Whole.finite($0) }.map { "run " + Elapsed.text(seconds: $0) }]
             .compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -168,7 +170,9 @@ enum JobText {
     static func peerLine(_ p: GuardStatus.Peer) -> String {
         if let why = p.unusable { return why }
         if !p.reachable { return "not answering" }
-        return "\(Whole.clamped(p.coresFree.rounded())) cores free · \(gb(p.memFreeGB)) free"
+        let cores = Whole.finite(p.coresFree.rounded()).map { "\($0) cores free" } ?? "cores free unknown"
+        let ram = p.memFreeGB.isFinite ? "\(gb(p.memFreeGB)) free" : "RAM free unknown"
+        return "\(cores) · \(ram)"
     }
 
     static func capLine(_ p: GuardStatus.Peer, capPct: Int?) -> String? {
@@ -182,7 +186,7 @@ enum JobText {
     }
 
     static func linkedFree(_ status: GuardStatus?) -> Int {
-        Whole.clamped((status?.peers.filter(\.usable).reduce(0) { $0 + max(0, $1.coresFree) } ?? 0).rounded())
+        Whole.clamped((status?.peers.filter { $0.usable && $0.coresFree.isFinite }.reduce(0) { $0 + max(0, $1.coresFree) } ?? 0).rounded())
     }
 
     static func sharesLine(_ job: GuardStatus.RunningJob) -> String? {

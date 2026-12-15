@@ -160,6 +160,7 @@ struct NetRate: Equatable {
 
 enum MachineText {
     static func bytes(_ b: Double) -> String {
+        guard b.isFinite else { return "–" }
         let units = ["B", "K", "M", "G", "T"]
         var v = max(0, b), i = 0
         while v >= 1000 && i < units.count - 1 { v /= 1024; i += 1 }
@@ -167,9 +168,12 @@ enum MachineText {
         return v >= 100 ? "\(Whole.clamped(v.rounded()))\(units[i])" : String(format: "%.1f%@", v, units[i])
     }
 
-    static func rate(_ bytesPerSecond: Double) -> String { bytes(bytesPerSecond) + "/s" }
+    static func rate(_ bytesPerSecond: Double) -> String { bytesPerSecond.isFinite ? bytes(bytesPerSecond) + "/s" : "–" }
 
-    static func percent(_ f: Double) -> String { "\(Whole.clamped((min(1, max(0, f)) * 100).rounded()))%" }
+    static func percent(_ f: Double) -> String {
+        guard f.isFinite else { return "–" }
+        return "\(Whole.clamped((min(1, max(0, f)) * 100).rounded()))%"
+    }
 }
 
 enum MachineError: Error, Equatable, CustomStringConvertible {
@@ -240,9 +244,9 @@ enum MachineReader {
         var p: UnsafeMutablePointer<ifaddrs>? = first
         while let a = p {
             defer { p = a.pointee.ifa_next }
-            let flags = Int32(a.pointee.ifa_flags)
+            let flags = a.pointee.ifa_flags
             guard let addr = a.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_LINK),
-                  flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0,
+                  flags & UInt32(IFF_UP) != 0, flags & UInt32(IFF_LOOPBACK) == 0,
                   let data = a.pointee.ifa_data?.assumingMemoryBound(to: if_data.self) else { continue }
             let d = data.pointee
             out[String(cString: a.pointee.ifa_name)] = IfCounters(inBytes: d.ifi_ibytes, outBytes: d.ifi_obytes,
@@ -250,4 +254,15 @@ enum MachineReader {
         }
         return .success(out)
     }
+}
+
+struct MachineSource {
+    var cpuTicks: () -> Result<CPUTicks, MachineError>
+    var vm: () -> Result<VMCounts, MachineError>
+    var swap: () -> Result<(used: UInt64, total: UInt64), MachineError>
+    var pressure: () -> Result<MemoryPressure, MachineError>
+    var interfaces: () -> Result<[String: IfCounters], MachineError>
+
+    static let live = MachineSource(cpuTicks: MachineReader.cpuTicks, vm: MachineReader.vm, swap: MachineReader.swap,
+                                    pressure: MachineReader.pressure, interfaces: MachineReader.interfaces)
 }

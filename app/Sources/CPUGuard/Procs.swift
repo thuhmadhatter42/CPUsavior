@@ -174,9 +174,13 @@ struct ProcsSnapshot: Decodable, Equatable {
 }
 
 enum ProcText {
-    static func cores(_ pct: Double) -> String { String(format: "%.1f cores", max(0, pct) / 100) }
+    static func cores(_ pct: Double) -> String {
+        guard pct.isFinite else { return "–" }
+        return String(format: "%.1f cores", max(0, pct) / 100)
+    }
     static func memory(_ mb: Double) -> String {
-        mb >= 1024 ? String(format: "%.1f GB", mb / 1024) : "\(Whole.clamped(mb.rounded())) MB"
+        guard mb.isFinite else { return "–" }
+        return mb >= 1024 ? String(format: "%.1f GB", mb / 1024) : "\(Whole.clamped(mb.rounded())) MB"
     }
     static func tail(_ folder: String, parts: Int = 2) -> String {
         let bits = folder.split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "…" && $0 != "~" }

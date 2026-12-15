@@ -1,7 +1,7 @@
 import XCTest
 @testable import CPUGuard
 
-final class WorkRowsTests: XCTestCase {
+final class WorkRowsTests: DecodingTestCase {
     private func status() throws -> GuardStatus {
         try Decoded.status(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("status-sample.json")))
     }

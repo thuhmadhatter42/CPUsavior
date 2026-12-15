@@ -211,11 +211,12 @@ struct JobRamDetail: View {
         DetailCard(title: "Job RAM") {
             if let s = status, let j = JobRam(s) {
                 DetailLine(label: "Free for jobs", value: JobText.gb(max(j.free, 0)))
-                if let a = s.memAvailGB { DetailLine(label: "Free on the Mac", value: JobText.gb(a)) }
+                if let a = s.memAvailGB, a.isFinite { DetailLine(label: "Free on the Mac", value: JobText.gb(a)) }
                 if let r = j.reserve { DetailLine(label: "Kept for you", value: JobText.gb(r)) }
                 DetailLine(label: "Total", value: JobText.gb(j.total))
-                let held = s.running.compactMap(\.memNeedGB).reduce(0, +)
-                if !s.running.isEmpty { DetailLine(label: "Booked by jobs", value: JobText.gb(held)) }
+                let needs = s.running.compactMap(\.memNeedGB)
+                let held = needs.reduce(0, +)
+                if !s.running.isEmpty, needs.allSatisfy(\.isFinite) { DetailLine(label: "Booked by jobs", value: JobText.gb(held)) }
             } else {
                 Text("This cpu-guard sends no memory numbers yet.").font(Look.font(11)).foregroundColor(Look.dim)
             }
