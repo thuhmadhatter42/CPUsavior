@@ -184,13 +184,8 @@ class EnterLeave(GuardCase):
             shell_pid = int(r.stdout.splitlines()[1].split("=")[1])
             self.assertEqual(inner["running"][0]["pids"], [shell_pid], "%s: holder should be the shell itself" % shell)
             env_ok = subprocess.run([shell, "-c", 'eval "$(%s %s enter --lane S)" && echo "$MAKEFLAGS $CPU_GUARD_JOBS $JOBS"' % (PY, CLI)],
-<<<<<<< HEAD
-                                    capture_output=True, text=True, env=self.env)
-            self.assertRegex(env_ok.stdout.strip(), r"^-j4 --jobserver-auth=fifo:\S+\.fifo 4 4$", shell)
-=======
                                     capture_output=True, text=True, env=self.env, timeout=60)
-            self.assertEqual(env_ok.stdout.strip(), "-j4 4 4", shell)
->>>>>>> lane0-modules
+            self.assertRegex(env_ok.stdout.strip(), r"^-j4 --jobserver-auth=fifo:\S+\.fifo 4 4$", shell)
             self.assertEqual(self.status()["running"], [], "%s: the EXIT trap should have released" % shell)
 
     def test_enter_takes_the_cores_the_job_asks_for(self):
