@@ -75,9 +75,11 @@ class Journey:
     def stop_remote(self, signum, wait):
         pf = self.pidfile
         tries = max(10, int(knobs.cleanup_grace_s() * 2))
-        send = 'i=0; while [ ! -s %s ] && [ $i -lt %d ]; do sleep 0.5; i=$((i+1)); done; p=$(cat %s 2>/dev/null) && [ -n "$p" ] && kill -%d "$p"' % (pf, tries, pf, signum)
+        send = 'i=0; while [ ! -s %s ] && [ $i -lt %d ]; do sleep 0.5; i=$((i+1)); done; [ -s %s ] || exit 3; p=$(cat %s 2>/dev/null) && [ -n "$p" ] && kill -%d "$p"' % (pf, tries, pf, pf, signum)
         rc, _ = transport.ssh_capture(self.host, send)
-        if rc != 0:
+        if rc == 3:
+            log.warning("remote: the pidfile of %s on %s did not appear within %gs; signal %d was not passed on" % (self.ticket, self.name, tries * 0.5, signum))
+        elif rc != 0:
             log.error("remote: could not pass signal %d on to the job %s on %s" % (signum, self.ticket, self.name))
         if wait and not self.run_done.wait(knobs.cleanup_grace_s()):
             log.error("remote: %s on %s did not exit within %gs of signal %d; its folder is kept" % (self.ticket, self.name, knobs.cleanup_grace_s(), signum))
@@ -112,7 +114,7 @@ class Journey:
             self.run_done.set()
             return 0
         try:
-            rc = transport.ssh_stream(self.host, self.script(argv, self.granted["remote"]["cores"]))
+            rc = transport.ssh_stream(self.host, self.script(argv, self.granted["remote"]["cores"]), home_path(self.tmp))
         finally:
             self.phase = "returning"
             self.run_done.set()

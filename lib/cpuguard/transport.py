@@ -3,7 +3,6 @@ import re
 import secrets
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 
@@ -11,7 +10,6 @@ from cpuguard import errors, log
 
 
 SSH_FAILED = 255
-SETTLE_S = 3.0
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"]
 _ACTIVE = []
 
@@ -43,14 +41,26 @@ def with_sentinel(script, nonce):
     return "( %s\n); printf '\\n__CPU_SAVIOR_RC_%s=%%s\\n' $?" % (script, nonce)
 
 
+STREAM_WRAPPER = (
+    'f=%(dir)s/.cpu-savior.out; e=%(dir)s/.cpu-savior.err; d=%(dir)s/.cpu-savior.done; : >"$f" && : >"$e" && [ ! -e "$d" ] || exit 1; '
+    'cp_() { n=$(wc -c <"$1"); if [ "$n" -gt "$o" ]; then tail -c +$((o+1)) "$1" | head -c $((n-o)) >&"$2"; o=$n; fi; }; '
+    'rd() { o=0; while [ ! -e "$d" ]; do cp_ "$1" "$2"; sleep 0.2; done; cp_ "$1" "$2"; }; '
+    'rd "$f" 1 & r1=$!; rd "$e" 2 & r2=$!; '
+    '( %(script)s\n) >"$f" 2>"$e" </dev/null; rc=$?; : >"$d"; wait $r1 $r2; '
+    "printf '\\n__CPU_SAVIOR_RC_%(nonce)s=%%s\\n' $rc"
+)
+
+
 def remote_command(script, nonce):
     return "/bin/sh -c " + shlex.quote(with_sentinel(script, nonce))
 
 
-def interrupt(signum, only=None):
+def stream_command(script, nonce, spool):
+    return "/bin/sh -c " + shlex.quote(STREAM_WRAPPER % {"dir": spool, "script": script, "nonce": nonce})
+
+
+def interrupt(signum):
     for child in list(_ACTIVE):
-        if only is not None and child is not only:
-            continue
         try:
             child.send_signal(signum)
         except Exception:
@@ -103,15 +113,14 @@ def ssh_capture(host, script):
     return rc, text
 
 
-def ssh_stream(host, script, out=None):
+def ssh_stream(host, script, spool, out=None):
     out = out or sys.stdout.buffer
     nonce = new_nonce()
     pattern = sentinel_pattern(nonce)
-    argv = [ssh_bin()] + SSH_OPTIONS + [host, remote_command(script, nonce)]
+    argv = [ssh_bin()] + SSH_OPTIONS + [host, stream_command(script, nonce, spool)]
     child = _spawn(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     held = None
     rc = None
-    ended_it = False
     try:
         for line in child.stdout:
             m = pattern.match(line.rstrip(b"\n"))
@@ -127,18 +136,14 @@ def ssh_stream(host, script, out=None):
                 continue
             out.write(line)
             out.flush()
-        try:
-            child.wait(timeout=SETTLE_S if rc is not None else None)
-        except subprocess.TimeoutExpired:
-            ended_it = True
-            interrupt(signal.SIGTERM, only=child)
-            child.wait()
+        child.wait()
     finally:
+        child.stdout.close()
         _release(child)
     if held is not None:
         out.write(held)
     out.flush()
-    if child.returncode == SSH_FAILED and not ended_it:
+    if child.returncode == SSH_FAILED:
         rc = None
     if rc is None:
         fail("ssh %s" % host, child.returncode, "no exit code came back")

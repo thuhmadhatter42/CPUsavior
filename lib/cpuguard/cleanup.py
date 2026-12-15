@@ -16,7 +16,7 @@ def path_of(name):
     return peers.path_of(name, ".cleanup.json")
 
 
-def read(name):
+def read(name, repair=False):
     path = path_of(name)
     try:
         with open(path) as f:
@@ -27,6 +27,9 @@ def read(name):
     except FileNotFoundError:
         return []
     except (ValueError, KeyError, TypeError) as e:
+        if not repair:
+            log.warning("cleanup queue %s is corrupt (%s: %s); left in place until the next cleanup moves it aside" % (path, type(e).__name__, e))
+            return []
         aside = "%s.corrupt-%s" % (path, time.strftime("%Y%m%d-%H%M%S"))
         try:
             os.replace(path, aside)
@@ -54,7 +57,13 @@ def add(name, tmp, not_before, who=None):
     if who:
         item["who"] = who
     with store.locked(name=LOCK):
-        items = [i for i in read(name) if i["tmp"] != tmp]
+        items = read(name, repair=True)
+        for old in items:
+            if old["tmp"] == tmp:
+                item["since_ts"] = old["since_ts"]
+                if old.get("warned"):
+                    item["warned"] = True
+        items = [i for i in items if i["tmp"] != tmp]
         items.append(item)
         write(name, items)
     log.info("cleanup queued on %s: %s" % (name, tmp))
@@ -75,7 +84,7 @@ def aged():
 def warn_aged(name):
     now = time.time()
     with store.locked(timeout=10.0, name=LOCK):
-        items = read(name)
+        items = read(name, repair=True)
         fresh = [i for i in items if now - i["since_ts"] > AGED_S and not i.get("warned")]
         if fresh:
             for i in fresh:
@@ -126,7 +135,7 @@ def retry(name, host):
     if not peer or not peer.get("reachable") or not peer.get("trash"):
         return 0
     with store.locked(timeout=10.0, name=LOCK):
-        due = [i for i in read(name) if i["not_before"] <= time.time()]
+        due = [i for i in read(name, repair=True) if i["not_before"] <= time.time()]
     if any(i.get("who") for i in due):
         peer = peers.refresh(name, host, force=True)
         if not peer.get("reachable") or not peer.get("trash"):
@@ -148,5 +157,5 @@ def retry(name, host):
             log.info("cleanup retry done on %s: %s" % (name, item["tmp"]))
     if gone:
         with store.locked(timeout=10.0, name=LOCK):
-            write(name, [i for i in read(name) if i["tmp"] not in gone])
+            write(name, [i for i in read(name, repair=True) if i["tmp"] not in gone])
     return len(gone)

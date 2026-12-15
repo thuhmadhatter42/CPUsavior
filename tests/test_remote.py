@@ -1,6 +1,7 @@
 import glob
 import json
 import os
+import shlex
 import signal
 import subprocess
 import time
@@ -13,6 +14,14 @@ from fakepeer import PeerCase
 cg = helpers.load_cli_module()
 
 
+def ran_under(stdout, folder):
+    root = os.path.realpath(folder)
+    for line in stdout.splitlines():
+        if line.startswith("hello from ") and os.path.realpath(line[len("hello from "):]).startswith(root + os.sep):
+            return True
+    return False
+
+
 class RouteAndRun(PeerCase):
     def make_started(self):
         return glob.glob(os.path.join(self.rhome, "**", "started"), recursive=True)
@@ -21,7 +30,7 @@ class RouteAndRun(PeerCase):
         hog = self.hog()
         r = self.job()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("hello from " + self.rhome, r.stdout.replace("/private", ""))
+        self.assertTrue(ran_under(r.stdout, self.rhome), r.stdout)
         self.assertNotIn("__CPU_SAVIOR_RC", r.stdout)
         self.assertEqual(self.remote_temp(), [])
         self.assertEqual(self.status()["cleanup_pending"], 0)
@@ -273,17 +282,27 @@ class CleanupQueue(helpers.GuardCase):
         self.assertNotIn("WARNING", self.log_text())
         self.assertEqual(json.loads(self.cli("status", "--json").stdout)["cleanup_aged"], [])
 
-    def test_one_corrupt_queue_file_is_set_aside_and_never_breaks_status(self):
+    def test_a_corrupt_queue_file_is_reported_by_status_and_set_aside_only_by_a_cleanup(self):
         cg.cleanup.write("sofia", [{"tmp": "Downloads/a temp/x", "since_ts": 0, "not_before": 0}])
-        with open(os.path.join(self.home, "peers", "bad.cleanup.json"), "w") as f:
+        bad = os.path.join(self.home, "peers", "bad.cleanup.json")
+        with open(bad, "w") as f:
             f.write("{nope")
         r = self.cli("status", "--json")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["cleanup_pending"], 1)
-        names = os.listdir(os.path.join(self.home, "peers"))
-        self.assertFalse([n for n in names if n == "bad.cleanup.json"])
-        self.assertTrue([n for n in names if n.startswith("bad.cleanup.json.corrupt-")])
+        self.assertTrue(os.path.exists(bad))
         self.assertIn("is corrupt", self.log_text())
+        self.assertEqual([n for n in os.listdir(os.path.join(self.home, "peers")) if ".corrupt-" in n], [])
+        cg.cleanup.retry("bad", "h")
+        names = os.listdir(os.path.join(self.home, "peers"))
+        self.assertFalse(os.path.exists(bad))
+        self.assertTrue([n for n in names if n.startswith("bad.cleanup.json.corrupt-")])
+
+    def test_queuing_a_folder_again_keeps_its_first_time_and_its_warning(self):
+        cg.cleanup.write("sofia", [{"tmp": "Downloads/a temp/x", "since_ts": 123.0, "not_before": 0, "warned": True}])
+        cg.cleanup.add("sofia", "Downloads/a temp/x", 99.0, "mbp-t-1")
+        item = cg.cleanup.read("sofia")[0]
+        self.assertEqual((item["since_ts"], item["warned"], item["not_before"], item["who"]), (123.0, True, 99.0, "mbp-t-1"))
 
     def test_a_reused_job_name_makes_cleanup_wait_and_the_same_folder_is_queued_once(self):
         cg.cleanup.add("sofia", "Downloads/a temp/t-2-mbp", 0, "mbp-t-2")
@@ -492,7 +511,7 @@ class Switches(PeerCase):
         self.stays_here()
         hog = self.hog()
         r = self.job("--sofia", "yes")
-        self.assertIn(self.rhome, r.stdout.replace("/private", ""))
+        self.assertTrue(ran_under(r.stdout, self.rhome), r.stdout)
         hog.terminate()
 
     def enter_note(self, who, *args, **kw):
@@ -541,7 +560,7 @@ class Switches(PeerCase):
         self.ok("lane", "set", "repo", "--sofia", "no")
         hog = self.hog()
         r = self.job("--sofia", "yes")
-        self.assertIn(self.rhome, r.stdout.replace("/private", ""))
+        self.assertTrue(ran_under(r.stdout, self.rhome), r.stdout)
         hog.terminate()
 
     def test_a_job_flag_yes_does_not_force_an_xcode_job_across(self):
@@ -566,6 +585,45 @@ class PeerCap(PeerCase):
         job.kill()
 
 
+class OrphanedChild(PeerCase):
+    def test_a_child_left_holding_the_job_output_never_holds_the_stream_and_is_never_signalled(self):
+        import io
+        spool = os.path.join(self.rhome, "spool dir")
+        os.makedirs(spool)
+        pidfile = os.path.join(self.rhome, "orphan.pid")
+        script = "sh -c 'while :; do echo orphan-noise; sleep 0.2; done' & echo $! > %s; echo hello" % shlex.quote(pidfile)
+        saved = dict(os.environ)
+        os.environ.update(self.env)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        os.environ["CPU_GUARD_HOME"] = self.home
+        cg.log.reset_logs()
+        self.addCleanup(cg.log.reset_logs)
+        sent = []
+        real_send = subprocess.Popen.send_signal
+        subprocess.Popen.send_signal = lambda child, signum: sent.append(signum) or real_send(child, signum)
+        self.addCleanup(setattr, subprocess.Popen, "send_signal", real_send)
+        out = io.BytesIO()
+        started = time.time()
+        rc = cg.transport.ssh_stream("fakehost", script, shlex.quote(spool), out)
+        took = time.time() - started
+        with open(pidfile) as f:
+            orphan = int(f.read())
+        self.addCleanup(self.reap, orphan)
+        self.assertEqual(rc, 0)
+        self.assertIn(b"hello\n", out.getvalue())
+        self.assertLess(took, 2.5)
+        self.assertEqual(sent, [])
+        time.sleep(0.8)
+        os.kill(orphan, 0)
+        self.reap(orphan)
+
+    def reap(self, pid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
 class Door(PeerCase):
     def door(self, command, cwd=None):
         data = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "54a32719-1111", "cwd": cwd or self.repo, "tool_input": {"command": command}}
@@ -584,7 +642,7 @@ class Door(PeerCase):
 
     def test_the_command_in_the_run_form_still_runs_here_when_the_mac_is_free(self):
         reason = self.door("make check")
-        r = subprocess.run(["/bin/sh", "-c", reason.split("\n", 1)[1].replace(helpers.CLI, helpers.PY + " " + helpers.CLI)], capture_output=True, text=True, env=self.env, cwd=self.repo)
+        r = subprocess.run(["/bin/sh", "-c", reason.split("\n", 1)[1].replace(shlex.quote(helpers.CLI), shlex.quote(helpers.PY) + " " + shlex.quote(helpers.CLI))], capture_output=True, text=True, env=self.env, cwd=self.repo)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn(self.rhome, r.stdout)
 
