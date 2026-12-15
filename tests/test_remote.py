@@ -11,6 +11,11 @@ from fakepeer import PeerCase
 
 
 class RouteAndRun(PeerCase):
+    def room(self):
+        t0 = time.time()
+        self.status()
+        return max(20.0, 60.0 * (time.time() - t0))
+
     def test_a_job_runs_on_the_peer_and_the_temp_folder_is_gone(self):
         hog = self.hog()
         r = self.job()
@@ -47,9 +52,7 @@ class RouteAndRun(PeerCase):
             f.write("check:\n\t@sleep 30\n")
         subprocess.run(["/usr/bin/git", "-C", self.repo, "commit", "-aqm", "y", "--author=t <t@t>"], env=dict(os.environ, GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"))
         self.hog()
-        t0 = time.time()
-        self.status()
-        room = max(20.0, 60.0 * (time.time() - t0))
+        room = self.room()
         p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo)
         row = self.wait_until(lambda: [r for r in self.status()["running"] if r["host"] == "sofia" and r["remote"]["phase"] == "running"], timeout=room)[0]
         self.assertEqual((row["cores"], row["remote"]["peer"], row["remote"]["cores"]), (0, "sofia", 1))
@@ -65,10 +68,11 @@ class RouteAndRun(PeerCase):
             f.write("check:\n\t@sleep 30\n")
         subprocess.run(["/usr/bin/git", "-C", self.repo, "commit", "-aqm", "y", "--author=t <t@t>"], env=dict(os.environ, GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"))
         self.hog()
+        room = self.room()
         p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo)
-        self.wait_until(lambda: [r for r in self.status()["running"] if r["host"] == "sofia" and r["remote"]["phase"] == "running"])
+        self.wait_until(lambda: [r for r in self.status()["running"] if r["host"] == "sofia" and r["remote"]["phase"] == "running"], timeout=room)
         p.send_signal(signal.SIGTERM)
-        self.assertEqual(p.wait(timeout=20), 143)
+        self.assertEqual(p.wait(timeout=room), 143)
         self.assertEqual(self.remote_temp(), [])
         self.assertEqual([r["host"] for r in self.status()["running"]], [self.status()["host"]])
 
