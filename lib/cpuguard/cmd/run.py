@@ -45,7 +45,7 @@ def assess_job(args, argv):
         return None
     remote.check_returns(args.returns)
     try:
-        return offload.assess(store.load_config(), lanes.resolve_lane(args.lane), argv, os.getcwd(), args.sofia, args.returns)
+        return offload.assess(store.load_config(), lanes.resolve_lane(args.lane), argv, os.getcwd(), jobargs.sofia_flag(args), args.returns)
     except Exception as e:
         log.error("run: Sofia check failed, staying local: %s: %s" % (type(e).__name__, e))
         return None

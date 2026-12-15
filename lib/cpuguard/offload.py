@@ -26,6 +26,13 @@ def stay(offload, flag):
     return {"route": "local", "offload": offload, "job": None, "flag": flag, "returns": []}
 
 
+def enter_assessment(config, lane, flag):
+    if not knobs.link_settings(config)["enabled"]:
+        return stay("Sofia is switched off (link sofia off)", flag)
+    go, why = wanted(config, lane, flag)
+    return stay(why if not go else "enter holds a shell: its commands run on this Mac", flag)
+
+
 def assess(config, lane, argv, cwd, flag, returns):
     if not knobs.link_settings(config)["enabled"]:
         return stay("Sofia is switched off (link sofia off)", flag)
@@ -51,7 +58,7 @@ def door_wants_run(lane, command, cwd):
     config = store.load_config(heal=False)
     if not enabled_links(config):
         return False
-    go, _ = wanted(config, lane, "auto")
+    go, _ = wanted(config, lane, lanes.env_sofia())
     if not go:
         return False
     job, why = qualify.job_reason(config, lane, ["/bin/sh", "-c", command], cwd, enabled_links(config)[0][1].get("offer", "all"))

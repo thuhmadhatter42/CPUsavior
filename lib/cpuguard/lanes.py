@@ -10,6 +10,7 @@ DOORS = ("open", "closed")
 LANE_DEFAULTS = {"cores": 4, "priority": "normal", "door": "open"}
 OFFLOAD_MODES = ("off", "tests", "all")
 SOFIA_MODES = ("auto", "yes", "no")
+SOFIA_ENV = "CPU_GUARD_SOFIA"
 LANE_OPTIONAL = {"mem_gb": None, "offload": "tests", "offload_return": [], "sofia": "auto"}
 LABEL_MAX = 60
 
@@ -85,3 +86,12 @@ def resolve_lane(explicit=None, cwd=None):
 
 def clean_label(text):
     return re.sub(r"\s+", " ", text or "").strip()[:LABEL_MAX]
+
+
+def env_sofia():
+    value = os.environ.get(SOFIA_ENV)
+    if value is None or value == "":
+        return "auto"
+    if value not in SOFIA_MODES:
+        raise errors.GuardError("%s=%r: use %s" % (SOFIA_ENV, value, ", ".join(SOFIA_MODES)))
+    return value

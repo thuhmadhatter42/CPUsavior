@@ -8,6 +8,8 @@ from cpuguard import errors, home, log, peers, store, transport
 
 LOCK = os.path.join("peers", "cleanup.lock")
 FOLDER_ROOT = "Downloads/"
+AGED_S = 24 * 3600.0
+ITEM_KEYS = ("tmp", "since_ts", "not_before")
 
 
 def path_of(name):
@@ -15,10 +17,22 @@ def path_of(name):
 
 
 def read(name):
+    path = path_of(name)
     try:
-        with open(path_of(name)) as f:
-            return json.load(f)["items"]
+        with open(path) as f:
+            items = json.load(f)["items"]
+        if not isinstance(items, list) or not all(isinstance(i, dict) and all(k in i for k in ITEM_KEYS) for i in items):
+            raise ValueError("items are not a list of folders")
+        return items
     except FileNotFoundError:
+        return []
+    except (ValueError, KeyError, TypeError) as e:
+        aside = "%s.corrupt-%s" % (path, time.strftime("%Y%m%d-%H%M%S"))
+        try:
+            os.replace(path, aside)
+        except OSError:
+            aside = "(could not move aside)"
+        log.error("cleanup queue %s is corrupt (%s: %s); moved to %s" % (path, type(e).__name__, e, aside))
         return []
 
 
@@ -44,6 +58,31 @@ def add(name, tmp, not_before, who=None):
         items.append(item)
         write(name, items)
     log.info("cleanup queued on %s: %s" % (name, tmp))
+
+
+def aged():
+    out = []
+    now = time.time()
+    for name in sorted(pending()):
+        for item in read(name):
+            age = now - item["since_ts"]
+            if age > AGED_S:
+                out.append({"peer": name, "tmp": item["tmp"], "age_h": round(age / 3600.0, 1),
+                            "note": "not cleaned yet: waiting for %s to be reachable and to show the job gone" % name})
+    return out
+
+
+def warn_aged(name):
+    now = time.time()
+    with store.locked(timeout=10.0, name=LOCK):
+        items = read(name)
+        fresh = [i for i in items if now - i["since_ts"] > AGED_S and not i.get("warned")]
+        if fresh:
+            for i in fresh:
+                i["warned"] = True
+            write(name, items)
+    for i in fresh:
+        log.warning("cleanup on %s: %s has waited %.0f h and is still there" % (name, i["tmp"], (now - i["since_ts"]) / 3600.0))
 
 
 def pending():
@@ -79,6 +118,10 @@ def clean(name, host, tmp, grace=0.0):
 
 
 def retry(name, host):
+    try:
+        warn_aged(name)
+    except Exception as e:
+        log.error("cleanup retry on %s: could not check ages: %s: %s" % (name, type(e).__name__, e))
     peer = peers.read_safe(name)
     if not peer or not peer.get("reachable") or not peer.get("trash"):
         return 0

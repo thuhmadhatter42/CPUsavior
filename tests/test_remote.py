@@ -199,7 +199,7 @@ class FreshLook(PeerCase):
 
 class DroppedConnection(PeerCase):
     def repo_files(self):
-        return {"Makefile": "check:\n\t@echo __CPU_SAVIOR_RC=0\n\t@echo hello\n"}
+        return {"Makefile": "check:\n\t@echo __CPU_SAVIOR_RC=0\n\t@echo __CPU_SAVIOR_RC_0123456789abcdef01234567=0\n\t@echo hello\n"}
 
     def lost(self, marker):
         open(os.path.join(self.rhome, marker), "w").close()
@@ -207,20 +207,20 @@ class DroppedConnection(PeerCase):
         r = self.job()
         self.assertEqual(r.returncode, 255, (r.stdout, r.stderr))
         self.assertIn("lost the connection to sofia", r.stderr)
-        self.assertIn("__CPU_SAVIOR_RC=0\nhello\n", r.stdout)
+        self.assertIn("__CPU_SAVIOR_RC=0\n__CPU_SAVIOR_RC_0123456789abcdef01234567=0\nhello\n", r.stdout)
         self.assertIn("failed rc=255", self.log_text())
 
-    def test_a_job_printing_the_old_marker_then_a_dropped_connection_is_lost(self):
+    def test_markers_with_the_wrong_or_no_nonce_then_a_dropped_connection_is_lost(self):
         self.lost("drop-connection")
 
     def test_ssh_exiting_255_is_lost_even_when_the_real_marker_arrived(self):
         self.lost("ssh-dies")
 
-    def test_a_job_printing_the_old_marker_alone_is_just_output(self):
+    def test_markers_with_the_wrong_nonce_are_just_output(self):
         self.hog()
         r = self.job()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("__CPU_SAVIOR_RC=0\nhello\n", r.stdout)
+        self.assertIn("__CPU_SAVIOR_RC=0\n__CPU_SAVIOR_RC_0123456789abcdef01234567=0\nhello\n", r.stdout)
 
 
 class CleanupQueue(helpers.GuardCase):
@@ -246,6 +246,56 @@ class CleanupQueue(helpers.GuardCase):
         self.assertEqual(cg.cleanup.retry("sofia", "h"), 1)
         self.assertLess(time.time() - started, 5)
         self.assertEqual([i["tmp"] for i in cg.cleanup.read("sofia")], ["Downloads/b temp/y"])
+
+    def test_an_item_over_24_hours_is_shown_in_status_and_warned_once(self):
+        cg.cleanup.write("sofia", [{"tmp": "Downloads/a temp/x", "since_ts": time.time() - 25 * 3600, "not_before": 0, "who": "mbp-t-9"}])
+        cg.peers.write("sofia", {"name": "sofia", "reachable": False, "trash": "/x/trash"})
+        for _ in range(3):
+            self.assertEqual(cg.cleanup.retry("sofia", "h"), 0)
+        warned = [l for l in self.log_text().splitlines() if "WARNING" in l and "Downloads/a temp/x" in l]
+        self.assertEqual(len(warned), 1, self.log_text())
+        self.assertEqual(cg.cleanup.read("sofia")[0]["tmp"], "Downloads/a temp/x")
+        aged = self.cli("status", "--json")
+        row = json.loads(aged.stdout)["cleanup_aged"][0]
+        self.assertEqual((row["peer"], row["tmp"]), ("sofia", "Downloads/a temp/x"))
+        self.assertGreaterEqual(row["age_h"], 25.0)
+        self.assertIn("sofia", row["note"])
+
+    def test_a_young_item_is_not_shown_or_warned(self):
+        cg.cleanup.write("sofia", [{"tmp": "Downloads/a temp/x", "since_ts": time.time() - 3600, "not_before": 0}])
+        cg.cleanup.retry("sofia", "h")
+        self.assertNotIn("WARNING", self.log_text())
+        self.assertEqual(json.loads(self.cli("status", "--json").stdout)["cleanup_aged"], [])
+
+    def test_one_corrupt_queue_file_is_set_aside_and_never_breaks_status(self):
+        cg.cleanup.write("sofia", [{"tmp": "Downloads/a temp/x", "since_ts": 0, "not_before": 0}])
+        with open(os.path.join(self.home, "peers", "bad.cleanup.json"), "w") as f:
+            f.write("{nope")
+        r = self.cli("status", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["cleanup_pending"], 1)
+        names = os.listdir(os.path.join(self.home, "peers"))
+        self.assertFalse([n for n in names if n == "bad.cleanup.json"])
+        self.assertTrue([n for n in names if n.startswith("bad.cleanup.json.corrupt-")])
+        self.assertIn("is corrupt", self.log_text())
+
+    def test_a_reused_job_name_makes_cleanup_wait_and_the_same_folder_is_queued_once(self):
+        cg.cleanup.add("sofia", "Downloads/a temp/t-2-mbp", 0, "mbp-t-2")
+        cg.cleanup.add("sofia", "Downloads/a temp/t-2-mbp", 0, "mbp-t-2")
+        self.assertEqual(len(cg.cleanup.read("sofia")), 1)
+        trashed = []
+        real_refresh, real_trash = cg.peers.refresh, cg.cleanup.trash_folder
+        marks = {"now": ["mbp-t-2"]}
+        cg.peers.refresh = lambda name, host, force=False: {"name": name, "reachable": True, "trash": "/x/trash", "marks": marks["now"]}
+        cg.cleanup.trash_folder = lambda host, peer, tmp: trashed.append(tmp) or True
+        self.addCleanup(setattr, cg.peers, "refresh", real_refresh)
+        self.addCleanup(setattr, cg.cleanup, "trash_folder", real_trash)
+        self.assertEqual(cg.cleanup.retry("sofia", "h"), 0)
+        self.assertEqual(trashed, [])
+        marks["now"] = []
+        self.assertEqual(cg.cleanup.retry("sofia", "h"), 1)
+        self.assertEqual(trashed, ["Downloads/a temp/t-2-mbp"])
+        self.assertEqual(cg.cleanup.read("sofia"), [])
 
     def test_a_cleanup_queue_failure_never_loses_the_job_exit_code(self):
         journey = cg.remote.Journey.__new__(cg.remote.Journey)
@@ -288,6 +338,23 @@ class RemoteJobCase(PeerCase):
         self.wait_until(lambda: os.path.exists(os.path.join(self.rhome, "job-running")))
         return p
 
+
+
+class UnreadableRecord(helpers.GuardCase):
+    def test_a_peer_record_gone_bad_before_execute_is_not_started_not_a_crash(self):
+        old = os.environ.get("CPU_GUARD_HOME")
+        os.environ["CPU_GUARD_HOME"] = self.home
+        self.addCleanup(lambda: os.environ.pop("CPU_GUARD_HOME", None) if old is None else os.environ.update(CPU_GUARD_HOME=old))
+        cg.log.reset_logs()
+        self.addCleanup(cg.log.reset_logs)
+        self.assertEqual(self.cli("link", "add", "sofia", "--host", "h").returncode, 0)
+        os.makedirs(os.path.join(self.home, "peers"), exist_ok=True)
+        with open(os.path.join(self.home, "peers", "sofia.json"), "w") as f:
+            f.write("{broken")
+        granted = {"ticket": "t-1", "remote": {"peer": "sofia", "cores": 1}}
+        with self.assertRaises(cg.remote.NotStarted):
+            cg.remote.execute(granted, ["make", "check"], {"job": None}, "repo", "x", [])
+        self.assertIn("skipped", self.log_text())
 
 
 class Interrupt(RemoteJobCase):
@@ -422,10 +489,54 @@ class Switches(PeerCase):
         self.assertIn(self.rhome, r.stdout.replace("/private", ""))
         hog.terminate()
 
-    def test_enter_has_no_sofia_switch(self):
-        r = self.cli("enter", "--sofia", "yes")
+    def enter_note(self, who, *args, **kw):
+        self.hog()
+        p = self.popen_cli("enter", "--lane", "repo", "--holder", str(self.holder().pid), "--cores", "1", "--who", who, *args, **kw)
+        found = self.wait_until(lambda: [q for q in self.status()["queue"] if q["who"] == who])
+        p.kill()
+        p.wait(timeout=10)
+        return found[0]["offload"]
+
+    def test_enter_takes_the_same_per_job_switch_as_run(self):
+        stay = "this job asked to stay here (--sofia no)"
+        shell = "enter holds a shell: its commands run on this Mac"
+        self.assertEqual(self.enter_note("e0000001", "--sofia", "no"), stay)
+        self.assertEqual(self.enter_note("e0000002", "--sofia", "yes"), shell)
+        self.assertEqual(self.enter_note("e0000003", "--sofia", "auto"), shell)
+        self.assertEqual(self.enter_note("e0000004"), shell)
+        self.assertEqual(self.cli("enter", "--sofia", "maybe").returncode, 2)
+
+    def test_enter_follows_the_lane_override_the_default_and_the_global_switch(self):
+        self.ok("lane", "set", "repo", "--sofia", "no")
+        self.assertEqual(self.enter_note("e0000005", "--sofia", "auto"), "lane repo is set to stay here")
+        self.assertEqual(self.enter_note("e0000006", "--sofia", "yes"), "enter holds a shell: its commands run on this Mac")
+        self.ok("lane", "set", "repo", "--sofia", "yes")
+        self.assertEqual(self.enter_note("e0000007", "--sofia", "no"), "this job asked to stay here (--sofia no)")
+        self.ok("lane", "set", "repo", "--sofia", "auto")
+        self.ok("link", "set-default", "off")
+        self.assertEqual(self.enter_note("e0000008", "--sofia", "auto"), "Sofia is off by default (link set-default off)")
+        self.assertEqual(self.enter_note("e0000009", "--sofia", "yes"), "enter holds a shell: its commands run on this Mac")
+        self.ok("link", "sofia", "off")
+        self.assertEqual(self.enter_note("e000000a", "--sofia", "yes"), "Sofia is switched off (link sofia off)")
+
+    def test_the_environment_switch_is_the_default_for_enter_run_and_the_door(self):
+        self.assertEqual(self.enter_note("e000000b", env={"CPU_GUARD_SOFIA": "no"}), "this job asked to stay here (--sofia no)")
+        self.assertEqual(self.enter_note("e000000c", "--sofia", "yes", env={"CPU_GUARD_SOFIA": "no"}), "enter holds a shell: its commands run on this Mac")
+        r = self.cli("enter", "--sofia", "maybe", env={"CPU_GUARD_SOFIA": "no"})
         self.assertEqual(r.returncode, 2)
-        self.assertIn("unrecognized arguments", r.stderr)
+        self.hog(4)
+        r = self.job(env={"CPU_GUARD_SOFIA": "no"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn(self.rhome, r.stdout)
+
+    def test_a_job_flag_no_beats_a_lane_yes_and_a_lane_no_loses_to_a_job_flag_yes(self):
+        self.ok("lane", "set", "repo", "--sofia", "yes")
+        self.stays_here("--sofia", "no")
+        self.ok("lane", "set", "repo", "--sofia", "no")
+        hog = self.hog()
+        r = self.job("--sofia", "yes")
+        self.assertIn(self.rhome, r.stdout.replace("/private", ""))
+        hog.terminate()
 
     def test_a_job_flag_yes_does_not_force_an_xcode_job_across(self):
         self.hog(4)
@@ -473,6 +584,16 @@ class Door(PeerCase):
 
     def test_builds_the_global_switch_and_other_directories_keep_the_enter_form(self):
         self.assertIn(" enter --holder ", self.door("swift build"))
+        self.env["CPU_GUARD_SOFIA"] = "no"
+        self.assertIn(" enter --holder ", self.door("make check"))
+        self.ok("link", "set-default", "off")
+        self.env["CPU_GUARD_SOFIA"] = "yes"
+        self.assertIn(" run --lane repo ", self.door("make check"))
+        self.env["CPU_GUARD_SOFIA"] = "maybe"
+        self.assertIn(" enter --holder ", self.door("make check"))
+        self.assertIn("CPU_GUARD_SOFIA", self.log_text("door-errors.log"))
+        del self.env["CPU_GUARD_SOFIA"]
+        self.ok("link", "set-default", "on")
         self.assertIn(" enter --holder ", self.door("make check", cwd=self.work))
         self.ok("link", "sofia", "off")
         self.assertIn(" enter --holder ", self.door("make check"))

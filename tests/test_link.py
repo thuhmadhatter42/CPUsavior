@@ -188,6 +188,13 @@ class Cap(unittest.TestCase):
         self.assertEqual(cg.cap.sent_cores(config(), six, 6), 4)
         self.assertIn("4 cores", cg.cap.blocked_by(config(), state(), dict(six, cores_busy=1.0), 5, 2.0))
 
+    def test_one_logical_core_has_a_cap_of_zero_and_blocks(self):
+        one = peer(logical_cpus=1, pool=1, cores_free=1.0, cores_busy=0.0, cores_in_use=0)
+        self.assertEqual(cg.cap.cap_cores(config(), one), 0)
+        self.assertEqual(cg.cap.cores_room(config(), state(), one), 0.0)
+        self.assertEqual(cg.cap.sent_cores(config(), one, 1), 1)
+        self.assertIn("0 cores", cg.cap.blocked_by(config(), state(), one, 1, 1.0))
+
     def test_her_own_work_counts(self):
         busy = peer(cores_busy=15.0)
         self.assertEqual(cg.cap.cores_room(config(), state(), busy), 3.0)

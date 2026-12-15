@@ -1,6 +1,6 @@
 import argparse
 
-from cpuguard import knobs, store
+from cpuguard import knobs, lanes, store
 
 
 def posint(s):
@@ -71,6 +71,12 @@ def mem_arg(s):
     if v <= 0:
         raise argparse.ArgumentTypeError("RAM in GB, more than 0, or auto")
     return v
+
+
+def sofia_mode(text):
+    if text not in lanes.SOFIA_MODES:
+        raise argparse.ArgumentTypeError("yes, no or auto")
+    return text
 
 
 def cap_arg(text):

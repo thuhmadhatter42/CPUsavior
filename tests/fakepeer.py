@@ -25,13 +25,16 @@ def forward(signum, frame):
     os._exit(255)
 for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
     signal.signal(s, forward)
+import re
+found = re.search(r"__CPU_SAVIOR_RC_([0-9a-f]+)=", cmd)
+real = ("__CPU_SAVIOR_RC_" + found.group(1)).encode() if found else None
 running = "run --lane" in cmd
 drop = os.path.exists(os.path.join(home, "drop-sentinel")) and running
 cut = os.path.exists(os.path.join(home, "drop-connection")) and running
 dies = os.path.exists(os.path.join(home, "ssh-dies")) and running
 early = os.path.exists(os.path.join(home, "cut-early")) and running
 for line in child.stdout:
-    if (drop or cut) and line.startswith(b"__CPU_SAVIOR_RC_"):
+    if (drop or cut) and real and line.startswith(real):
         continue
     sys.stdout.buffer.write(line)
     sys.stdout.buffer.flush()

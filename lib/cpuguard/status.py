@@ -117,6 +117,7 @@ def peers_part(ctx):
     link = knobs.link_settings(config)
     return {"peers": [peer_row(config, state, n, l) for n, l in sorted(config["links"].items())],
             "cleanup_pending": sum(cleanup.pending().values()),
+            "cleanup_aged": cleanup.aged(),
             "link": {"enabled": link["enabled"], "default": link["default"], "cap_pct": link["cap_pct"]}}
 
 

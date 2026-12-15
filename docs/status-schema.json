@@ -734,6 +734,20 @@
       "minimum": 0,
       "description": "Remote temp folders not yet cleaned (peers/<name>.cleanup.json)."
     },
+    "cleanup_aged": {
+      "type": "array",
+      "description": "Remote temp folders still waiting after 24 hours: the Mac, the folder, its age in hours and a one-line note.",
+      "items": {
+        "type": "object",
+        "required": ["peer", "tmp", "age_h", "note"],
+        "properties": {
+          "peer": {"type": "string"},
+          "tmp": {"type": "string"},
+          "age_h": {"type": "number", "minimum": 0},
+          "note": {"type": "string"}
+        }
+      }
+    },
     "renice": {
       "type": "string",
       "enum": [

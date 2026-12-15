@@ -47,7 +47,9 @@ class Journey:
         self.assessment = assessment
         self.name = granted["remote"]["peer"]
         self.host = link["host"]
-        self.peer = peers.read(self.name)
+        self.peer = peers.read_safe(self.name)
+        if not self.peer:
+            raise NotStarted("the record of %s is unreadable" % self.name)
         self.tmp = temp_folder(lane, self.ticket)
         self.signum = None
         self.phase = None

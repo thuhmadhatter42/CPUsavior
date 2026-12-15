@@ -145,6 +145,7 @@ must not retry.
   untouched, and this code reads a state file without them. Waiters started by code older than this cannot
   re-exec: they finish under their own rules.
 - **Adopt**: `cpu-guard run --sofia yes|no|auto [--return PATH] -- CMD ...      per job: may it run on Sofia (auto = lane, then default); copy these results back
+cpu-guard enter --sofia yes|no|auto ...                           the same switch on enter: it only sets the note in the line (a shell's commands run here); CPU_GUARD_SOFIA=yes|no|auto sets it for enter, run and the door
 cpu-guard lane set L [--sofia auto|yes|no] [--offload off|tests|all]
 cpu-guard link add NAME --host H | rm NAME | ls | check NAME | refresh [NAME]     linked Macs
 cpu-guard link sofia on|off                                       the global switch
@@ -228,6 +229,7 @@ cpu-guard pool set-memory off|warn|critical                       memory pressur
 cpu-guard pool set-ceiling F                                      most cores running jobs book together, F x pool, 1.0-3.0 (default 2.0)
 cpu-guard pool set-start-fraction F                               share of a job's cores that must be free to start, 0.5-1.0 (default 0.5)
 cpu-guard run --sofia yes|no|auto [--return PATH] -- CMD ...      per job: may it run on Sofia (auto = lane, then default); copy these results back
+cpu-guard enter --sofia yes|no|auto ...                           the same switch on enter: it only sets the note in the line (a shell's commands run here); CPU_GUARD_SOFIA=yes|no|auto sets it for enter, run and the door
 cpu-guard lane set L [--sofia auto|yes|no] [--offload off|tests|all]
 cpu-guard link add NAME --host H | rm NAME | ls | check NAME | refresh [NAME]     linked Macs
 cpu-guard link sofia on|off                                       the global switch
