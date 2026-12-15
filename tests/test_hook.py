@@ -152,13 +152,19 @@ class Fixtures(DoorCase):
         for cmd in ("playwright --config test install", "playwright --config x install chromium", "npx playwright --grep test show-report"):
             self.passes(cmd)
 
-    def test_yarn_since_takes_an_optional_value(self):
-        for cmd in ("yarn workspaces foreach --since main run build", "yarn workspaces foreach --since run build",
-                    "yarn workspaces foreach --since=main run build", "yarn workspaces foreach --since main exec tsc",
-                    "yarn workspaces foreach --since exec tsc"):
+    def test_prefix_wrappers_go_through_the_one_reader(self):
+        for cmd in ("nice -n 5 make", "nice -5 make", "env -u X FOO=1 make", "env -i FOO=1 BAR=2 make", "caffeinate -t 60 -i make",
+                    "caffeinate -i -w 5 make", "arch -arm64 make", "timeout -k 5 -s KILL 100 make", "gtimeout --signal=KILL 60 make",
+                    "timeout 1.5m make", "time -p make", "command make", "nohup make", "xcrun -sdk macosx xcodebuild -scheme X",
+                    "xcrun --toolchain x xcodebuild", "nice -n 5 env FOO=1 timeout 10 caffeinate -i make", "FOO=1 BAR=2 make"):
             self.gated(cmd)
-        self.passes("yarn workspaces foreach --since main run test")
-        self.passes("yarn workspaces foreach --since run test")
+        for cmd in ("nice -n 5 echo make", "env -u make echo hi", "timeout 100 echo make", "caffeinate -t make echo hi"):
+            self.passes(cmd)
+
+    def test_yarn_since_value_is_not_the_subcommand(self):
+        for cmd in ("yarn workspaces foreach --since main run build", "yarn workspaces foreach --since main exec tsc",
+                    "yarn workspaces foreach --since main tsc", "yarn workspaces foreach --since main build"):
+            self.gated(cmd)
 
     def test_python_flags_go_through_the_one_reader(self):
         rs = "~/.claude/skills/real-search/scripts"

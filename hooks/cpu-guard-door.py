@@ -246,7 +246,13 @@ VALUE_FLAGS["playwright"] = ("-c", "--config", "--project", "--reporter", "--add
                              "--repeat-each", "--max-failures", "--tsconfig", "--trace", "--ui-host", "--ui-port",
                              "--test-list", "--test-list-invert", "--last-failed-file", "--update-source-method", "--run-agents")
 INLINE_FLAGS = {"node": NODE_INLINE, "nodejs": NODE_INLINE, "python": ("-m", "-c")}
-FOREACH_SUBCOMMANDS = ("run", "exec", "node", "install", "add", "remove", "up", "pack", "info", "version", "npm", "dlx")
+VALUE_FLAGS["nice"] = ("-n",)
+VALUE_FLAGS["env"] = ("-u", "-S", "-C", "-P")
+VALUE_FLAGS["caffeinate"] = ("-t", "-w")
+VALUE_FLAGS["timeout"] = VALUE_FLAGS["gtimeout"] = ("-k", "-s", "--kill-after", "--signal")
+VALUE_FLAGS["xcrun"] = ("-sdk", "--sdk", "-toolchain", "--toolchain")
+WRAPPERS = FLAG_SKIP + ("nice", "env", "caffeinate", "arch", "timeout", "gtimeout", "xcrun")
+WRAPPER_POSITIONAL = {"timeout": TIMEOUT_DUR, "gtimeout": TIMEOUT_DUR}
 FOREACH_VALUE_FLAGS = ("--include", "--exclude", "--from", "-j", "--jobs")
 RUNNER_WORDS = ("exec", "dlx", "x", "run")
 NODE_EXT = (".js", ".mjs", ".cjs")
@@ -274,41 +280,11 @@ def strip_prefix(seg):
             i += 1
         elif v in SKIP_KW:
             i += 1
-        elif v in FLAG_SKIP:
-            i += 1
-            while i < n and seg[i].val.startswith("-"):
+        elif v in WRAPPERS:
+            k, _ = _arg_start(v, [t.val for t in seg[i + 1:]], assigns=env if v == "env" else None)
+            i += 1 + k
+            if v in WRAPPER_POSITIONAL and i < n and WRAPPER_POSITIONAL[v].match(seg[i].val):
                 i += 1
-        elif v == "nice":
-            i += 1
-            if i < n and seg[i].val == "-n":
-                i += 2
-            elif i < n and re.match(r"^-\d+$", seg[i].val):
-                i += 1
-        elif v == "env":
-            i += 1
-            while i < n and (ASSIGN.match(seg[i].val) or seg[i].val.startswith("-")):
-                m = ASSIGN.match(seg[i].val)
-                if m:
-                    env[m.group(1)] = m.group(2)
-                i += 2 if seg[i].val in ("-u", "-S", "-C", "-P") else 1
-        elif v == "caffeinate":
-            i += 1
-            while i < n and seg[i].val.startswith("-"):
-                i += 2 if seg[i].val in ("-t", "-w") else 1
-        elif v == "arch":
-            i += 1
-            while i < n and seg[i].val.startswith("-"):
-                i += 1
-        elif v in ("timeout", "gtimeout"):
-            i += 1
-            while i < n and seg[i].val.startswith("-"):
-                i += 2 if seg[i].val in ("-k", "-s", "--kill-after", "--signal") else 1
-            if i < n and TIMEOUT_DUR.match(seg[i].val):
-                i += 1
-        elif v == "xcrun":
-            i += 1
-            while i < n and seg[i].val.startswith("-"):
-                i += 2 if seg[i].val in ("-sdk", "--sdk", "-toolchain", "--toolchain") else 1
         else:
             break
     return i, env
@@ -321,7 +297,7 @@ def _in_real_search(path, cwd):
     return len(parts) == 1 and bool(cwd) and "real-search" in cwd.split("/")
 
 
-def _arg_start(name, args, words=()):
+def _arg_start(name, args, words=(), assigns=None):
     key = "python" if PYTHON.match(name) else name
     valued = VALUE_FLAGS.get(key, ())
     inline_flags = INLINE_FLAGS.get(key, ())
@@ -341,8 +317,12 @@ def _arg_start(name, args, words=()):
                 valued = valued + FOREACH_VALUE_FLAGS
         elif foreach and a == "--since":
             k += 1
-            if k < len(args) and not args[k].startswith("-") and args[k] not in FOREACH_SUBCOMMANDS:
+            if k < len(args) and not args[k].startswith("-"):
                 k += 1
+        elif assigns is not None and ASSIGN.match(a):
+            m = ASSIGN.match(a)
+            assigns[m.group(1)] = m.group(2)
+            k += 1
         elif a.startswith("-") or a in words:
             inline = inline or (key in NODES and a.startswith(("--eval=", "--print="))) \
                 or (key == "python" and not a.startswith("--") and a[:2] in inline_flags)
