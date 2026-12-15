@@ -45,6 +45,13 @@ enum RingMotion {
     }
 }
 
+@MainActor
+final class RingClock: ObservableObject {
+    static let shared = RingClock()
+    static let framesPerSecond = 30.0
+    @Published var live = false
+}
+
 struct ActivityRing: View {
     static let footprint: CGFloat = 7
     static let diameter: CGFloat = 12
@@ -55,10 +62,11 @@ struct ActivityRing: View {
     var frozenAt: Double?
     @Environment(\.accent) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var clock = RingClock.shared
 
     var body: some View {
-        let moves = !reduceMotion && state != .idle && frozenAt == nil
-        TimelineView(.animation(minimumInterval: nil, paused: !moves)) { context in
+        let moves = !reduceMotion && state != .idle && frozenAt == nil && clock.live
+        TimelineView(.animation(minimumInterval: 1 / RingClock.framesPerSecond, paused: !moves)) { context in
             Face(state: state, color: theme.color, moves: !reduceMotion,
                  seconds: frozenAt ?? context.date.timeIntervalSinceReferenceDate)
         }

@@ -75,7 +75,12 @@ final class NamedPresets: ObservableObject {
             await s.restore(CustomizeEntry.Preset(fields: a.fields, order: a.order))
         }
         if p.accent.count == 3 { accent.set(Accent(p.accent[0], p.accent[1], p.accent[2])) }
-        for r in Ring.allCases { if let t = p.tints[r.rawValue].flatMap(RingTint.init(rawValue:)) { prefs.setTint(r, t) } }
+        for r in Ring.allCases {
+            guard let raw = p.tints[r.rawValue] else { continue }
+            if let t = RingTint(rawValue: raw) { prefs.setTint(r, t) } else {
+                AppLog.shared.error("presets", "preset '\(name)': saved tint '\(raw)' for \(r.rawValue) no longer exists, left at \(prefs.tint(r).rawValue)")
+            }
+        }
         prefs.setRefresh(p.refreshSeconds)
         problem = nil
         AppLog.shared.info("presets", "loaded '\(name)'")

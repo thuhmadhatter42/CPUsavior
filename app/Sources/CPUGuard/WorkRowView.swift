@@ -160,7 +160,7 @@ struct WaitingSubRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            ActivityRing(state: .needsYou).frame(width: 4, alignment: .leading)
+            ActivityRing(state: .needsYou).frame(width: 12).padding(.leading, -4)
             WhyLabel(job: job, reason: reason)
             if showsLabel && !job.label.isEmpty { Fact(text: job.label, mono: false) }
             Spacer(minLength: 4)
