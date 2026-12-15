@@ -3,7 +3,7 @@ import os
 from cpuguard import home
 
 
-KINDS = ("lock", "fifo", "pids", "gather", "out")
+KINDS = ("lock", "fifo", "pids", "gather", "make")
 
 
 def directory():

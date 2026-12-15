@@ -487,13 +487,13 @@ def _classify_builtin(seg, i, cwd=""):
 JOBS_TXT = '"$CPU_GUARD_JOBS"'
 
 
-def build_edits(seg, hit):
+def build_edits(seg, hit, cwd):
     kind, tool, sub = hit.kind, hit.tool, hit.sub
     edits = []
     if kind in ("browser", "custom") or tool is None:
         return edits
     grants = cli_module().grants
-    inject = grants.grant_flags(kind, grants.version_of(kind, seg[tool].val), JOBS_TXT)
+    inject = grants.grant_flags(kind, grants.version_of(kind, seg[tool].val, cwd), JOBS_TXT)
     found = False
     k = tool + 1
     while k < len(seg):
@@ -681,10 +681,9 @@ def run():
     try:
         cli = cli_module()
 
-        cwd = data.get("cwd") or os.getcwd()
-        start_cwd = cwd
+        session_cwd = data.get("cwd") or os.getcwd()
         si, hit, env = hits[0]
-        cwd = effective_cwd(segs, si, cwd)
+        cwd = effective_cwd(segs, si, session_cwd)
         lane = cli.lanes.resolve_lane(env.get("CPU_GUARD_LANE"), cwd)
         who = str(data.get("session_id") or "")[:8]
         label = (ti.get("description") or "").strip()
@@ -695,7 +694,7 @@ def run():
 
         edits = []
         for hsi, h, _ in hits:
-            edits.extend(build_edits(segs[hsi], h))
+            edits.extend(build_edits(segs[hsi], h, effective_cwd(segs, hsi, session_cwd)))
         rewritten = apply_edits(cmd, edits)
 
         try:
@@ -706,7 +705,7 @@ def run():
 
         sizes = size_flags(line, hit.kind)
         try:
-            to_peer = cli.offload.door_wants_run(lane, cmd, start_cwd)
+            to_peer = cli.offload.door_wants_run(lane, cmd, session_cwd)
         except Exception as e:
             door_error("door: could not check the linked Mac (%s: %s); gated for this Mac" % (type(e).__name__, e))
             to_peer = False

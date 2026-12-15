@@ -59,3 +59,7 @@ def info(msg):
 
 def error(msg):
     _log("error", msg)
+
+
+def warn(msg):
+    _log("warning", msg)

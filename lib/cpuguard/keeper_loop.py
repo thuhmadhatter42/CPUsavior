@@ -27,7 +27,7 @@ def degrade(ticket, why):
         if run is not None and run.get("keeper"):
             run["keeper"] = dict(run["keeper"], mode="polling", why=why)
             store.atomic_write(home.path_of("state.json"), state)
-    log.error("keeper for %s fell back to polling: %s" % (ticket, why))
+    log.warn("keeper for %s fell back to polling: %s" % (ticket, why))
 
 
 def sample(ticket, prev):
@@ -107,7 +107,7 @@ def serve(ticket):
             slotfiles.remove(ticket)
             return
         try:
-            fifo_fd, fifo = jobserver.create(ticket, run["cores"])
+            fifo_fd, fifo = jobserver.create(ticket, run["cores"], bool(run.pop("fifo_before", None)))
         except OSError as e:
             log.error("jobserver FIFO for %s not made: %s" % (ticket, e))
             fifo_fd, fifo = None, None
@@ -115,7 +115,8 @@ def serve(ticket):
                          "mode": "polling" if why else "event", "why": why}
         store.atomic_write(home.path_of("state.json"), state)
         watched = set(run["pids"]) | keeper.read_pids(ticket)
-    log.info("keeper %s pid=%d mode=%s watching %s" % (ticket, os.getpid(), "polling" if why else "event", sorted(watched)))
+    say_started = log.warn if why else log.info
+    say_started("keeper %s pid=%d mode=%s watching %s%s" % (ticket, os.getpid(), "polling" if why else "event", sorted(watched), " (kqueue unavailable: %s)" % why if why else ""))
     exited = None
     if not why:
         try:
