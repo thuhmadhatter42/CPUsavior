@@ -115,6 +115,7 @@ class GuardCase(unittest.TestCase):
         self.env["CPU_GUARD_FAKE_LOAD"] = "0"
         self.env["CPU_GUARD_FAKE_CPU"] = "0,0,100"
         self.env["CPU_GUARD_FAKE_MEMORY"] = "1"
+        self.env["CPU_GUARD_FAKE_MEM_AVAIL"] = "500"
         self.env["PATH"] = py_bin_dir() + os.pathsep + self.env.get("PATH", "")
         self.env["HOME"] = os.environ.get("HOME", "")
         self.procs = []
@@ -201,6 +202,6 @@ def ps_field(pid, field):
     return r.stdout.strip()
 
 
-def pick_head(cg, config, state, pool, busy=None, level=None, free=None):
-    head, why, _ = cg.admission.line_head(config, state, pool, busy, level, free)
+def pick_head(cg, config, state, pool, busy=None, level=None, free=None, mem=None):
+    head, why, _ = cg.admission.line_head(config, state, pool, busy, level, free, mem)
     return None if why else head

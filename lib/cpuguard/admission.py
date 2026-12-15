@@ -2,52 +2,282 @@ import collections
 import math
 import time
 
-from cpuguard import knobs, lanes, machine, say, store, sweep
+from cpuguard import history, knobs, lanes, machine, say, store, sweep
 
 
 RAMP_S = 30
 IDLE_TAU_S = 6.0
+HEAD_GRACE_S = 10.0
+STRIKE_RUNS = 10
+BACKFILL_WHY = ("ceiling", "cores", "ram")
 
 
-class View(collections.namedtuple("View", "pool booked ceiling cores_free idle running busy level mem_free_gb")):
-    def take(self, cores):
-        return self._replace(booked=self.booked + cores, cores_free=self.cores_free - cores, running=self.running + 1)
+Mem = collections.namedtuple("Mem", "free learned cap")
+
+
+class View(collections.namedtuple("View", "pool booked ceiling cores_free idle running busy level mem_free_gb mem_avail_gb mem_reserve_gb mem_total_gb learned")):
+    def mem_with(self, free):
+        if free is None:
+            return None
+        return Mem(free, self.learned, max(0.5, self.mem_total_gb - self.mem_reserve_gb))
+
+    @property
+    def mem(self):
+        return self.mem_with(self.mem_free_gb)
+
+    def take(self, cores, mem_gb=0.0):
+        free = None if self.mem_free_gb is None else self.mem_free_gb - mem_gb
+        return self._replace(booked=self.booked + cores, cores_free=self.cores_free - cores, running=self.running + 1, mem_free_gb=free)
 
     def give(self, run):
-        return self._replace(booked=self.booked - run["cores"], cores_free=self.cores_free + run["cores"], running=self.running - 1)
+        free = None if self.mem_free_gb is None else self.mem_free_gb + returned(run)
+        return self._replace(booked=self.booked - run["cores"], cores_free=self.cores_free + run["cores"], running=self.running - 1, mem_free_gb=free)
 
 
-Decision = collections.namedtuple("Decision", "admit how head head_why places view")
+Decision = collections.namedtuple("Decision", "admit how head head_why places view rule est_end delayed_s change")
+Pick = collections.namedtuple("Pick", "entry rule est_end")
+Shadow = collections.namedtuple("Shadow", "at known running free mem_free")
+
+
+def charge(run):
+    declared = run.get("mem_need")
+    if declared is None:
+        declared = knobs.MEM_PER_CORE_DEFAULT * run["cores"]
+    return max(declared, knobs.MEM_PEAK_MARGIN * (run.get("mem_peak") or 0.0))
+
+
+def returned(run):
+    return max(charge(run), run.get("mem_now") or 0.0)
+
+
+def headroom(run):
+    return max(0.0, charge(run) - (run.get("mem_now") or 0.0))
+
+
+def smooth_mem(state, avail, now):
+    prev = state.get("mem_avail")
+    if prev is None or now < prev["at"]:
+        return avail
+    a = 1.0 - math.exp(-(now - prev["at"]) / knobs.MEM_AVAIL_TAU_S)
+    return prev["gb"] + a * (avail - prev["gb"])
 
 
 def view(config, state, readings, now):
     pool = knobs.pool_size(config)
     idle = smooth_idle(state, readings["cpu"], now)
+    avail = readings.get("avail_gb")
+    free = avail_now = reserve = total = None
+    learned = {}
+    if avail is not None:
+        avail_now = smooth_mem(state, avail, now)
+        reserve = knobs.mem_reserve_gb(config)
+        total = machine.ram_gb()
+        free = avail_now - reserve - sum(headroom(r) for r in state["running"])
+        learned = history.learned_mem(readings.get("history", []))
     return View(pool=pool, booked=booked(state), ceiling=ceiling(config, pool), cores_free=free_cores(config, state, idle, now), idle=idle,
-                running=len(state["running"]), busy=machine.cpu_busy(readings["cpu"]), level=readings["level"], mem_free_gb=None)
+                running=len(state["running"]), busy=machine.cpu_busy(readings["cpu"]), level=readings["level"], mem_free_gb=free,
+                mem_avail_gb=avail_now, mem_reserve_gb=reserve, mem_total_gb=total, learned=learned)
+
+
+def mem_need(config, entry, cores, mem):
+    asked = entry.get("mem_asked")
+    lane_gb = lanes.lane_mem(config, entry["lane"])
+    learned = mem.learned.get(history.key_of(entry["lane"], entry.get("kind")))
+    if asked:
+        gb, source = asked, "asked"
+    elif lane_gb:
+        gb, source = lane_gb, "lane"
+    elif learned:
+        gb, source = learned, "learned"
+    else:
+        gb, source = knobs.MEM_PER_CORE_DEFAULT * cores, "default"
+    return min(gb, mem.cap), source
 
 
 def decide(config, state, readings, ticket):
     now = readings["now"]
     v = view(config, state, readings, now)
-    head, head_why, _ = line_head(config, state, v.pool, v.busy, v.level, v.cores_free)
+    hist = readings.get("history", [])
+    head, head_why, _ = line_head(config, state, v.pool, v.busy, v.level, v.cores_free, v.mem)
     mine = [q for q in state["queue"] if q["ticket"] == ticket][0]
-    go = head is not None and head_why is None and head["ticket"] == ticket and not paced(state, now, readings["tick"])
-    place = line_place(config, state, mine, v.pool, v.busy, v.level, v.cores_free)
-    return Decision(admit=ticket if go else None, how="head" if go else None, head=head, head_why=head_why, places={ticket: place}, view=v)
+    ready = head is not None and head_why is None
+    blocked = head is not None and head_why in BACKFILL_WHY
+    change = {"notes": [], "struck": [], "head_ready": head_ready_after(state, head if ready else None, now)}
+    delay = state.get("backfill_delay")
+    if delay and (head is None or delay["head"] != head["ticket"]):
+        change["backfill_delay"] = None
+    pick = None
+    if ready and head["ticket"] == ticket:
+        pick = Pick(head, None, None)
+    elif ready and head_stalled(change["head_ready"], now):
+        pick = first_fit_after(config, state, v, head)
+        if not change["head_ready"]["told"]:
+            change["head_ready"] = dict(change["head_ready"], told=True)
+            change["notes"].append("passed over %s lane=%s: ready for %.0fs and has not taken its slot (a waiter from before an install?); the next ready job may go" % (
+                head["ticket"], head["lane"], now - change["head_ready"]["since"]))
+    elif blocked and knobs.backfill_mode(config) != "off":
+        pick, new_delay, change["struck"] = backfill_pick(config, state, v, head, hist, now)
+        change["backfill_delay"] = new_delay
+        if new_delay and new_delay != delay:
+            change["notes"].append("backfill holds the head %s lane=%s: no more backfill until it is in" % (head["ticket"], head["lane"]))
+    go = pick is not None and pick.entry["ticket"] == ticket and not paced(state, now, readings["tick"])
+    how = None if not go else ("backfill" if pick.rule else "head")
+    place = line_place(config, state, mine, v.pool, v.busy, v.level, v.cores_free, v.mem)
+    delayed = (now - delay["since"]) if go and delay and delay["head"] == ticket else 0.0
+    return Decision(admit=ticket if go else None, how=how, head=head, head_why=head_why, places={ticket: place}, view=v,
+                    rule=pick.rule if go else None, est_end=pick.est_end if go else None, delayed_s=delayed, change=change)
 
 
-def preview(lane):
+def head_ready_after(state, head, now):
+    if head is None:
+        return None
+    prev = state.get("head_ready")
+    if prev and prev["ticket"] == head["ticket"]:
+        return prev
+    return {"ticket": head["ticket"], "since": now, "told": False}
+
+
+def head_stalled(ready, now):
+    return ready is not None and now - ready["since"] >= HEAD_GRACE_S
+
+
+def candidates_after(config, state, head):
+    order = service_order(config, state["queue"])
+    later = order[[e["ticket"] for e in order].index(head["ticket"]) + 1:]
+    return [e for e in later if lanes.lane_cfg(config, e["lane"])["door"] != "closed"]
+
+
+def first_fit_after(config, state, v, head):
+    for e in candidates_after(config, state, head):
+        if blocked_by(config, state, e, v.pool, v.busy, v.level, v.cores_free, v.mem) is None:
+            return Pick(e, None, None)
+    return None
+
+
+def settle(state, decision, now):
+    change = decision.change
+    state["head_ready"] = change["head_ready"]
+    if "backfill_delay" in change:
+        state["backfill_delay"] = change["backfill_delay"]
+    strikes = dict(state.get("backfill_strikes") or {})
+    for r in state["running"]:
+        if r["ticket"] in change["struck"]:
+            r["struck"] = True
+            strikes[history.key_of(r["lane"], r.get("kind"))] = STRIKE_RUNS
+    if decision.admit:
+        entry = [q for q in state["queue"] if q["ticket"] == decision.admit][0]
+        key = history.key_of(entry["lane"], entry.get("kind"))
+        if key in strikes:
+            strikes[key] -= 1
+            if strikes[key] <= 0:
+                del strikes[key]
+        if (state.get("backfill_delay") or {}).get("head") == decision.admit:
+            state["backfill_delay"] = None
+        state["head_ready"] = None
+    state["backfill_strikes"] = strikes
+    return change["notes"]
+
+
+def end_estimate(rows, run, which, now):
+    est = history.estimates(rows, run["lane"], run.get("kind"))
+    if est is None:
+        return None
+    return max(now, run["since_ts"] + est[which])
+
+
+def shadow(config, state, v, head, rows, now, which):
+    remaining = sorted(state["running"], key=lambda r: (end_estimate(rows, r, which, now) or now, r["since_ts"]))
+    free, mem_free, at, known = v.cores_free, v.mem_free_gb, now, True
+    while remaining and blocked_by(config, dict(state, running=remaining), head, v.pool, None, None, free, v.mem_with(mem_free)) is not None:
+        r = remaining.pop(0)
+        end = end_estimate(rows, r, which, now)
+        known = known and end is not None
+        at = max(at, end or now)
+        free += r["cores"]
+        if mem_free is not None:
+            mem_free += returned(r)
+    return Shadow(at, known, remaining, free, mem_free)
+
+
+def fits_beside(config, state, v, head, sh, extra):
+    cores = need(config, extra, v.pool)
+    mem_free = sh.mem_free
+    gb = 0.0
+    if mem_free is not None:
+        gb = mem_need(config, extra, cores, v.mem)[0]
+        mem_free -= gb
+    run = {"ticket": extra["ticket"], "lane": extra["lane"], "cores": cores, "pids": [1], "seq": extra["seq"], "since_ts": 0.0, "mem_need": gb}
+    return blocked_by(config, dict(state, running=sh.running + [run]), head, v.pool, None, None, sh.free - cores, v.mem_with(mem_free)) is None
+
+
+def holds_head(config, state, v, head):
+    backfilled = [r for r in state["running"] if r.get("how") == "backfill"]
+    if not backfilled:
+        return False
+    free = v.cores_free + sum(r["cores"] for r in backfilled)
+    mem_free = None if v.mem_free_gb is None else v.mem_free_gb + sum(returned(r) for r in backfilled)
+    rest = [r for r in state["running"] if r.get("how") != "backfill"]
+    return blocked_by(config, dict(state, running=rest), head, v.pool, None, None, free, v.mem_with(mem_free)) is None
+
+
+def overran(state, now):
+    return [r["ticket"] for r in state["running"] if r.get("rule") == "a" and not r.get("struck") and r.get("est_end") is not None and now > r["est_end"]]
+
+
+def backfill_pick(config, state, v, head, rows, now):
+    struck = overran(state, now)
+    delay = state.get("backfill_delay")
+    if delay and delay["head"] == head["ticket"]:
+        return None, delay, struck
+    if holds_head(config, state, v, head):
+        return None, {"head": head["ticket"], "since": now}, struck
+    easy = knobs.backfill_mode(config) == "easy"
+    strikes = state.get("backfill_strikes") or {}
+    sh = shadow(config, state, v, head, rows, now, "low")
+    for c in candidates_after(config, state, head):
+        if blocked_by(config, state, c, v.pool, v.busy, v.level, v.cores_free, v.mem) is not None:
+            continue
+        if fits_beside(config, state, v, head, sh, c):
+            return Pick(c, "b", None), None, struck
+        est = history.estimates(rows, c["lane"], c.get("kind"))
+        if easy and est is not None and not strikes.get(history.key_of(c["lane"], c.get("kind"))) and now + est["high"] <= sh.at:
+            return Pick(c, "a", now + est["high"]), None, struck
+    return None, None, struck
+
+
+def head_eta(config, state, v, head, rows, now):
+    if head is None or not state["running"]:
+        return None
+    sh = shadow(config, state, v, head, rows, now, "mid")
+    return sh.at if sh.known else None
+
+
+def beside_notes(config, state, v, head, rows, now):
+    notes = {}
+    if head is None or knobs.backfill_mode(config) == "off":
+        return notes
+    pick = backfill_pick(config, state, v, head, rows, now)[0]
+    for c in candidates_after(config, state, head):
+        if blocked_by(config, state, c, v.pool, v.busy, v.level, v.cores_free, v.mem) is None:
+            notes[c["ticket"]] = "beside" if pick is not None and pick.entry["ticket"] == c["ticket"] else "would hold %s" % head["ticket"]
+    return notes
+
+
+def preview(lane, kind=None):
     config = store.load_config(heal=False)
     state = store.load_state(heal=False)
     sweep.reap(state, quiet=True)
-    pool = knobs.pool_size(config)
-    reading = machine.cpu_reading()
     now = time.time()
-    free = free_cores(config, state, smooth_idle(state, reading, now), now)
-    probe = {"ticket": "~new", "seq": 10 ** 12, "lane": lane}
-    place = line_place(config, state, probe, pool, machine.cpu_busy(reading), knobs.gate_memory(config), free)
-    return {"place": place, "running": len(state["running"])}
+    readings = {"cpu": machine.cpu_reading(), "level": knobs.gate_memory(config), "now": now, "tick": 0.0, "avail_gb": machine.mem_avail_gb(), "history": history.load()}
+    v = view(config, state, readings, now)
+    probe = {"ticket": "~new", "seq": 10 ** 12, "lane": lane, "kind": kind}
+    place = line_place(config, state, probe, v.pool, v.busy, v.level, v.cores_free, v.mem)
+    with_probe = dict(state, queue=state["queue"] + [probe])
+    head, head_why, _ = line_head(config, with_probe, v.pool, v.busy, v.level, v.cores_free, v.mem)
+    beside = False
+    if head is not None and head is not probe and head_why in BACKFILL_WHY:
+        beside = beside_notes(config, with_probe, v, head, readings["history"], now).get("~new") == "beside"
+    return {"place": place, "running": len(state["running"]), "beside": beside}
 
 
 def need(config, entry, pool):
@@ -94,7 +324,7 @@ def paced(state, now, tick):
     return 0 <= now - state.get("last_admit_ts", 0) < tick
 
 
-def blocked_by(config, state, entry, pool, busy=None, level=None, free=None):
+def blocked_by(config, state, entry, pool, busy=None, level=None, free=None, mem=None):
     if lanes.lane_cfg(config, entry["lane"])["door"] == "closed":
         return "door closed"
     if not state["running"]:
@@ -104,6 +334,8 @@ def blocked_by(config, state, entry, pool, busy=None, level=None, free=None):
         return "ceiling"
     if free is not None and cores * knobs.start_fraction(config) > free:
         return "cores"
+    if mem is not None and mem_need(config, entry, cores, mem)[0] > mem.free:
+        return "ram"
     limit = knobs.busy_limit(config)
     if limit is not None and busy is not None and busy >= limit:
         return "load"
@@ -112,23 +344,24 @@ def blocked_by(config, state, entry, pool, busy=None, level=None, free=None):
     return None
 
 
-def line_head(config, state, pool, busy=None, level=None, free=None):
+def line_head(config, state, pool, busy=None, level=None, free=None, mem=None):
     for pos, e in enumerate(service_order(config, state["queue"]), 1):
-        why = blocked_by(config, state, e, pool, busy, level, free)
+        why = blocked_by(config, state, e, pool, busy, level, free, mem)
         if why != "door closed":
             return e, why, pos
     return None, None, None
 
 
-def wait_reasons(config, state, pool, busy=None, level=None, free=None):
-    head, head_why, head_pos = line_head(config, state, pool, busy, level, free)
+def wait_reasons(config, state, pool, busy=None, level=None, free=None, mem=None):
+    head, head_why, head_pos = line_head(config, state, pool, busy, level, free, mem)
     out = {}
     for e in service_order(config, state["queue"]):
         cores = need(config, e, pool)
-        own = blocked_by(config, state, e, pool, busy, level, free)
+        own = blocked_by(config, state, e, pool, busy, level, free, mem)
         if own == "door closed" or e is head:
             behind = None
-            text = say.wait_text(own, cores, free, busy, knobs.busy_limit(config), level, knobs.start_fraction(config))
+            gb = None if mem is None else mem_need(config, e, cores, mem)[0]
+            text = say.wait_text(own, cores, free, busy, knobs.busy_limit(config), level, knobs.start_fraction(config), gb, None if mem is None else mem.free)
         else:
             behind = head["ticket"]
             text = "behind %s (%s, #%d)" % (head["lane"], behind, head_pos)
@@ -137,9 +370,14 @@ def wait_reasons(config, state, pool, busy=None, level=None, free=None):
     return out
 
 
-def line_place(config, state, entry, pool, busy=None, level=None, free=None):
+def mem_needs(config, state, pool, mem):
+    return dict((e["ticket"], round(mem_need(config, e, need(config, e, pool), mem)[0], 2)) for e in state["queue"])
+
+
+def line_place(config, state, entry, pool, busy=None, level=None, free=None, mem=None):
     queue = [q for q in state["queue"] if q["ticket"] != entry["ticket"]] + [entry]
     order = [e for e in service_order(config, queue) if e is entry or lanes.lane_cfg(config, e["lane"])["door"] != "closed"]
     ahead = order[:[i for i, e in enumerate(order) if e is entry][0]]
-    wait = wait_reasons(config, dict(state, queue=queue), pool, busy, level, free)[entry["ticket"]]
-    return {"position": len(ahead) + 1, "ahead": ahead, "needs": wait["needs"], "free": free, "wait": wait}
+    wait = wait_reasons(config, dict(state, queue=queue), pool, busy, level, free, mem)[entry["ticket"]]
+    gb = None if mem is None else mem_need(config, entry, wait["needs"], mem)[0]
+    return {"position": len(ahead) + 1, "ahead": ahead, "needs": wait["needs"], "free": free, "wait": wait, "mem_needs": gb}

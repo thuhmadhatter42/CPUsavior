@@ -10,6 +10,10 @@ CEILING_FACTOR_DEFAULT = 2.0
 CEILING_FACTOR_RANGE = (1.0, 3.0)
 MEMORY_HOLD_AT = {"warn": 2, "critical": 4}
 MEM_RESERVE_DEFAULT = None
+MEM_RESERVE_SHARE = 0.25
+MEM_PER_CORE_DEFAULT = 2.0
+MEM_AVAIL_TAU_S = 6.0
+MEM_PEAK_MARGIN = 1.2
 BACKFILL_MODES = ("off", "safe", "easy")
 BACKFILL_DEFAULT = "safe"
 RENICE_DEFAULT = {"mode": "on", "cores": 0.8, "after_s": 60}
@@ -71,3 +75,12 @@ def busy_limit(config):
 
 def gate_memory(config):
     return None if memory_gate_mode(config) == "off" else machine.memory_reading()["level"]
+
+
+def mem_reserve_gb(config):
+    set_by_hand = config.get("mem_reserve_gb")
+    return machine.ram_gb() * MEM_RESERVE_SHARE if set_by_hand is None else set_by_hand
+
+
+def backfill_mode(config):
+    return config.get("backfill", BACKFILL_DEFAULT)

@@ -1,7 +1,7 @@
 import argparse
 import sys
 
-from cpuguard import admission, errors, home, knobs, lanes, log, machine, procs, proctable, reload, rules, say, slots, status, store, usage
+from cpuguard import admission, errors, history, home, knobs, lanes, log, machine, procs, proctable, reload, rules, say, slots, status, store, usage
 from cpuguard.cmd import adopt as cmd_adopt
 from cpuguard.cmd import enter as cmd_enter
 from cpuguard.cmd import lane as cmd_lane

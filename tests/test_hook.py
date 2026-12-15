@@ -42,7 +42,7 @@ class DoorCase(GuardCase):
         self.assertLess(r.elapsed, 1.0, "the door must finish in under a second")
         reason = h["permissionDecisionReason"]
         line = reason.split("\n", 1)[1]
-        self.assertTrue(line.startswith('eval "$('), line)
+        self.assertTrue(line.startswith('__cg=$('), line)
         self.assertIn(" enter --holder $$ --lane ", line)
         return line, h
 
@@ -75,12 +75,12 @@ class Fixtures(DoorCase):
                     "playwright pdf https://x.org out.pdf", "playwright open https://x.org",
                     "pnpm exec playwright test", "node scripts/puppeteer-shot.js", "node /x/playwright/run.mjs"):
             line, _ = self.gated(cmd)
-            self.assertTrue(line.split(")\" && ", 1)[1].startswith(cmd.split(" && ")[0]) or " && " in cmd, line)
+            self.assertTrue(line.split("; fi && ", 1)[1].startswith(cmd.split(" && ")[0]) or " && " in cmd, line)
         line, _ = self.gated(incident + " --max 1200")
         self.assertTrue(line.endswith(incident + " --max 1200"), line)
         line, _ = self.gated("npx playwright test -j 4")
         self.assertTrue(line.endswith("npx playwright test -j 4"), line)
-        self.assertNotIn("CPU_GUARD_JOBS", line.split(")\" && ", 1)[1])
+        self.assertNotIn("CPU_GUARD_JOBS", line.split("; fi && ", 1)[1])
 
     def test_browser_look_alikes_pass(self):
         rs = "~/.claude/skills/real-search/scripts"
@@ -146,14 +146,14 @@ class Fixtures(DoorCase):
                 self.assertIn(m, line, "%r -> %s" % (cmd, line))
             for m in must_not:
                 self.assertNotIn(m, line.split("&& ", 1)[1], "%r -> %s" % (cmd, line))
-            self.assertTrue(line.split(")\" && ", 1)[1].strip(), line)
+            self.assertTrue(line.split("; fi && ", 1)[1].strip(), line)
 
     def test_a_command_inside_sh_c_is_gated_by_its_own_kind_and_left_as_typed(self):
         for cmd in ('bash -c "make -j8 all"', "sh -c 'cd x && make'", 'bash -lc "xcodebuild -scheme X build"',
                     'zsh -o pipefail -c "swift build"', 'nohup bash -c "ninja" > log 2>&1', '/bin/bash -c "./build-app.sh"',
                     "bash -c \"sh -c 'cargo build'\""):
             line, _ = self.gated(cmd)
-            self.assertTrue(line.endswith(")\" && " + cmd), line)
+            self.assertTrue(line.endswith("; fi && " + cmd), line)
         for cmd in ('bash -c "echo make"', "bash -c 'ls -la'", "sh -c \"git commit -m 'run make'\"", "bash -x deploy.sh", "zsh -c"):
             self.passes(cmd)
         self.cli("rule", "add", "--comm", "ffmpeg")
@@ -172,7 +172,7 @@ class Fixtures(DoorCase):
         self.assertIn("--who 54a32719", line)
         self.assertIn("--label 'build the thing'", line)
         self.assertIn("CPU Savior: you'll be #1 in line for 4 cores (nobody ahead); 8.0 free now; 0 running.", h["additionalContext"])
-        self.assertIn(" enter --holder $$ --lane %s --cores 4 --who " % os.path.basename(self.work), line)
+        self.assertIn(" enter --holder $$ --lane %s --cores 4 --mem 8 --kind make --who " % os.path.basename(self.work), line)
         self.assertIn("change --cores N", reason)
         self.assertIn("not in line until you send", h["additionalContext"])
         self.assertIn("do not retry", h["additionalContext"].lower())
@@ -193,7 +193,7 @@ class Fixtures(DoorCase):
         self.assertNotIn("[:60]", src)
         desc = "line one\n\n   line  two " + "x" * 100
         line, _ = self.gated("make", desc=desc)
-        label = shlex.split(line.split("--label ", 1)[1].split(")\" &&")[0])[0]
+        label = shlex.split(line.split("--label ", 1)[1].split("); __cgrc")[0])[0]
         self.assertEqual(label, cli.lanes.clean_label(desc))
         self.assertEqual((len(label), label[:17]), (cli.lanes.LABEL_MAX, "line one line two"))
 

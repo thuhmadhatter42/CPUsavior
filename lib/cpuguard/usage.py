@@ -42,3 +42,41 @@ def sample_job(entry, table, prev=None, now=None):
     if prev and now > prev["t"] and cpu_ns >= prev["cpu_ns"]:
         cores = round((cpu_ns - prev["cpu_ns"]) / 1e9 / (now - prev["t"]), 2)
     return {"mem_now": round(footprint / 1024.0 ** 3, 2), "cores_now": cores, "cpu_ns": cpu_ns, "t": now, "unread": unread}
+
+
+MEM_SAMPLE_EVERY_S = 5.0
+MEM_MOVED = 0.05
+
+
+def due(entry, now):
+    return not (0 <= now - entry.get("mem_at", 0) < MEM_SAMPLE_EVERY_S)
+
+
+def mem_update(entry, sample, now):
+    out = {"mem_at": now, "mem_unread": sample["unread"]}
+    if sample["unread"] and sample["mem_now"] == 0:
+        return out
+    gb = sample["mem_now"]
+    prev = entry.get("mem_now")
+    if prev is None or abs(gb - prev) > MEM_MOVED * max(prev, 0.1):
+        out["mem_now"] = gb
+    if gb > (entry.get("mem_peak") or 0.0):
+        out["mem_peak"] = gb
+    return out
+
+
+def measure(state, now):
+    todo = [r for r in state["running"] if due(r, now)]
+    if not todo:
+        return False
+    try:
+        table = proctable.table()
+    except Exception as e:
+        log.error("memory sample: the process table failed: %s: %s" % (type(e).__name__, e))
+        return False
+    for r in todo:
+        got = mem_update(r, sample_job(r, table, now=now), now)
+        if got["mem_unread"] and not r.get("mem_unread"):
+            log.info("mem ? %s lane=%s: %d process(es) in the tree unreadable; the declared charge still holds the room" % (r["ticket"], r["lane"], got["mem_unread"]))
+        r.update(got)
+    return True

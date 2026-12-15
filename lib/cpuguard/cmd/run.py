@@ -43,7 +43,7 @@ def acquire_slot(args, argv):
         return None
     slots.install_signal_raiser()
     try:
-        return slots.acquire(lanes.resolve_lane(args.lane), args.who or "", args.label or " ".join(argv), os.getpid(), args.cores, args.resume_ticket)
+        return slots.acquire(lanes.resolve_lane(args.lane), args.who or "", args.label or " ".join(argv), os.getpid(), args.cores, args.resume_ticket, args.mem, args.kind)
     except errors.Interrupted:
         raise
     except BaseException as e:

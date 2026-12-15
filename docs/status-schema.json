@@ -238,8 +238,7 @@
               "null"
             ],
             "minimum": 0,
-            "description": "Lane's RAM per job in GB, null = auto. Lane A. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-            "x-pending": true
+            "description": "Lane's RAM per job in GB, null = auto."
           },
           "offload": {
             "type": "string",
@@ -342,14 +341,12 @@
               "string",
               "null"
             ],
-            "description": "The door's kind for the job (make, swift, ...), null when unknown. Lane A. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-            "x-pending": true
+            "description": "The door's kind for the job (make, swift, ...), null when unknown."
           },
           "mem_need_gb": {
             "type": "number",
             "minimum": 0,
-            "description": "RAM charged for the job, GB. Lane A. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-            "x-pending": true
+            "description": "RAM charged for the job, GB."
           },
           "mem_source": {
             "type": "string",
@@ -359,8 +356,7 @@
               "learned",
               "default"
             ],
-            "description": "Where mem_need_gb came from; default is a guess (2 GB x cores). Lane A. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-            "x-pending": true
+            "description": "Where mem_need_gb came from; default is a guess (2 GB x cores)."
           },
           "mem_now_gb": {
             "type": [
@@ -368,8 +364,7 @@
               "null"
             ],
             "minimum": 0,
-            "description": "Summed phys_footprint of the job's tree now, null when unread. Lane A. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-            "x-pending": true
+            "description": "Summed phys_footprint of the job's tree now, null when unread."
           },
           "mem_peak_gb": {
             "type": [
@@ -377,8 +372,7 @@
               "null"
             ],
             "minimum": 0,
-            "description": "Highest mem_now_gb so far. Lane A. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-            "x-pending": true
+            "description": "Highest mem_now_gb so far."
           },
           "how": {
             "type": "string",
@@ -387,16 +381,14 @@
               "backfill",
               "peer"
             ],
-            "description": "How the job was admitted. Lane A. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-            "x-pending": true
+            "description": "How the job was admitted."
           },
           "est_end": {
             "type": [
               "string",
               "null"
             ],
-            "description": "ISO time the job is expected to end, null when unknown. Lane A. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-            "x-pending": true
+            "description": "ISO time the job is expected to end, null when unknown."
           },
           "keeper": {
             "type": "string",
@@ -537,8 +529,7 @@
           "mem_needs_gb": {
             "type": "number",
             "minimum": 0,
-            "description": "RAM this job will be charged, GB. Lane A. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-            "x-pending": true
+            "description": "RAM this job will be charged, GB."
           },
           "offload": {
             "type": "string",
@@ -551,25 +542,21 @@
     "mem_total_gb": {
       "type": "number",
       "minimum": 0,
-      "description": "Physical memory of this Mac in GB (plan 11.1, lane A). Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-      "x-pending": true
+      "description": "Physical memory of this Mac in GB (plan 11.1, lane A)."
     },
     "mem_avail_gb": {
       "type": "number",
       "minimum": 0,
-      "description": "Smoothed available memory in GB (free + inactive + speculative + purgeable pages), lane A. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-      "x-pending": true
+      "description": "Smoothed available memory in GB (free + inactive + speculative + purgeable pages), lane A."
     },
     "mem_reserve_gb": {
       "type": "number",
       "minimum": 0,
-      "description": "Memory kept for J in GB: config mem_reserve_gb, auto = RAM / 4. Lane A. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-      "x-pending": true
+      "description": "Memory kept for J in GB: config mem_reserve_gb, auto = RAM / 4."
     },
     "mem_free_gb": {
       "type": "number",
-      "description": "What admission sees for RAM: mem_avail_gb minus mem_reserve_gb minus the growth headroom of running jobs. May be below 0. Lane A. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-      "x-pending": true
+      "description": "What admission sees for RAM: mem_avail_gb minus mem_reserve_gb minus the growth headroom of running jobs. May be below 0."
     },
     "keepers_lost": {
       "type": "integer",
@@ -584,16 +571,14 @@
         "safe",
         "easy"
       ],
-      "description": "Backfill mode (pool set-backfill). Lane A. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-      "x-pending": true
+      "description": "Backfill mode (pool set-backfill)."
     },
     "head_eta": {
       "type": [
         "string",
         "null"
       ],
-      "description": "ISO time the head of the line is expected to start (shadow walk with median estimates), null when unknown. Display only. Lane A. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-      "x-pending": true
+      "description": "ISO time the head of the line is expected to start (shadow walk with median estimates), null when unknown. Display only."
     },
     "backfill_delay": {
       "type": [
@@ -613,8 +598,7 @@
           "minimum": 0
         }
       },
-      "description": "Set while backfilled jobs hold the head back: the head ticket and for how long. null otherwise. Lane A. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-      "x-pending": true
+      "description": "Set while backfilled jobs hold the head back: the head ticket and for how long. null otherwise."
     },
     "slot_leaks": {
       "type": "integer",
