@@ -114,7 +114,10 @@ def settle(state, run, quiet):
     if not proctable.live_pids(run["pids"]):
         log.info("cleanup running %s lane=%s: keeper lost and holder gone (pids %s)" % (ticket, run["lane"], run["pids"]))
         return "drop"
+    had = fifo_of(run)
     run.pop("keeper", None)
+    if had:
+        run["fifo_before"] = had
     log.warn("keeper lost for %s, respawned" % ticket)
     spawn(ticket)
     return "respawned"

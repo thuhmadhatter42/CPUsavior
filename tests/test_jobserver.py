@@ -99,6 +99,7 @@ class NestedRun(KeeperCase):
         self.keepers.add(self.running()[0]["keeper"]["pid"])
         self.assertEqual(self.running()[0]["keeper"]["fifo"], fifo)
         self.assertEqual(fifo_bytes(fifo), before, "a respawn must not refill: available plus held would pass the grant")
+        self.assertNotIn("gone while the job lives", self.log_text())
         os.remove(hold)
         self.assertEqual(p.wait(timeout=15), 0)
         self.assertNotIn("slot leak", self.log_text())
@@ -247,20 +248,30 @@ class FillIsAtomic(GatherLock):
         self.assertEqual(sorted(os.listdir(cg.slotfiles.directory())), ["t-1.fifo"])
         os.close(fd)
 
-    def test_a_fresh_fifo_while_the_job_lives_is_warned_and_a_first_one_is_not(self):
-        fd, fifo = cg.jobserver.create("t-1", 4)
-        os.unlink(fifo)
-        os.close(fd)
-        fd, _ = cg.jobserver.create("t-1", 4, live=True)
-        os.close(fd)
-        cg.slotfiles.remove("t-1")
+    def test_the_warning_only_follows_a_fifo_that_was_lost(self):
+        def log_lines():
+            try:
+                with open(os.path.join(self.home, "logs", "cpu-guard.log")) as f:
+                    return f.read().splitlines()
+            except FileNotFoundError:
+                return []
+
         fd, _ = cg.jobserver.create("t-1", 4)
         os.close(fd)
-        with open(os.path.join(self.home, "logs", "cpu-guard.log")) as f:
-            lines = [l for l in f if "t-1 is gone while the job lives" in l]
-        self.assertEqual(len(lines), 1)
-        self.assertIn("WARNING", lines[0])
-        self.assertIn("exceed the grant", lines[0])
+        self.assertFalse([l for l in log_lines() if "mid-fill" in l or "gone while" in l])
+        cg.slotfiles.remove("t-1")
+        open(cg.slotfiles.path("t-1", "make"), "w").close()
+        fd, _ = cg.jobserver.create("t-1", 4)
+        os.close(fd)
+        self.assertEqual(len([l for l in log_lines() if "earlier keeper died mid-fill" in l and "INFO" in l]), 1)
+        self.assertFalse([l for l in log_lines() if "gone while" in l])
+        cg.slotfiles.remove("t-1")
+        fd, _ = cg.jobserver.create("t-1", 4, lost=True)
+        os.close(fd)
+        gone = [l for l in log_lines() if "t-1 is gone while the job lives" in l]
+        self.assertEqual(len(gone), 1)
+        self.assertIn("WARNING", gone[0])
+        self.assertIn("exceed the grant", gone[0])
 
     def test_a_write_back_that_fails_is_logged_and_does_not_raise(self):
         fd, fifo = cg.jobserver.create("t-1", 4)
@@ -277,6 +288,23 @@ class FillIsAtomic(GatherLock):
         with open(os.path.join(self.home, "logs", "cpu-guard.log")) as f:
             self.assertIn("write-back of 2 slots", f.read())
         os.close(fd)
+
+
+class LostFifoOnRespawn(KeeperCase):
+    def test_a_keeper_respawned_over_a_vanished_fifo_warns_and_makes_a_fresh_one(self):
+        h = self.holder()
+        ticket = self.enter(h, 4)
+        k = self.keeper_of(ticket)
+        old, fifo = k["pid"], k["fifo"]
+        self.kill(old)
+        self.wait_until(lambda: not alive(old))
+        os.unlink(fifo)
+        self.status()
+        self.wait_until(lambda: (self.running() and self.running()[0].get("keeper") or {}).get("pid") not in (None, old))
+        self.keepers.add(self.running()[0]["keeper"]["pid"])
+        self.assertRegex(self.log_text(), r"WARNING.*t-1 is gone while the job lives")
+        self.assertEqual(fifo_bytes(fifo), 3)
+        self.assertNotIn("fifo_before", self.running()[0])
 
 
 class SpawnFailureIsLogged(GatherLock):

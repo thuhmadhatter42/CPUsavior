@@ -1,3 +1,4 @@
+import functools
 import os
 import re
 import shutil
@@ -8,7 +9,6 @@ from cpuguard import log
 
 NINJA_JOINS_FIFO = (1, 13)
 _VERSIONS = {}
-_MISSING = set()
 
 
 def grant_flags(tool, version, n):
@@ -31,15 +31,19 @@ def resolve(program, cwd):
     return os.path.realpath(found) if found else None
 
 
+@functools.lru_cache(maxsize=256)
+def note_missing(key, cwd):
+    log.error("grants: %s not found (cwd %s), version unknown" % (key, cwd))
+
+
 def version_of(tool, program, cwd=None):
     if tool != "ninja":
         return None
     real = resolve(program, cwd)
     if real is None:
-        key = program if os.path.isabs(program) or os.sep not in program else os.path.join(cwd or os.getcwd(), program)
-        if key not in _MISSING:
-            _MISSING.add(key)
-            log.error("grants: %s not found (cwd %s), version unknown" % (program, cwd or os.getcwd()))
+        relative = os.sep in program and not os.path.isabs(program)
+        key = os.path.join(cwd or os.getcwd(), program) if relative else program
+        note_missing(key, cwd or os.getcwd())
         return None
     if real not in _VERSIONS:
         try:

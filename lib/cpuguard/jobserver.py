@@ -8,14 +8,16 @@ from cpuguard import errors, log, slotfiles
 SLOT = b"+"
 
 
-def create(ticket, cores, live=False):
+def create(ticket, cores, lost=False):
     path = slotfiles.path(ticket, "fifo")
     if os.path.exists(path):
         log.info("jobserver FIFO for %s reused as it stands: every holder writes back to it" % ticket)
         return os.open(path, os.O_RDWR), path
-    if live:
+    if lost:
         log.warn("jobserver FIFO for %s is gone while the job lives: a fresh one gets %d slots, tokens still held may briefly exceed the grant" % (ticket, max(0, cores - 1)))
     making = slotfiles.path(ticket, "make")
+    if os.path.exists(making):
+        log.info("jobserver FIFO for %s: an earlier keeper died mid-fill, making it again" % ticket)
     with contextlib.suppress(FileNotFoundError):
         os.unlink(making)
     os.mkfifo(making, 0o600)
