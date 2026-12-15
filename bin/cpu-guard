@@ -2,6 +2,7 @@
 import importlib.util
 import os
 import sys
+import time
 
 sys.dont_write_bytecode = True
 
@@ -60,8 +61,22 @@ def locate():
     return os.path.join(lib, named), named
 
 
+def refuse(message):
+    line = "%s cpu-guard: %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), message)
+    logs = os.path.join(os.environ.get("CPU_GUARD_HOME") or os.path.expanduser("~/.cpu-guard"), "logs")
+    try:
+        os.makedirs(logs, exist_ok=True)
+        with open(os.path.join(logs, "cpu-guard.log"), "a") as f:
+            f.write(line)
+    except OSError:
+        sys.stderr.write(line)
+    sys.exit(1)
+
+
 def attach():
     package_dir, release = locate()
+    if release and not complete(package_dir):
+        raise LookupError("no complete release in %s (named %s); nothing was imported" % (os.path.dirname(package_dir), release))
     init = os.path.join(package_dir, "__init__.py")
     if not os.path.isfile(init):
         raise ImportError("the cpuguard package is not at %s (release %s)" % (package_dir, release or "repo layout"))
@@ -83,4 +98,6 @@ if __name__ == "__main__":
     except ImportError as e:
         sys.stderr.write("cpu-guard: %s\n" % e)
         sys.exit(1)
+    except LookupError as e:
+        refuse(str(e))
     sys.exit(entry_main.main())

@@ -115,7 +115,7 @@ class Reload(GuardCase):
         self.assertIn("CPU_GUARD_TICKET=t-2", out, err)
 
     def old_cli(self):
-        old = subprocess.run(["git", "-C", ROOT, "show", "%s:bin/cpu-guard" % OLD_COMMIT], capture_output=True, text=True)
+        old = subprocess.run(["git", "-C", ROOT, "show", "%s:bin/cpu-guard" % OLD_COMMIT], capture_output=True, text=True, timeout=60)
         if old.returncode != 0:
             self.skipTest("no git history here: %s" % old.stderr.strip())
         return old.stdout
@@ -213,10 +213,10 @@ class Reload(GuardCase):
             st = json.load(f)
         self.assertIn("cpu_idle", st)
         self.assertEqual(st["running"][1]["asked"], 1)
-        r = subprocess.run([PY, self.copy, "status", "--json"], capture_output=True, text=True, env=self.env)
+        r = subprocess.run([PY, self.copy, "status", "--json"], capture_output=True, text=True, env=self.env, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual([x["ticket"] for x in json.loads(r.stdout)["running"]], ["t-1", "t-2"])
-        r = subprocess.run([PY, self.copy, "leave", "--ticket", "t-2"], capture_output=True, text=True, env=self.env)
+        r = subprocess.run([PY, self.copy, "leave", "--ticket", "t-2"], capture_output=True, text=True, env=self.env, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         with open(os.path.join(self.home, "state.json")) as f:
             st = json.load(f)

@@ -40,8 +40,18 @@ def _kill_groups():
 atexit.register(_kill_groups)
 
 
+SPAWN_LIMIT_SECONDS = 240
+
+
+def _limit():
+    signal.alarm(SPAWN_LIMIT_SECONDS)
+
+
 def spawn(argv, **kw):
+    if "preexec_fn" in kw:
+        raise ValueError("spawn sets its own preexec_fn for the time limit")
     kw["start_new_session"] = True
+    kw["preexec_fn"] = _limit
     p = subprocess.Popen(argv, **kw)
     _GROUPS.add(p.pid)
     return p
@@ -177,6 +187,7 @@ class GuardCase(unittest.TestCase):
     def cli(self, *args, **kw):
         env = dict(self.env)
         env.update(kw.pop("env", {}))
+        kw.setdefault("timeout", 60)
         return subprocess.run([PY, CLI] + list(args), capture_output=True, text=True, env=env, **kw)
 
     def popen_cli(self, *args, **kw):
@@ -219,7 +230,7 @@ class GuardCase(unittest.TestCase):
 
 
 def cpu_seconds(pid):
-    r = subprocess.run(["ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True)
+    r = subprocess.run(["ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True, timeout=60)
     t = r.stdout.strip()
     if not t:
         return None
@@ -233,7 +244,7 @@ def cpu_seconds(pid):
 
 
 def ps_field(pid, field):
-    r = subprocess.run(["ps", "-o", field + "=", "-p", str(pid)], capture_output=True, text=True)
+    r = subprocess.run(["ps", "-o", field + "=", "-p", str(pid)], capture_output=True, text=True, timeout=60)
     return r.stdout.strip()
 
 

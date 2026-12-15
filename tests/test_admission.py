@@ -256,8 +256,8 @@ class RealUse(unittest.TestCase):
         self.assertFalse(cg.admission.paced(state(), 1000.0, 2.0))
 
     def test_default_pool_is_calculated_from_this_mac(self):
-        logical = int(subprocess.run(["sysctl", "-n", "hw.logicalcpu"], capture_output=True, text=True).stdout)
-        mem = int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True).stdout)
+        logical = int(subprocess.run(["sysctl", "-n", "hw.logicalcpu"], capture_output=True, text=True, timeout=60).stdout)
+        mem = int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=60).stdout)
         want = max(1, min(logical, (mem >> 30) // 2))
         self.assertEqual(cg.knobs.calculated_pool(), want)
         self.assertEqual(cg.knobs.pool_size(dict(cg.store.default_config(), reserve=0)), want)
@@ -281,7 +281,7 @@ class Cleanup(GuardCase):
         GuardCase.tearDown(self)
 
     def dead_pid(self):
-        p = subprocess.Popen(["true"])
+        p = self.spawn(["true"])
         p.wait()
         return p.pid
 
@@ -319,7 +319,7 @@ class Cleanup(GuardCase):
         self.cli("leave", "--ticket", "t-2")
 
     def test_a_zombie_holder_is_dead(self):
-        z = subprocess.Popen(["true"])
+        z = self.spawn(["true"])
         self.wait_until(lambda: helpers.ps_field(z.pid, "stat").startswith("Z"))
         st = state(running=[run("t-465", "tmp", 4, [z.pid])])
         self.assertTrue(cg.slots.reap(st))
@@ -327,7 +327,7 @@ class Cleanup(GuardCase):
         z.wait()
 
     def test_another_users_process_is_alive_and_a_gone_pid_is_dead(self):
-        rows = [l.split() for l in subprocess.run(["/bin/ps", "-axo", "pid=,uid=,comm="], capture_output=True, text=True).stdout.splitlines()]
+        rows = [l.split() for l in subprocess.run(["/bin/ps", "-axo", "pid=,uid=,comm="], capture_output=True, text=True, timeout=60).stdout.splitlines()]
         root = next(int(p) for p, uid, comm in rows if uid == "0" and comm == "/usr/libexec/logd")
         self.assertEqual(cg.proctable.live_pids([root, self.dead_pid(), os.getpid()]), {root, os.getpid()})
         self.assertEqual(cg.proctable.live_pids([]), set())

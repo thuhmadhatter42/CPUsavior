@@ -27,7 +27,7 @@ class DoorCase(GuardCase):
         if path is not None:
             e["PATH"] = path
         t0 = time.time()
-        r = subprocess.run(["/bin/sh", HOOK], input=stdin if stdin is not None else json.dumps(data), capture_output=True, text=True, env=e)
+        r = subprocess.run(["/bin/sh", HOOK], input=stdin if stdin is not None else json.dumps(data), capture_output=True, text=True, env=e, timeout=60)
         r.elapsed = time.time() - t0
         r.out = json.loads(r.stdout) if r.stdout.strip() else None
         return r
@@ -272,7 +272,7 @@ class Lanes(DoorCase):
 
     def git(self, cwd, *args):
         subprocess.run(["git", "-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"] + list(args),
-                       check=True, capture_output=True)
+                       check=True, capture_output=True, timeout=60)
 
     def test_plain_folder_uses_its_name(self):
         d = os.path.join(self.work, "plainfolder")
@@ -432,7 +432,7 @@ class FailOpen(DoorCase):
         for f in ("cpu-guard-door", "cpu-guard-door.py"):
             shutil.copy(os.path.join(ROOT, "hooks", f), lone)
         data = {"tool_name": "Bash", "session_id": SESSION, "cwd": self.work, "tool_input": {"command": "make"}}
-        r = subprocess.run(["/bin/sh", os.path.join(lone, "cpu-guard-door")], input=json.dumps(data), capture_output=True, text=True, env=self.env)
+        r = subprocess.run(["/bin/sh", os.path.join(lone, "cpu-guard-door")], input=json.dumps(data), capture_output=True, text=True, env=self.env, timeout=60)
         self.assertEqual((r.returncode, r.stdout), (0, ""))
         err = self.log_text("door-errors.log")
         self.assertIn("cpu-guard CLI not found beside the hook", err)
@@ -444,12 +444,12 @@ class FailOpen(DoorCase):
         shutil.copy(os.path.join(ROOT, "hooks", "cpu-guard-door"), lone)
         data = {"tool_name": "Bash", "session_id": SESSION, "cwd": self.work, "tool_input": {"command": "make"}}
         launcher = os.path.join(lone, "cpu-guard-door")
-        r = subprocess.run(["/bin/sh", launcher], input=json.dumps(data), capture_output=True, text=True, env=self.env)
+        r = subprocess.run(["/bin/sh", launcher], input=json.dumps(data), capture_output=True, text=True, env=self.env, timeout=60)
         self.assertEqual((r.returncode, r.stdout), (0, ""))
         line = self.log_text("door-errors.log").strip()
         self.assertRegex(line, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d ERROR door: cpu-guard-door\.py is missing beside the launcher \(")
         self.assertIn("command passes ungated", line)
-        subprocess.run(["/bin/sh", launcher], input=json.dumps(data), capture_output=True, text=True, env=self.env)
+        subprocess.run(["/bin/sh", launcher], input=json.dumps(data), capture_output=True, text=True, env=self.env, timeout=60)
         self.assertEqual(len(self.log_text("door-errors.log").strip().splitlines()), 1)
 
     def test_launcher_fails_open_but_loud_without_python(self):
@@ -458,7 +458,7 @@ class FailOpen(DoorCase):
         for tool in ("find", "date", "mkdir"):
             os.symlink(shutil.which(tool), os.path.join(nopy, tool))
         env = dict(self.env, PATH=nopy)
-        r = subprocess.run(["/bin/sh", HOOK], input="{}", capture_output=True, text=True, env=env)
+        r = subprocess.run(["/bin/sh", HOOK], input="{}", capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual((r.returncode, r.stdout), (0, ""))
         self.assertIn("ERROR door: python3 not found; command passes ungated", self.log_text("door-errors.log"))
 
@@ -513,7 +513,7 @@ class EndToEnd(DoorCase):
         line, _ = self.gated(cmd)
         env = dict(self.env)
         env["PATH"] = self.fake_tools() + os.pathsep + env["PATH"]
-        r = subprocess.run([shell, "-c", line + "; echo status-inside-shell-done"], capture_output=True, text=True, env=env, cwd=self.work)
+        r = subprocess.run([shell, "-c", line + "; echo status-inside-shell-done"], capture_output=True, text=True, env=env, cwd=self.work, timeout=60)
         return r
 
     def test_make_runs_capped_and_the_slot_is_released_afterwards(self):
