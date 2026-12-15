@@ -74,8 +74,8 @@ must not retry.
   next CLI read, logged (`config: retired load_limit=...`).
   Each waiting job's `blocked_by` is one of `door closed`, `cores`, `load`, `memory`, or `ready` (nothing holds it: it goes in at
   its next poll; `lane busy` is never sent since 0.1.9). A job behind a blocked head shows the head's reason. `reason` says it
-  with numbers: `needs 4 cores (2.0 to start), 1.6 free`, `needs 4 cores, ceiling reached`, `memory pressure warn`, `door closed`,
-  `behind t-1096 (#1)`.
+  with numbers, the deciding fact first so a cut-off line keeps it: `1.6 free, needs 2 to start (4 cores)`,
+  `ceiling reached, needs 4 cores`, `memory pressure warn`, `door closed`, `behind thekitchen (t-1096, #1)`.
 - **Memory gate**, on by default (`warn`), added 0.1.9: `pool set-memory off|warn|critical`. While at least one
   admitted job is running, the head of the line also waits while macOS memory pressure
   (`kern.memorystatus_vm_pressure_level`, read in-process through libSystem `sysctlbyname`: 1 normal, 2 warn,
@@ -136,7 +136,8 @@ must not retry.
   `resume 1` (so a rollback to code without resume, or a file that does not run, never gets the ticket), the waiter logs
   `code changed: waiter t-N pid P re-execs the new code, same ticket` and `exec`s it with a hidden
   `--resume-ticket t-N`: same pid, same ticket, same place in line (`resumed t-N ...` in the log). A new file
-  that fails the check is logged once and never run; the waiter keeps its running code. Persisted timestamps
+  that fails the check is logged once and never run; the waiter keeps its running code. If the file changes again between the check and the switch, the waiter skips that switch and checks
+  again once the file has settled. Persisted timestamps
   (`since_ts`, `last_admit_ts`, `cpu_idle.at`) that lie in the future after a clock step back count as stale. `install.sh` puts each file with
   copy-then-rename, so a waiter never sees half a file. A running job is only its child command plus the `run`
   wrapper or the shell's `EXIT` trap, which release by ticket (`leave`), the same in old and new code. State
@@ -293,7 +294,7 @@ the door loads the CLI from `../scripts/cpu-guard` (installed) or `../bin/cpu-gu
 ## The app, and shipping it
 
 ```
-app/build-app.sh          # CPU Savior.app, universal, smoke-tested (output on /Volumes/J2023/10-dev/CPUsavior-build)
+app/build-app.sh          # CPU Savior.app, universal, smoke-tested (output on /Volumes/MBP 2026/10-dev/CPUsavior-build)
 app/build-pkg.sh          # that, then an UNSIGNED "CPU Savior-<version>.pkg" for goatdapps.com (installs into /Applications)
 ```
 

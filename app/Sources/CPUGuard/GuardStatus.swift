@@ -7,6 +7,7 @@ struct GuardStatus: Decodable, Equatable {
     var pool: Int = 0
     var coresInUse: Int = 0
     var coresBusy: Double?
+    var cpuIdle: Double?
     var load: [Double] = []
     var lanes: [Lane] = []
     var running: [RunningJob] = []
@@ -74,7 +75,7 @@ struct GuardStatus: Decodable, Equatable {
         }
 
         var useText: String? {
-            coresUsed.map { String(format: "%.1f of %d", $0, cores) }
+            coresUsed.map { String(format: "%.1f of %d cores", $0, cores) }
         }
 
         var useWords: String? {
@@ -126,8 +127,10 @@ struct GuardStatus: Decodable, Equatable {
     enum CodingKeys: String, CodingKey {
         case version, host, pool, load, lanes, running, queue
         case coresInUse = "cores_in_use", poolMode = "pool_mode", poolCalculated = "pool_calculated", loadLimit = "load_limit"
-        case defaultCores = "default_cores", coresBusy = "cores_busy"
+        case defaultCores = "default_cores", coresBusy = "cores_busy", cpu
     }
+
+    private enum CPUKeys: String, CodingKey { case idle }
 
     init() {}
     init(from d: Decoder) throws {
@@ -145,11 +148,22 @@ struct GuardStatus: Decodable, Equatable {
         loadLimit = try c.decodeIfPresent(Double.self, forKey: .loadLimit)
         defaultCores = try c.decodeIfPresent(Int.self, forKey: .defaultCores)
         coresBusy = try c.decodeIfPresent(Double.self, forKey: .coresBusy)
+        if c.contains(.cpu), (try? c.decodeNil(forKey: .cpu)) == false {
+            cpuIdle = try c.nestedContainer(keyedBy: CPUKeys.self, forKey: .cpu).decodeIfPresent(Double.self, forKey: .idle)
+        }
     }
 
-    var busy: Double { coresBusy ?? Double(coresInUse) }
-    var litCores: Int { Int(busy.rounded()) }
-    func inUseText(pool: Int) -> String { (coresBusy.map { String(format: "%.1f", $0) } ?? String(coresInUse)) + "/\(pool)" }
+    var guardedUse: Double? {
+        let used = running.compactMap(\.coresUsed)
+        if !used.isEmpty { return used.reduce(0, +) }
+        return coresBusy != nil && running.isEmpty ? 0 : nil
+    }
+    var use: Double { guardedUse ?? Double(coresInUse) }
+    func litCores(pool: Int) -> Int {
+        let n = Int(use.rounded())
+        return use > Double(pool) ? max(n, pool + 1) : min(n, pool)
+    }
+    func inUseText(pool: Int) -> String { (guardedUse.map { String(format: "%.1f", $0) } ?? String(coresInUse)) + "/\(pool)" }
 
     func cores(forLane lane: String) -> Int? { lanes.first { $0.name == lane }?.cores ?? defaultCores }
 
@@ -158,10 +172,10 @@ struct GuardStatus: Decodable, Equatable {
     func reason(_ job: WaitingJob) -> String {
         if let r = job.reason, !r.isEmpty { return r }
         guard job.blockedBy == "load" else { return job.why }
-        let now = load.first.map { String(format: "%.1f", $0) } ?? "–"
-        guard let lim = loadLimit else { return "load \(now)" }
+        let now = cpuIdle.map { String(format: "CPU %.0f%% busy", max(0, 100 - $0)) } ?? "CPU busy"
+        guard let lim = loadLimit else { return now }
         let limText = lim == lim.rounded() ? String(Int(lim)) : String(format: "%.1f", lim)
-        return "load \(now), limit \(limText)"
+        return "\(now), waits at \(limText)%"
     }
 
     static func decode(_ data: Data) throws -> GuardStatus {

@@ -202,13 +202,15 @@ final class AgentsTests: XCTestCase {
         XCTAssertEqual(head.blockedBy, "load")
         XCTAssertEqual(head.why, "load high")
         XCTAssertEqual(s.reason(head), "CPU 75% busy, the load gate waits at 11%", "the CLI's own words come first")
-        XCTAssertEqual(s.reason(s.queue[1]), "behind t-22 (#1)")
+        XCTAssertEqual(s.reason(s.queue[1]), "behind CPUsavior (t-22, #1)")
         var bare = head; bare.reason = nil
-        XCTAssertEqual(s.reason(bare), "load 12.4, limit 11", "an older CLI sends no reason")
+        XCTAssertEqual(s.reason(bare), "CPU 75% busy, waits at 11%", "an older CLI sends no reason: CPU busy, never the load average")
         var noLimit = s; noLimit.loadLimit = nil
-        XCTAssertEqual(noLimit.reason(bare), "load 12.4")
+        XCTAssertEqual(noLimit.reason(bare), "CPU 75% busy")
         var half = s; half.loadLimit = 10.5
-        XCTAssertEqual(half.reason(bare), "load 12.4, limit 10.5")
+        XCTAssertEqual(half.reason(bare), "CPU 75% busy, waits at 10.5%")
+        var noCPU = s; noCPU.cpuIdle = nil
+        XCTAssertEqual(noCPU.reason(bare), "CPU busy, waits at 11%")
         let old = try GuardStatus.decode(Data(GuardTests.planExample.utf8))
         XCTAssertNil(old.poolAuto, "an older CLI sends none of the three")
         XCTAssertNil(old.poolMode)

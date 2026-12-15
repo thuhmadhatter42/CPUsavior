@@ -132,7 +132,7 @@ struct GuardStrip: View {
             if display.shows("cores") {
                 HStack(spacing: 8) {
                     Text("Guard").font(Look.font(11)).foregroundColor(Look.dim)
-                    CoreBar(inUse: model.status?.litCores ?? 0, pool: model.pool, booked: model.status?.coresInUse ?? 0)
+                    CoreBar(inUse: model.status?.litCores(pool: model.pool) ?? 0, pool: model.pool, booked: model.status?.coresInUse ?? 0)
                     Text(model.status.map { $0.inUseText(pool: model.pool) } ?? "–/–")
                         .font(Look.number(11, .medium))
                         .foregroundColor(model.running ? theme.color : Look.label)
@@ -221,7 +221,7 @@ struct CoreBar: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(inUse) of \(pool) cores busy, \(booked) booked")
+        .accessibilityLabel("guarded jobs use about \(inUse) of \(pool) cores, \(booked) booked")
     }
 }
 

@@ -2,7 +2,7 @@
 # build-app.sh: build CPU Savior.app, universal (arm64 + x86_64), macOS 12+, ad-hoc signed for a local run.
 #   app/build-app.sh            build + bundle + smoke test (against the fake CLI)
 #   app/build-app.sh --test     also run `swift test` first
-# NOTHING is built inside the repo. Output: $CPU_GUARD_BUILD (default /Volumes/J2023/10-dev/CPUsavior-build,
+# NOTHING is built inside the repo. Output: $CPU_GUARD_BUILD (default "/Volumes/MBP 2026/10-dev/CPUsavior-build",
 # else $TMPDIR/CPUsavior-build). The app: $CPU_GUARD_BUILD/app/CPU Savior.app. Log: $CPU_GUARD_BUILD/build-app.log.
 # The app carries the Claude Code kit (Resources/claude-connect: bin/, lib/, hooks/, install.sh, uninstall.sh, VERSION),
 # copied from the repo's own files; the CLI's __version__ is stamped from VERSION first (one VERSION drives everything).
@@ -13,8 +13,8 @@
 set -eE -o pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
-DEFAULT_OUT=/Volumes/J2023/10-dev/CPUsavior-build
-[ -d /Volumes/J2023 ] || DEFAULT_OUT="${TMPDIR:-/tmp}/CPUsavior-build"
+DEFAULT_OUT="/Volumes/MBP 2026/10-dev/CPUsavior-build"
+[ -d "/Volumes/MBP 2026" ] || DEFAULT_OUT="${TMPDIR:-/tmp}/CPUsavior-build"
 OUT="${CPU_GUARD_BUILD:-$DEFAULT_OUT}"; OUT="${OUT%/}"
 TEST=0
 for a in "$@"; do case $a in --test) TEST=1 ;; *) echo "unknown option $a" >&2; exit 2 ;; esac; done

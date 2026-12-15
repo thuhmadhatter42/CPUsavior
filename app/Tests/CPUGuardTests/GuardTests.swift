@@ -22,17 +22,30 @@ final class GuardTests: XCTestCase {
         XCTAssertEqual(s.defaultCores, 4)
         XCTAssertEqual(s.coresInUse, 6)
         XCTAssertEqual(s.coresBusy, 7.5)
-        XCTAssertEqual(s.inUseText(pool: 8), "7.5/8")
-        XCTAssertEqual(s.litCores, 8)
+        XCTAssertEqual(try XCTUnwrap(s.guardedUse), 2.4, accuracy: 1e-9, "the running jobs' own use, never the whole Mac's")
+        XCTAssertEqual(s.inUseText(pool: 8), "2.4/8")
+        XCTAssertEqual(s.litCores(pool: 8), 2)
+        var over = s; over.running[0].coresUsed = 7.0
+        XCTAssertEqual(over.inUseText(pool: 8), "8.6/8")
+        XCTAssertEqual(over.litCores(pool: 8), 9, "past the pool shows one red cell")
+        over.running[0].coresUsed = 6.5
+        XCTAssertEqual(over.litCores(pool: 8), 9, "8.1 rounds to the pool but is past it, so it still shows red")
+        var nearly = s; nearly.running[0].coresUsed = 6.3
+        XCTAssertEqual(nearly.litCores(pool: 8), 8, "7.9 is not over")
+        var idle = s; idle.running = []
+        XCTAssertEqual(idle.inUseText(pool: 8), "0.0/8")
+        var unread = s; for i in unread.running.indices { unread.running[i].coresUsed = nil }
+        XCTAssertNil(unread.guardedUse, "the process table failed: fall back to booked")
+        XCTAssertEqual(unread.inUseText(pool: 8), "6/8")
         XCTAssertEqual(s.load, [5.1, 6.0, 7.2])
         XCTAssertEqual(s.lanes.map(\.name), ["Jtools", "cpu-guard", "beat-key"])
         XCTAssertFalse(s.lanes[2].doorOpen)
         XCTAssertEqual(s.running.first?.pids, [12345])
         XCTAssertEqual(s.queue.map(\.why), ["needs cores", "needs cores", "door closed"])
-        XCTAssertEqual(s.queue.map { s.reason($0) }, ["needs 4 cores (2.0 to start), 0.5 free", "behind t-18 (#1)", "door closed"])
+        XCTAssertEqual(s.queue.map { s.reason($0) }, ["0.5 free, needs 2 to start (4 cores)", "behind Jtools (t-18, #1)", "door closed"])
         XCTAssertEqual(s.queue.map(\.behind), [nil, "t-18", nil])
         XCTAssertEqual(s.queue.first?.needs, 4)
-        XCTAssertEqual(s.running.map(\.useText), ["0.8 of 4", "1.6 of 2"])
+        XCTAssertEqual(s.running.map(\.useText), ["0.8 of 4 cores", "1.6 of 2 cores"])
         XCTAssertEqual(s.running.first?.useWords, "Using 0.8 of the 4 cores it booked.")
         var starting = try XCTUnwrap(s.running.first); starting.starting = true
         XCTAssertEqual(starting.useWords, "Using 0.8 of the 4 cores it booked, still starting (counted in full for its first 30 seconds).")
@@ -42,6 +55,7 @@ final class GuardTests: XCTestCase {
         let s = try GuardStatus.decode(Data(Self.planExample.utf8))
         XCTAssertNil(s.coresBusy)
         XCTAssertEqual(s.inUseText(pool: 8), "4/8")
+        XCTAssertEqual(s.litCores(pool: 8), 4)
         XCTAssertNil(s.running.first?.useText, "an older CLI sends no real use")
         XCTAssertNil(s.queue.first?.reason)
         XCTAssertEqual(s.reason(try XCTUnwrap(s.queue.first)), "needs cores")

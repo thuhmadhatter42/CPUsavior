@@ -8,13 +8,13 @@
 # run any script, install any command or touch ~/.claude: that is the app's own "Connect to Claude Code" button.
 # Publishing it (the GitHub release + Sparkle feed) is app/scripts/publish.sh. This script NEVER installs the package (that needs a password). It packages nothing from an app that fails the
 # house-kit gate (scripts/release.sh --check-only).
-# NOTHING is written to the internal disk: output = $CPU_GUARD_BUILD (default /Volumes/J2023/10-dev/CPUsavior-build,
+# NOTHING is written to the internal disk: output = $CPU_GUARD_BUILD (default "/Volumes/MBP 2026/10-dev/CPUsavior-build",
 # else $TMPDIR/CPUsavior-build). The package: "$CPU_GUARD_BUILD/CPU Savior-<version>.pkg". Log: $CPU_GUARD_BUILD/logs/build-pkg.log.
 set -eE -o pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
-DEFAULT_OUT=/Volumes/J2023/10-dev/CPUsavior-build
-[ -d /Volumes/J2023 ] || DEFAULT_OUT="${TMPDIR:-/tmp}/CPUsavior-build"
+DEFAULT_OUT="/Volumes/MBP 2026/10-dev/CPUsavior-build"
+[ -d "/Volumes/MBP 2026" ] || DEFAULT_OUT="${TMPDIR:-/tmp}/CPUsavior-build"
 OUT="${CPU_GUARD_BUILD:-$DEFAULT_OUT}"; OUT="${OUT%/}"
 mkdir -p "$OUT/logs"
 LOG="$OUT/logs/build-pkg.log"

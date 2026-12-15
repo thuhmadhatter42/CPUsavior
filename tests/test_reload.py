@@ -70,6 +70,34 @@ class Reload(GuardCase):
         self.assertEqual((w.returncode, out.strip()), (0, "ran t-2 -- sh x"), err)
         self.assertEqual(self.status()["running"], [])
 
+    def test_code_that_changes_again_while_checked_is_not_run_until_it_settles(self):
+        marker = self.copy + ".probed"
+        hook = 'sys.stdout.write(RESUME_PROTOCOL + "\\n")\n        return 0'
+        src = self.source()
+        self.assertIn(hook, src)
+        moving = src.replace(hook, 'sys.stdout.write(RESUME_PROTOCOL + "\\n")\n'
+                             '        if not os.path.exists(SELF_PATH + ".probed"):\n'
+                             '            open(SELF_PATH + ".probed", "w").close()\n'
+                             '            with open(SELF_PATH, "a") as f:\n'
+                             '                f.write("\\n")\n'
+                             '        return 0')
+        self.first_job()
+        w = subprocess.Popen([PY, self.copy, "enter", "--lane", "L", "--holder", str(self.holder().pid)],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+        self.procs.append(w)
+        self.wait_until(lambda: self.queued() == [("t-2", 1)])
+        self.put(moving)
+        self.wait_until(lambda: "resumed t-2" in self.log_text())
+        self.assertTrue(os.path.exists(marker))
+        log = self.log_text()
+        self.assertEqual(log.count("code changed again under waiter t-2 while it was checked"), 1)
+        self.assertLess(log.index("code changed again under waiter t-2"), log.index("re-execs the new code"))
+        self.assertEqual(log.count("re-execs the new code"), 1)
+        self.assertEqual(self.queued(), [("t-2", 1)])
+        self.cli("leave", "--ticket", "t-1")
+        out, err = w.communicate(timeout=15)
+        self.assertIn("CPU_GUARD_TICKET=t-2", out, err)
+
     def test_new_code_that_does_not_compile_is_never_run(self):
         self.first_job()
         w = subprocess.Popen([PY, self.copy, "enter", "--lane", "L", "--holder", str(self.holder().pid)],
@@ -133,7 +161,7 @@ class Reload(GuardCase):
         self.wait_until(lambda: self.queued() == [("t-2", 1), ("t-3", 2)])
         time.sleep(1.0)
         self.assertEqual((old.poll(), new.poll()), (None, None))
-        self.assertEqual([q["reason"] for q in self.status()["queue"]], ["ready", "behind t-2 (#1)"])
+        self.assertEqual([q["reason"] for q in self.status()["queue"]], ["ready", "behind L (t-2, #1)"])
         self.cli("leave", "--ticket", "t-1")
         o_out, _ = old.communicate(timeout=15)
         n_out, _ = new.communicate(timeout=15)

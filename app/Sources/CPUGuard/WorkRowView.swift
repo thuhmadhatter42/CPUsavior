@@ -51,9 +51,6 @@ struct WorkRowView: View {
                     if hot { HotBadge() }
                     if changed { ChangedBadge() }
                     if let h = row.head { WhyLabel(job: h, reason: model.status?.reason(h)) }
-                    if let j = row.running, let use = j.useText {
-                        Fact(text: use).tip(HouseTips.jobUse(j.useWords ?? use))
-                    }
                     ForEach(store.order.filter(store.shows), id: \.self) { fact($0) }
                     Spacer(minLength: 4)
                 }
@@ -79,6 +76,8 @@ struct WorkRowView: View {
 
     @ViewBuilder private func fact(_ id: String) -> some View {
         switch id {
+        case "use":
+            if let j = row.running, let use = j.useText { Fact(text: use).tip(HouseTips.jobUse(j.useWords ?? use)) }
         case "cpu":
             if !row.agents.isEmpty {
                 HStack(spacing: 2) {
@@ -149,6 +148,7 @@ struct WhyLabel: View {
     var body: some View {
         HStack(spacing: 3) {
             Text("#\(job.position)").font(Look.number(11, .medium)).foregroundColor(Look.label)
+            Text("·").font(Look.font(11))
             if job.blockedBy == "door closed" { Image(systemName: "lock.fill").font(.system(size: 9)) }
             if job.blockedBy == "load" { Image(systemName: "gauge").font(.system(size: 9)) }
             Text(reason ?? job.why).font(Look.font(11)).lineLimit(1).truncationMode(.tail)

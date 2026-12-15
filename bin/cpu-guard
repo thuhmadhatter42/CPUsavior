@@ -588,9 +588,9 @@ def n_cores(n):
 
 def wait_text(why, need, free, busy, limit, level, fraction):
     if why == "ceiling":
-        return "needs %s, ceiling reached" % n_cores(need)
+        return "ceiling reached, needs %s" % n_cores(need)
     if why == "cores":
-        return "needs %s (%.1f to start), %.1f free" % (n_cores(need), need * fraction, max(0.0, free))
+        return "%.1f free, needs %g to start (%s)" % (max(0.0, free), round(need * fraction, 1), n_cores(need))
     if why == "load":
         return "CPU %.0f%% busy, the load gate waits at %g%%" % (busy, limit)
     if why == "memory":
@@ -609,7 +609,7 @@ def wait_reasons(config, state, pool, busy=None, level=None, free=None):
             text = wait_text(own, need, free, busy, busy_limit(config), level, start_fraction(config))
         else:
             behind = head["ticket"]
-            text = "behind %s (#%d)" % (behind, head_pos)
+            text = "behind %s (%s, #%d)" % (head["lane"], behind, head_pos)
         code = own or head_why or "ready"
         out[e["ticket"]] = {"blocked_by": "cores" if code == "ceiling" else code, "reason": text, "behind": behind, "needs": need}
     return out
@@ -851,10 +851,10 @@ def resume_argv(ticket):
     return [sys.executable, SELF_PATH] + head[:at] + ["--resume-ticket", ticket] + head[at:] + _ARGV[cut:]
 
 
-def reexec(ticket):
+def reexec(ticket, stamp):
     if not _ARGV:
         error("code changed under waiter %s, but its command line is unknown; it keeps the old code" % ticket)
-        return
+        return True
     try:
         probe = subprocess.run([sys.executable, SELF_PATH, "--supports-resume"], capture_output=True, text=True, timeout=10)
         said, detail = probe.stdout.strip(), probe.stderr.strip()[-160:]
@@ -863,7 +863,14 @@ def reexec(ticket):
     if said != RESUME_PROTOCOL:
         error("code changed under waiter %s, but the new file cannot resume a ticket (--supports-resume said %r %s); it keeps the running code"
               % (ticket, said[:60], detail))
-        return
+        return True
+    try:
+        again = code_stamp() != stamp
+    except OSError:
+        again = True
+    if again:
+        info("code changed again under waiter %s while it was checked; it checks again next poll" % ticket)
+        return False
     argv = resume_argv(ticket)
     info("code changed: waiter %s pid %d re-execs the new code, same ticket" % (ticket, os.getpid()))
     sys.stdout.flush()
@@ -872,6 +879,7 @@ def reexec(ticket):
         os.execv(sys.executable, argv)
     except OSError as e:
         error("re-exec of waiter %s failed (%s: %s); it keeps the old code" % (ticket, type(e).__name__, e))
+    return True
 
 
 def acquire(lane, who, label, holder, asked=None, resume=None):
@@ -909,8 +917,7 @@ def acquire(lane, who, label, holder, asked=None, resume=None):
         while True:
             now_stamp = code_stamp()
             if now_stamp != stamp:
-                if now_stamp == seen:
-                    reexec(ticket)
+                if now_stamp == seen and reexec(ticket, now_stamp):
                     stamp = now_stamp
                 seen = now_stamp
             reading = cpu_reading()

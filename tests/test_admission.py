@@ -55,7 +55,7 @@ class Admission(unittest.TestCase):
         st = state(running=[run("r", "R", 4)], queue=[job("e", "E", 1), job("f", "F", 2)])
         self.assertIsNone(cg.pick_head(c, st, 8, free=2.9))
         self.assertEqual(cg.blocked_by(c, st, st["queue"][1], 8, free=2.9), None)
-        self.assertEqual(cg.wait_reasons(c, st, 8, free=2.9)["f"]["reason"], "behind e (#1)")
+        self.assertEqual(cg.wait_reasons(c, st, 8, free=2.9)["f"]["reason"], "behind E (e, #1)")
         st = state(queue=[job("e", "E", 1), job("f", "F", 2)])
         self.assertEqual(self.head(c, st), "e")
 
@@ -74,7 +74,7 @@ class Admission(unittest.TestCase):
         st = state(running=[run("r%d" % i, "A", 4) for i in range(3)] + [run("r3", "A", 2)], queue=[job("a", "A", 1), job("b", "A", 2, asked=2)])
         self.assertEqual(cg.blocked_by(c, st, st["queue"][0], 8, free=8.0), "ceiling")
         w = cg.wait_reasons(c, st, 8, free=8.0)
-        self.assertEqual((w["a"]["blocked_by"], w["a"]["reason"]), ("cores", "needs 4 cores, ceiling reached"))
+        self.assertEqual((w["a"]["blocked_by"], w["a"]["reason"]), ("cores", "ceiling reached, needs 4 cores"))
         self.assertIsNone(cg.blocked_by(c, st, st["queue"][1], 8, free=8.0))
         self.assertIsNone(cg.pick_head(c, st, 8, free=8.0))
 
@@ -85,7 +85,7 @@ class Admission(unittest.TestCase):
         self.assertEqual(cg.job_need(c, job("a", "A", 1, asked=12), 8), 8)
         st = state(running=[run("r", "B", 1)], queue=[job("a", "A", 1, asked=2)])
         self.assertEqual(cg.pick_head(c, st, 8, free=1.0)["ticket"], "a")
-        self.assertEqual(cg.wait_reasons(c, st, 8, free=0.9)["a"], {"blocked_by": "cores", "reason": "needs 2 cores (1.0 to start), 0.9 free", "behind": None, "needs": 2})
+        self.assertEqual(cg.wait_reasons(c, st, 8, free=0.9)["a"], {"blocked_by": "cores", "reason": "0.9 free, needs 1 to start (2 cores)", "behind": None, "needs": 2})
 
     def test_lane_cores_capped_at_pool(self):
         c = cfg(pool=8, big={"cores": 12})
@@ -144,7 +144,7 @@ class Admission(unittest.TestCase):
         st = state(running=[run("r", "A", 1)], queue=[job("a2", "A", 1), job("b", "B", 2), job("c", "C", 3)])
         w = cg.wait_reasons(c3, st, 8, free=5.0)
         self.assertEqual(dict((t, (x["blocked_by"], x["reason"])) for t, x in w.items()),
-                         {"a2": ("ready", "ready"), "b": ("door closed", "door closed"), "c": ("ready", "behind a2 (#1)")})
+                         {"a2": ("ready", "ready"), "b": ("door closed", "door closed"), "c": ("ready", "behind A (a2, #1)")})
         import json
         with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "status-schema.json")) as f:
             allowed = json.load(f)["properties"]["queue"]["items"]["properties"]["blocked_by"]["enum"]
@@ -214,7 +214,7 @@ class RealUse(unittest.TestCase):
         full = dict(c, start_fraction=1.0)
         self.assertIsNone(cg.pick_head(full, st, 8, free=3.9))
         self.assertEqual(cg.pick_head(full, st, 8, free=4.0)["ticket"], "a")
-        self.assertEqual(cg.wait_reasons(full, st, 8, free=3.0)["a"]["reason"], "needs 4 cores (4.0 to start), 3.0 free")
+        self.assertEqual(cg.wait_reasons(full, st, 8, free=3.0)["a"]["reason"], "3.0 free, needs 4 to start (4 cores)")
 
     def test_the_17_41_line_lets_the_head_in(self):
         now = 1000.0
@@ -233,7 +233,7 @@ class RealUse(unittest.TestCase):
         free = cg.free_cores(c, st, 90.0, now)
         self.assertAlmostEqual(free, 7.0)
         self.assertEqual(cg.blocked_by(c, st, st["queue"][0], 8, free=free), "ceiling")
-        self.assertEqual(cg.wait_reasons(c, st, 8, free=free)["a"]["reason"], "needs 4 cores, ceiling reached")
+        self.assertEqual(cg.wait_reasons(c, st, 8, free=free)["a"]["reason"], "ceiling reached, needs 4 cores")
         self.assertEqual(cg.pick_head(dict(c, ceiling_factor=2.5), st, 8, free=free)["ticket"], "a")
 
     def test_a_clock_stepped_back_never_stalls_the_line(self):

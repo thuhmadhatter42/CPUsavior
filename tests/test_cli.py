@@ -66,7 +66,7 @@ class Surface(GuardCase):
         self.assertEqual(s["cores_in_use"], 3)
         self.assertEqual(s["running"][0]["pids"], [holder.pid])
         self.assertEqual((s["queue"][0]["position"], s["queue"][0]["blocked_by"], s["queue"][0]["needs"]), (1, "cores", 3))
-        self.assertEqual(s["queue"][0]["reason"], "needs 3 cores (1.5 to start), 0.0 free")
+        self.assertEqual(s["queue"][0]["reason"], "0.0 free, needs 1.5 to start (3 cores)")
         self.assertEqual(s["start_fraction"], 0.5)
         self.assertEqual((s["queue"][0]["behind"], s["queue"][0]["asked"], s["running"][0]["asked"]), (None, None, None))
         self.assertEqual((s["running"][0]["starting"], s["cores_starting"], s["ramp_s"], s["ceiling"]), (True, 3, 30, int(2.0 * s["pool"])))
