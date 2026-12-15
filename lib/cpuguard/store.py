@@ -2,6 +2,7 @@ import contextlib
 import errno
 import fcntl
 import json
+import math
 import os
 import time
 
@@ -31,11 +32,19 @@ def locked(timeout=10.0, name="lock"):
 
 def atomic_write(path, obj):
     tmp = "%s.tmp.%d" % (path, os.getpid())
-    with open(tmp, "w") as f:
-        json.dump(obj, f, indent=1)
-        f.write("\n")
-        f.flush()
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w") as f:
+            json.dump(obj, f, indent=1, allow_nan=False)
+            f.write("\n")
+            f.flush()
+        os.replace(tmp, path)
+    except BaseException as e:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        log.error("refused to write %s: %s: %s" % (os.path.basename(path), type(e).__name__, e))
+        raise
 
 
 def default_config():
@@ -61,7 +70,7 @@ def in_range(v, lo_hi):
 
 
 def _is_number(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 def _is_gb(v):

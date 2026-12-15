@@ -60,6 +60,20 @@ class Wrapper(GuardCase):
             r = self.go(shell, self.wrapped(gone))
             self.assertEqual(r.stdout.split(), ["ran-", "rc=0"], (shell, r.stdout, r.stderr))
 
+    def test_a_cli_that_crashes_with_a_segfault_fails_open(self):
+        for code in (139, 134, 1, 126, 127, 255, 128, 131):
+            cli = self.fake_cli("crash%d" % code, "exit %d\n" % code)
+            for shell in SHELLS:
+                r = self.go(shell, self.wrapped(cli))
+                self.assertEqual(r.stdout.split(), ["ran-", "rc=0"], (shell, code, r.stdout, r.stderr))
+
+    def test_only_the_signals_a_killed_waiter_gets_stop_the_command(self):
+        for code in (129, 130, 137, 143):
+            cli = self.fake_cli("sig%d" % code, "exit %d\n" % code)
+            for shell in SHELLS:
+                r = self.go(shell, self.wrapped(cli))
+                self.assertEqual(r.stdout.split(), ["rc=%d" % code], (shell, code, r.stdout, r.stderr))
+
     def test_a_command_chain_after_a_stopped_waiter_does_not_run_the_heavy_part(self):
         cli = self.fake_cli("killed2", "kill -9 $$\n")
         for shell in SHELLS:

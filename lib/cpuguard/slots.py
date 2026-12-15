@@ -146,7 +146,7 @@ def patch_remote(ticket, **fields):
         store.atomic_write(home.path_of("state.json"), state)
 
 
-def drop_ticket(ticket, cause="released"):
+def drop_ticket(ticket, cause="exited"):
     try:
         with store.locked(timeout=3.0):
             state = store.load_state()
@@ -162,7 +162,7 @@ def drop_ticket(ticket, cause="released"):
             for r in was_running:
                 log.info("release %s lane=%s held=%.1fs cause=%s" % (ticket, r["lane"], time.time() - r["since_ts"], cause))
                 if not r.get("adopted") and not r.get("remote"):
-                    history.record(r, time.time(), "exited", machine.host_name())
+                    history.record(r, time.time(), cause, machine.host_name())
             for q in was_waiting:
                 log.info("left line %s lane=%s (never ran)" % (ticket, q["lane"]))
             return True

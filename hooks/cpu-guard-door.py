@@ -4,6 +4,7 @@ import fnmatch
 import importlib.machinery
 import importlib.util
 import json
+import math
 import os
 import re
 import shlex
@@ -634,15 +635,16 @@ def _rules_log(msg):
 
 def gated_command(cli_file, lane, sizes, who, label, rewritten):
     enter = "%s enter --holder $$ --lane %s %s--who %s --label %s" % (display_path(cli_file), shlex.quote(lane), sizes, shlex.quote(who), shlex.quote(label))
-    return '__cg=$(%s); __cgrc=$?; if [ "$__cgrc" -ge 128 ]; then (exit "$__cgrc"); else eval "$__cg"; fi && %s' % (enter, rewritten)
+    return '__cg=$(%s); __cgrc=$?; case "$__cgrc" in 129|130|137|143) (exit "$__cgrc");; *) eval "$__cg";; esac && %s' % (enter, rewritten)
 
 
 def size_flags(line, kind):
     out = ""
     if line:
         out += "--cores %d " % line["place"]["needs"]
-        if line["place"]["mem_needs"] is not None:
-            out += "--mem %g " % round(line["place"]["mem_needs"], 1)
+        mem = line["place"]["mem_needs"]
+        if isinstance(mem, (int, float)) and math.isfinite(mem) and mem > 0:
+            out += "--mem %g " % max(0.1, round(mem, 1))
     if kind:
         out += "--kind %s " % shlex.quote(kind)
     return out

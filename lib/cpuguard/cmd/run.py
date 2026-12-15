@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from cpuguard import errors, grants, home, jobserver, keeper, lanes, log, offload, remote, slots, store
-from cpuguard.cmd import jobargs
+from cpuguard.cmd import jobargs, leave
 
 
 NAME = "run"
@@ -126,11 +126,14 @@ def execute_local(granted, argv):
         env["CPU_GUARD_TICKET"] = granted["ticket"]
         cmd = rewrite_argv(cmd, granted["cores"])
         started = lambda pid: record_child(granted, pid)
+    cause = "exited"
     try:
-        return spawn_and_wait(cmd, env, started)
+        rc = spawn_and_wait(cmd, env, started)
+        cause = leave.cause_of(rc)
+        return rc
     finally:
         if granted is not None:
-            slots.drop_ticket(granted["ticket"])
+            slots.drop_ticket(granted["ticket"], cause)
 
 
 def execute_nested(args, argv, fifo):

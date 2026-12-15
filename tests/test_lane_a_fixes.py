@@ -1,0 +1,178 @@
+import json
+import os
+import subprocess
+import time
+import unittest
+
+import helpers
+from helpers import GuardCase, ROOT
+from test_backfill import FAKE_SYSCTL, queue_entry
+
+cg = helpers.load_cli_module()
+from cpuguard.cmd import argtypes
+door = helpers.load_module(os.path.join(ROOT, "hooks", "cpu-guard-door.py"), "door_for_lane_a_fixes")
+
+NON_FINITE = ("nan", "inf", "-inf", "NaN", "Infinity")
+
+
+class NonFinite(GuardCase):
+    def files_intact(self):
+        for name in ("state.json", "config.json"):
+            path = os.path.join(self.home, name)
+            if os.path.exists(path):
+                with open(path) as f:
+                    json.loads(f.read(), parse_constant=lambda c: self.fail("%s holds %s" % (name, c)))
+        self.assertEqual([n for n in os.listdir(self.home) if ".corrupt-" in n or ".tmp." in n], [])
+
+    def test_no_ram_option_takes_nan_or_inf(self):
+        h = self.holder()
+        keep = self.cli("enter", "--lane", "K", "--holder", str(h.pid), "--cores", "1")
+        self.assertIn("CPU_GUARD_TICKET=t-1", keep.stdout, keep.stderr)
+        for bad in NON_FINITE:
+            for argv in (["enter", "--lane", "A", "--holder", str(h.pid), "--mem", bad], ["pool", "set-mem-reserve", bad],
+                         ["lane", "set", "A", "--mem", bad]):
+                self.assertEqual(self.cli(*argv).returncode, 2, argv)
+        self.files_intact()
+        self.assertEqual([r["ticket"] for r in self.status()["running"]], ["t-1"])
+
+    def test_the_writers_refuse_a_non_finite_number_and_leave_no_temp_file(self):
+        os.environ["CPU_GUARD_HOME"] = self.home
+        try:
+            for bad in (float("nan"), float("inf")):
+                target = os.path.join(self.home, "state.json")
+                with self.assertRaises(ValueError):
+                    cg.store.atomic_write(target, {"x": bad})
+                self.assertFalse(os.path.exists(target))
+                with self.assertRaises(ValueError):
+                    cg.history.record({"lane": "A", "cores": 1, "since_ts": 1.0, "mem_peak": bad}, 5.0, "exited", "h")
+            self.assertIn("refused to write state.json", self.log_text())
+            self.assertEqual([n for n in os.listdir(self.home) if ".tmp." in n], [])
+        finally:
+            os.environ.pop("CPU_GUARD_HOME", None)
+
+    def test_a_non_finite_number_already_in_a_file_is_corrupt_not_trusted(self):
+        for name in ("state.json", "config.json"):
+            with open(os.path.join(self.home, name), "w") as f:
+                f.write('{"version": 1, "mem_avail": {"gb": Infinity, "at": 1}, "mem_reserve_gb": Infinity, "queue": [], "running": []}')
+        os.environ["CPU_GUARD_HOME"] = self.home
+        try:
+            self.assertIsNone(cg.store.load_state()["mem_avail"])
+            self.assertNotEqual(cg.store.load_config()["mem_reserve_gb"], float("inf"))
+        finally:
+            os.environ.pop("CPU_GUARD_HOME", None)
+
+
+class DoorSizes(GuardCase):
+    def test_a_tiny_learned_need_is_never_printed_as_a_size_the_parser_refuses(self):
+        for need in (0.001, 0.03, 0.049, 0.05, 0.1, 7.46, 1e9):
+            flags = door.size_flags({"place": {"needs": 2, "mem_needs": need}}, None)
+            gb = float(flags.split("--mem ")[1].split()[0])
+            self.assertEqual(argtypes.gb_arg(repr(gb)), gb)
+            self.assertGreaterEqual(gb, 0.1, flags)
+        for need in (None, 0, float("nan"), float("inf")):
+            self.assertNotIn("--mem", door.size_flags({"place": {"needs": 2, "mem_needs": need}}, None))
+
+    def test_the_printed_size_passes_the_real_enter_parser(self):
+        flags = door.size_flags({"place": {"needs": 1, "mem_needs": 0.03}}, None)
+        h = self.holder()
+        r = self.cli("enter", "--lane", "A", "--holder", str(h.pid), *flags.split())
+        self.assertIn("CPU_GUARD_TICKET=t-1", r.stdout, r.stderr)
+
+
+class BadArguments(GuardCase):
+    def test_an_argparse_failure_in_enter_is_logged(self):
+        h = self.holder()
+        r = self.cli("enter", "--lane", "A", "--holder", str(h.pid), "--mem", "0")
+        self.assertEqual(r.returncode, 2)
+        self.assertRegex(self.log_text(), r"bad arguments, nothing was run: .*--mem")
+        self.assertEqual(self.status()["running"], [])
+
+
+class PassingOverAStalledHead(GuardCase):
+    def test_every_job_behind_a_stalled_head_goes_in_without_waiting_again(self):
+        old = os.environ.get("CPU_GUARD_FAKE_SYSCTL")
+        os.environ["CPU_GUARD_FAKE_SYSCTL"] = FAKE_SYSCTL
+        try:
+            cfg = {"pool": 8, "reserve": 2, "lanes": {}}
+            now = time.time()
+            st = {"version": 1, "seq": 9, "running": [], "cpu_idle": None, "last_admit_ts": 0,
+                  "queue": [queue_entry("t-1", 1, "OLD"), queue_entry("t-2", 2, "NEW"), queue_entry("t-3", 3, "NEW")],
+                  "head_ready": {"ticket": "t-1", "since": now - 11.0, "told": False}}
+            rd = {"cpu": {"user": 0.0, "system": 0.0, "idle": 100.0, "window_s": 0.0}, "level": 1, "now": now, "tick": 1.0}
+            first = cg.admission.decide(cfg, st, rd, "t-2")
+            self.assertEqual(first.admit, "t-2")
+            cg.admission.settle(st, first, now)
+            self.assertEqual(st["head_ready"]["ticket"], "t-1")
+            st["queue"] = [q for q in st["queue"] if q["ticket"] != "t-2"]
+            rd = dict(rd, now=now + 2.5)
+            second = cg.admission.decide(cfg, st, rd, "t-3")
+            self.assertEqual((second.admit, second.how), ("t-3", "head"))
+            cg.admission.settle(st, second, now + 2.5)
+            self.assertEqual(st["head_ready"]["ticket"], "t-1")
+            self.assertEqual(cg.admission.decide(cfg, st, dict(rd, now=now + 5.0), "t-1").admit, "t-1")
+            cg.admission.settle(st, cg.admission.decide(cfg, st, dict(rd, now=now + 5.0), "t-1"), now + 5.0)
+            self.assertIsNone(st["head_ready"])
+        finally:
+            if old is None:
+                os.environ.pop("CPU_GUARD_FAKE_SYSCTL", None)
+            else:
+                os.environ["CPU_GUARD_FAKE_SYSCTL"] = old
+
+
+class UnreadableHistory(GuardCase):
+    def test_a_history_that_cannot_be_read_is_logged_and_the_guard_goes_on(self):
+        os.mkdir(os.path.join(self.home, "history.jsonl"))
+        h = self.holder()
+        r = self.cli("enter", "--lane", "A", "--holder", str(h.pid), "--cores", "1")
+        self.assertIn("CPU_GUARD_TICKET=t-1", r.stdout, r.stderr)
+        self.assertIn("how", self.status()["running"][0])
+        self.assertIn("history.jsonl is unreadable", self.log_text())
+        os.environ["CPU_GUARD_HOME"] = self.home
+        try:
+            self.assertEqual(cg.history.load(), [])
+        finally:
+            os.environ.pop("CPU_GUARD_HOME", None)
+
+
+class Cause(GuardCase):
+    def rows(self):
+        with open(os.path.join(self.home, "history.jsonl")) as f:
+            return [json.loads(x) for x in f if x.strip()]
+
+    def left(self, *extra):
+        h = self.holder()
+        r = self.cli("enter", "--lane", "A", "--holder", str(h.pid), "--cores", "1")
+        ticket = r.stdout.split("CPU_GUARD_TICKET=")[1].split()[0]
+        self.assertEqual(self.cli("leave", "--ticket", ticket, *extra).returncode, 0)
+        return self.rows()[-1]["cause"]
+
+    def test_leave_records_what_happened(self):
+        self.assertEqual(self.left(), "exited")
+        self.assertEqual(self.left("--rc", "0"), "exited")
+        self.assertEqual(self.left("--rc", "2"), "failed")
+        self.assertEqual(self.left("--rc", "143"), "killed")
+
+    def test_the_trap_in_a_real_shell_passes_the_exit_status(self):
+        for shell, code, cause in (("/bin/sh", 0, "exited"), ("/bin/bash", 3, "failed"), ("/bin/zsh", 3, "failed")):
+            if not os.path.exists(shell):
+                continue
+            h = self.holder()
+            enter = "%s enter --holder $$ --lane A --cores 1" % os.path.join(ROOT, "bin", "cpu-guard")
+            subprocess.run([shell, "-c", 'eval "$(%s)"; exit %d' % (enter, code)], env=self.env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(self.rows()[-1]["cause"], cause, shell)
+
+    def test_run_records_the_real_cause(self):
+        self.assertEqual(self.cli("run", "--lane", "A", "--", "true").returncode, 0)
+        self.assertEqual(self.rows()[-1]["cause"], "exited")
+        self.assertEqual(self.cli("run", "--lane", "A", "--", "false").returncode, 1)
+        self.assertEqual(self.rows()[-1]["cause"], "failed")
+
+    def test_failed_runs_do_not_teach_time_or_ram(self):
+        row = {"lane": "A", "kind": "k", "host": "h", "cores": 2, "mem_need": 2.0, "mem_peak": 50.0, "wall_s": 0.1, "waited_s": 0.0, "how": "head", "cause": "failed", "end_ts": 1.0, "delayed_head_s": 0}
+        rows = [dict(row, end_ts=float(i)) for i in range(10)]
+        self.assertIsNone(cg.history.estimates(rows, "A", "k"))
+        self.assertEqual(cg.history.learned_mem(rows), {})
+
+
+if __name__ == "__main__":
+    unittest.main()
