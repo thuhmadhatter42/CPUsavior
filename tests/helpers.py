@@ -110,6 +110,7 @@ class GuardCase(unittest.TestCase):
         self.env["CPU_GUARD_POLL"] = self.poll
         self.env["CPU_GUARD_FAKE_LOAD"] = "0"  # the machine's real load must never gate a test; load tests set their own
         self.env["CPU_GUARD_FAKE_CPU"] = "0,0,100"
+        self.env["CPU_GUARD_FAKE_MEMORY"] = "1"
         self.env["PATH"] = py_bin_dir() + os.pathsep + self.env.get("PATH", "")
         self.env["HOME"] = os.environ.get("HOME", "")
         self.procs = []

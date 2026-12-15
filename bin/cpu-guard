@@ -27,6 +27,11 @@ PRIO_RANK = {"high": 0, "normal": 1, "low": 2}
 DOORS = ("open", "closed")
 LANE_DEFAULTS = {"cores": 4, "priority": "normal", "door": "open"}
 RESERVE_DEFAULT = 2
+MEMORY_SYSCTL = "kern.memorystatus_vm_pressure_level"
+MEMORY_LEVELS = {1: "normal", 2: "warn", 4: "critical"}
+MEMORY_GATES = ("off", "warn", "critical")
+MEMORY_GATE_DEFAULT = "warn"
+MEMORY_HOLD_AT = {"warn": 2, "critical": 4}
 LABEL_MAX = 60
 CPU_WINDOW = 0.25
 CPU_WINDOW_MAX = 1.5
@@ -162,7 +167,7 @@ def atomic_write(path, obj):
 
 
 def default_config():
-    return {"version": 1, "pool": None, "reserve": RESERVE_DEFAULT, "load_gate": None, "lanes": {}, "rules": [], "rule_seq": 0}
+    return {"version": 1, "pool": None, "reserve": RESERVE_DEFAULT, "load_gate": None, "memory_gate": MEMORY_GATE_DEFAULT, "lanes": {}, "rules": [], "rule_seq": 0}
 
 
 def default_state():
@@ -188,6 +193,8 @@ def _check_config(c):
     gate = c.get("load_gate")
     if gate is not None and gate != "auto" and not _is_percent(gate):
         raise ValueError("load_gate %r" % (gate,))
+    if c.get("memory_gate", MEMORY_GATE_DEFAULT) not in MEMORY_GATES:
+        raise ValueError("memory_gate %r" % (c["memory_gate"],))
     if not isinstance(c.get("lanes", {}), dict):
         raise ValueError("lanes is not an object")
     for k, v in c.get("lanes", {}).items():
@@ -336,6 +343,15 @@ def load_gate_mode(config):
     return "off" if gate is None else "auto" if gate == "auto" else "set"
 
 
+def memory_gate_mode(config):
+    return config.get("memory_gate", MEMORY_GATE_DEFAULT)
+
+
+def memory_holds(config, level):
+    mode = memory_gate_mode(config)
+    return level is not None and mode != "off" and level >= MEMORY_HOLD_AT[mode]
+
+
 def busy_limit(config):
     mode = load_gate_mode(config)
     if mode == "off":
@@ -357,12 +373,22 @@ def load_avg():
     return [v, v, v]
 
 
+_LIBSYSTEM = []
 _MACH = []
+
+
+def libsystem():
+    if not _LIBSYSTEM:
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        lib.sysctlbyname.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
+        lib.sysctlbyname.restype = ctypes.c_int
+        _LIBSYSTEM.append(lib)
+    return _LIBSYSTEM[0]
 
 
 def cpu_ticks():
     if not _MACH:
-        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        lib = libsystem()
         lib.mach_host_self.restype = ctypes.c_uint
         lib.host_statistics.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)]
         lib.host_statistics.restype = ctypes.c_int
@@ -401,8 +427,33 @@ def cpu_busy(reading):
     return reading["user"] + reading["system"]
 
 
+def memory_reading():
+    fake = os.environ.get("CPU_GUARD_FAKE_MEMORY")
+    if fake is not None:
+        if fake.startswith("@"):
+            with open(fake[1:]) as f:
+                fake = f.read().strip()
+        try:
+            level = int(fake)
+        except ValueError:
+            raise GuardError("%s read %r, not a pressure level" % (MEMORY_SYSCTL, fake))
+    else:
+        value = ctypes.c_int(0)
+        size = ctypes.c_size_t(ctypes.sizeof(value))
+        if libsystem().sysctlbyname(MEMORY_SYSCTL.encode(), ctypes.byref(value), ctypes.byref(size), None, 0) != 0:
+            raise GuardError("%s could not be read: %s" % (MEMORY_SYSCTL, os.strerror(ctypes.get_errno())))
+        level = value.value
+    if level not in MEMORY_LEVELS:
+        raise GuardError("%s read %d, not one of %s" % (MEMORY_SYSCTL, level, sorted(MEMORY_LEVELS)))
+    return {"pressure": MEMORY_LEVELS[level], "level": level}
+
+
 def gate_busy(config):
     return None if load_gate_mode(config) == "off" else cpu_busy(cpu_reading())
+
+
+def gate_memory(config):
+    return None if memory_gate_mode(config) == "off" else memory_reading()["level"]
 
 
 def lane_cfg(config, name):
@@ -430,7 +481,7 @@ def free_cores(state, pool):
     return pool - sum(r["cores"] for r in state["running"])
 
 
-def blocked_by(config, state, entry, pool, busy=None):
+def blocked_by(config, state, entry, pool, busy=None, level=None):
     lc = lane_cfg(config, entry["lane"])
     if lc["door"] == "closed":
         return "door closed"
@@ -441,30 +492,32 @@ def blocked_by(config, state, entry, pool, busy=None):
     limit = busy_limit(config)
     if limit is not None and busy is not None and state["running"] and busy >= limit:
         return "load"
+    if state["running"] and memory_holds(config, level):
+        return "memory"
     return None
 
 
-def pick_head(config, state, pool, busy=None):
+def pick_head(config, state, pool, busy=None, level=None):
     for e in service_order(config, state["queue"]):
-        why = blocked_by(config, state, e, pool, busy)
+        why = blocked_by(config, state, e, pool, busy, level)
         if why in ("lane busy", "door closed"):
             continue
         return None if why else e
     return None
 
 
-def wait_reasons(config, state, pool, busy=None):
+def wait_reasons(config, state, pool, busy=None, level=None):
     order = service_order(config, state["queue"])
-    own = {e["ticket"]: blocked_by(config, state, e, pool, busy) for e in order}
+    own = {e["ticket"]: blocked_by(config, state, e, pool, busy, level) for e in order}
     head_why = next((own[e["ticket"]] for e in order if own[e["ticket"]] not in ("lane busy", "door closed")), None)
     return {t: why or head_why or "ready" for t, why in own.items()}
 
 
-def ahead_of(config, state, entry, pool, busy=None):
+def ahead_of(config, state, entry, pool, busy=None, level=None):
     order = service_order(config, state["queue"] + ([entry] if entry["ticket"] not in [q["ticket"] for q in state["queue"]] else []))
     idx = [e["ticket"] for e in order].index(entry["ticket"])
-    why = blocked_by(config, state, entry, pool, busy)
-    return idx + (1 if why and why != "load" else 0)
+    why = blocked_by(config, state, entry, pool, busy, level)
+    return idx + (1 if why and why not in ("load", "memory") else 0)
 
 
 LIBPROC = "/usr/lib/libproc.dylib"
@@ -678,6 +731,7 @@ def acquire(lane, who, label, holder):
     try:
         while True:
             busy = cpu_busy(cpu_reading()) if gate_on else None
+            level = gate_memory(config)
             with locked():
                 config = load_config()
                 state = load_state()
@@ -686,7 +740,7 @@ def acquire(lane, who, label, holder):
                 if not mine:
                     raise GuardError("ticket %s vanished from the line" % ticket)
                 pool = pool_size(config)
-                head = pick_head(config, state, pool, busy)
+                head = pick_head(config, state, pool, busy, level)
                 if head is not None and head["ticket"] == ticket:
                     need = lane_need(config, lane, pool)
                     free_before = free_cores(state, pool)
@@ -697,17 +751,22 @@ def acquire(lane, who, label, holder):
                     info("admit %s lane=%s cores=%d waited=%.1fs free_before=%d/%d" % (ticket, lane, need, time.time() - t0, free_before, pool))
                     tell("cpu-guard: in — lane %s, %d cores, waited %s\n" % (lane, need, fmt_dur(time.time() - t0)))
                     return run
-                ahead = ahead_of(config, state, mine[0], pool, busy)
+                ahead = ahead_of(config, state, mine[0], pool, busy, level)
                 need = lane_need(config, lane, pool)
-                by_load = blocked_by(config, state, mine[0], pool, busy) == "load"
+                held = blocked_by(config, state, mine[0], pool, busy, level)
+                held = held if held in ("load", "memory") else None
                 limit = busy_limit(config)
                 gate_on = load_gate_mode(config) != "off"
                 if changed:
                     atomic_write(path_of("state.json"), state)
-            if (ahead, by_load) != last_ahead:
-                extra = (" CPU %.0f%% busy is at or over %.0f%%; waiting for it to drop." % (busy, limit)) if by_load else ""
+            if (ahead, held) != last_ahead:
+                extra = ""
+                if held == "load":
+                    extra = " CPU %.0f%% busy is at or over %.0f%%; waiting for it to drop." % (busy, limit)
+                elif held == "memory":
+                    extra = " Memory pressure %s; waiting for it to drop." % MEMORY_LEVELS[level]
                 tell("cpu-guard: waiting for a CPU slot (%d ahead, lane %s, %d cores).%s You're in line; don't retry.\n" % (ahead, lane, need, extra))
-                last_ahead = (ahead, by_load)
+                last_ahead = (ahead, held)
             time.sleep(poll)
     except BaseException:
         drop_ticket(ticket)
@@ -880,6 +939,7 @@ def host_name():
 
 def snapshot():
     cpu = cpu_reading()
+    memory = memory_reading()
     with locked():
         config = load_config()
         state = load_state()
@@ -902,7 +962,7 @@ def snapshot():
                 "adopted": r.get("adopted", False), "pids": r["pids"], "since": r["since"]}
                for r in sorted(state["running"], key=lambda r: r["seq"])]
     queue = []
-    why = wait_reasons(config, state, pool, cpu_busy(cpu))
+    why = wait_reasons(config, state, pool, cpu_busy(cpu), memory["level"])
     for pos, q in enumerate(service_order(config, state["queue"]), 1):
         queue.append({"ticket": q["ticket"], "lane": q["lane"], "who": q["who"], "label": q["label"],
                       "position": pos, "blocked_by": why[q["ticket"]], "since": q["since"]})
@@ -910,6 +970,7 @@ def snapshot():
             "pool_mode": "set" if pool_is_set(config) else "auto", "pool_calculated": auto_pool(config),
             "reserve": config["reserve"], "logical_cpus": logical_cpus(), "cpu": cpu,
             "load_limit": busy_limit(config), "load_limit_mode": load_gate_mode(config),
+            "memory": memory, "memory_limit": memory_gate_mode(config),
             "default_cores": LANE_DEFAULTS["cores"],
             "cores_in_use": sum(r["cores"] for r in running), "load": [round(x, 2) for x in load],
             "lanes": lanes, "running": running, "queue": queue}
@@ -932,10 +993,12 @@ def cmd_status(args):
     out.append("CPU Savior %s · %s" % (s["version"], s["host"]))
     held = ("auto: %d calculated, %d reserved for J" % (s["pool_calculated"] + s["reserve"], s["reserve"])) if s["pool_mode"] == "auto" else "set"
     gate = "off" if s["load_limit"] is None else "waits at %g%% busy, %s" % (s["load_limit"], s["load_limit_mode"])
+    memory_gate = "off" if s["memory_limit"] == "off" else "holds new jobs at %s" % s["memory_limit"]
     c = s["cpu"]
     out.append("pool %d (%s) · in use %d" % (s["pool"], held, s["cores_in_use"]))
     out.append("CPU %.0f%% user, %.0f%% system, %.0f%% idle · load %s · load gate %s" % (
         c["user"], c["system"], c["idle"], " ".join("%.1f" % x for x in s["load"]), gate))
+    out.append("memory pressure %s (level %d) · memory gate %s" % (s["memory"]["pressure"], s["memory"]["level"], memory_gate))
     out.append("")
     out.append("Lanes")
     if not s["lanes"]:
@@ -955,7 +1018,8 @@ def cmd_status(args):
     if not s["queue"]:
         out.append("  (empty)")
     for q in s["queue"]:
-        out.append("  %d. %s  %-14s %s  %s  waiting %s (%s)" % (q["position"], q["ticket"], q["lane"], q["who"] or "-", q["label"] or "-", _age(q["since"]), q["blocked_by"]))
+        reason = "memory pressure %s" % s["memory"]["pressure"] if q["blocked_by"] == "memory" else q["blocked_by"]
+        out.append("  %d. %s  %-14s %s  %s  waiting %s (%s)" % (q["position"], q["ticket"], q["lane"], q["who"] or "-", q["label"] or "-", _age(q["since"]), reason))
     out.append("")
     a, b = log_paths()
     out.append("Logs: %s" % a)
@@ -1008,6 +1072,11 @@ def cmd_pool(args):
             config["load_gate"] = None if args.n == "off" else args.n
             atomic_write(path_of("config.json"), config)
             info("load gate set %s (%s)" % (load_gate_mode(config), busy_limit(config)))
+            return 0
+        if args.pool_cmd == "set-memory":
+            config["memory_gate"] = args.mode
+            atomic_write(path_of("config.json"), config)
+            info("memory gate set %s" % memory_gate_mode(config))
             return 0
         if args.pool_cmd == "reserve":
             if args.n >= calculated_pool():
@@ -1488,13 +1557,15 @@ def build_parser():
     lr = lsub.add_parser("rm", help="Remove a lane", description="Remove a lane. It comes back with defaults on its next job.")
     lr.add_argument("name", help="Lane name")
 
-    pl = sub.add_parser("pool", help="Set the pool, the reserve and the load gate", description="Cores the guard hands out, the cores held back for J, and the CPU busy the head of the line waits under while a job runs.")
+    pl = sub.add_parser("pool", help="Set the pool, the reserve and the load and memory gates", description="Cores the guard hands out, the cores held back for J, the CPU busy the head of the line waits under while a job runs, and the memory pressure it waits under.")
     psub = pl.add_subparsers(dest="pool_cmd", metavar="ACTION")
     ps = psub.add_parser("set", help="Set the pool size", description="Pool size, or 'auto' (the calculated pool, the smaller of logical CPUs and RAM in GB / 2, minus the reserve).")
     ps.add_argument("n", type=_pool_arg, metavar="N", help="Cores, or auto")
     psub.add_parser("auto", help="Back to the calculated pool", description="Clear an explicit pool; use min(logical CPUs, floor(RAM GB / 2)) minus the reserve.")
     pg = psub.add_parser("set-load", help="Set the load gate", description="Off by default. On, while a job is running the head of the line waits until measured CPU busy (user + system) is under N percent. With nothing running it goes in at any load. auto = the share of cores outside the reserve.")
     pg.add_argument("n", type=_load_arg, metavar="N", help="CPU busy percent 1-100, auto or off")
+    pm = psub.add_parser("set-memory", help="Set the memory gate", description="Default warn. While a job is running the head of the line waits while macOS memory pressure (kern.memorystatus_vm_pressure_level) is at the chosen level or worse: warn = warn and critical, critical = only critical, off = never. With nothing running it goes in at any pressure. Running jobs are never touched.")
+    pm.add_argument("mode", choices=MEMORY_GATES, metavar="MODE", help="off, warn or critical")
     pv = psub.add_parser("reserve", help="Cores held back for J", description="Cores the auto pool keeps free for J (default 2). The auto pool is the calculated pool minus this. A pool set by hand is taken as given.")
     pv.add_argument("n", type=_reserve_arg, metavar="N", help="Cores, 0 or more")
     ad = sub.add_parser("adopt", help="Count a running process against the pool",

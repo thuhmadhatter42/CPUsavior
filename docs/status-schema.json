@@ -18,6 +18,10 @@
     "default_cores": {"type": "integer", "minimum": 1, "description": "Cores a new lane starts with (its first job creates it; after lane rm it comes back with this). The engine's one default; show it, never copy it. Added 0.1.4."},
     "load_limit": {"type": ["number", "null"], "minimum": 1, "description": "The load gate: while at least one job is running, the head of the line waits until CPU busy (cpu.user + cpu.system) is under this percent; with nothing running it goes in at any load. null = off, the default since 0.1.7. In 0.1.3-0.1.6 it was a 1 minute load average. Added 0.1.3."},
     "load_limit_mode": {"type": "string", "enum": ["off", "auto", "set"], "description": "off = no load gate (default); auto = 100 x (logical CPUs - reserve) / logical CPUs; set = pool set-load N. off added 0.1.7."},
+    "memory": {"type": "object", "required": ["pressure", "level"], "description": "macOS memory pressure, read from kern.memorystatus_vm_pressure_level. Added 0.1.9.",
+      "properties": {"pressure": {"type": "string", "enum": ["normal", "warn", "critical"]},
+                     "level": {"type": "integer", "enum": [1, 2, 4], "description": "1 normal, 2 warn, 4 critical."}}},
+    "memory_limit": {"type": "string", "enum": ["off", "warn", "critical"], "description": "The memory gate: while at least one job is running, the head of the line waits while memory pressure is at this level or worse; with nothing running it goes in at any pressure. warn is the default; set with pool set-memory. Added 0.1.9."},
     "cores_in_use": {"type": "integer", "minimum": 0},
     "load": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "1, 5, 15 minute load average."},
     "lanes": {
@@ -66,7 +70,7 @@
           "who": {"type": "string"},
           "label": {"type": "string"},
           "position": {"type": "integer", "minimum": 1},
-          "blocked_by": {"type": "string", "enum": ["lane busy", "cores", "door closed", "load", "ready"], "description": "ready = nothing holds it and nothing ahead of it is blocked; it goes in at its next check (at most a poll, 2 s). A job behind a blocked head shows the head's reason. load = the load gate is on, a job is running and CPU busy is at or over load_limit; the head of the line waits for it to drop or the running jobs to finish. With the gate off (default) load never appears."},
+          "blocked_by": {"type": "string", "enum": ["lane busy", "cores", "door closed", "load", "memory", "ready"], "description": "ready = nothing holds it and nothing ahead of it is blocked; it goes in at its next check (at most a poll, 2 s). A job behind a blocked head shows the head's reason. load = the load gate is on, a job is running and CPU busy is at or over load_limit; the head of the line waits for it to drop or the running jobs to finish. With the gate off (default) load never appears. memory = the memory gate is on, a job is running and memory pressure (memory.pressure) is at or over memory_limit; the head of the line waits for it to drop or the running jobs to finish. With memory_limit off memory never appears. Added 0.1.9."},
           "since": {"type": "string"}
         }
       }
