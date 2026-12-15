@@ -8,7 +8,7 @@ import time
 import unittest
 
 import helpers
-from helpers import GuardCase, HOOK, CLI, PY, ROOT, TMPROOT
+from helpers import GuardCase, HOOK, CLI, PY, ROOT, TMPROOT, start_cost
 
 SESSION = "54a32719-1111-2222-3333-444455556666"
 
@@ -16,16 +16,6 @@ SESSION = "54a32719-1111-2222-3333-444455556666"
 def child_cpu():
     u = resource.getrusage(resource.RUSAGE_CHILDREN)
     return u.ru_utime + u.ru_stime
-
-
-def start_cost():
-    best = None
-    for _ in range(3):
-        t0 = time.time()
-        subprocess.run([PY, "-c", "pass"], capture_output=True, timeout=60)
-        d = time.time() - t0
-        best = d if best is None else min(best, d)
-    return best
 
 
 class DoorCase(GuardCase):
@@ -121,12 +111,26 @@ class Fixtures(DoorCase):
                     "python3 %s/render.py https://x.org --help" % rs, "python3 %s/search.py google --help" % rs,
                     "npx playwright test --help", "node scripts/puppeteer-shot.js --version", "./build-app.sh --help",
                     "swift build --version", "cargo build -h", "go test -h", "cmake --build build --help",
-                    "ninja --version", "sh /x/build.sh -h", "npm run build --help", "timeout 100 python3 %s/render.py -V" % rs,
-                    "python3 %s/render.py -V" % rs):
+                    "ninja --version", "sh /x/build.sh -h", "npm run build --help"):
             self.passes(cmd)
         self.gated("python3 %s/render.py https://x.org" % rs)
         self.gated("ctest -V")
         self.gated("swift build -v")
+
+    def test_help_flag_after_the_pass_through_marker_is_still_gated(self):
+        for cmd in ("swift build -- --help", "cargo run -- --help", "npm run build -- --help", "go test ./... -args -h",
+                    "go test ./... -args --version", "make -- --help"):
+            self.gated(cmd)
+
+    def test_capital_v_is_not_a_help_flag(self):
+        for cmd in ("./build.sh -V", "make -V", "make -V CC"):
+            self.gated(cmd)
+
+    def test_a_help_call_that_skips_a_custom_rule_is_logged(self):
+        self.cli("rule", "add", "--comm", "ffmpeg")
+        self.passes("ffmpeg --help")
+        self.assertIn("skipping custom rule: ffmpeg --help", self.log_text("door-errors.log"))
+        self.gated("ffmpeg -i a.wav b.mp3")
 
     def test_already_gated_is_left_alone(self):
         self.passes('eval "$(~/.claude/scripts/cpu-guard enter --holder $$ --lane x --who a --label b)" && make -j"$CPU_GUARD_JOBS"')
@@ -566,13 +570,13 @@ class EndToEnd(DoorCase):
         d = self.fake_tools()
         for tool in ("cargo",):
             with open(os.path.join(d, tool), "w") as f:
-                f.write("#!/bin/sh\nsleep 60\n")
+                f.write("#!/bin/sh\nsleep 5\n")
             os.chmod(os.path.join(d, tool), 0o755)
         for tool in ("make", "swift"):
             with open(os.path.join(d, tool), "w") as f:
-                f.write("#!/bin/sh\nsleep 60\n")
+                f.write("#!/bin/sh\nsleep 5\n")
         with open(os.path.join(self.work, "build.sh"), "w") as f:
-            f.write("#!/bin/sh\nsleep 60\n")
+            f.write("#!/bin/sh\nsleep 5\n")
         os.makedirs(os.path.join(self.work, "sub"), exist_ok=True)
         shapes = ['make -j8', 'bash -c "make -j8"', "sh build.sh", 'sh -c "swift build"', "cd sub && make", "env FOO=1 cargo build"]
         for cmd in shapes:

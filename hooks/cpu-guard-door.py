@@ -435,10 +435,18 @@ def shell_c_text(name, args):
 
 
 INFO_FLAGS = ("--help", "-h", "--version")
+PASS_THROUGH = ("--", "-args")
+
+
+def own_flags(args):
+    for k, a in enumerate(args):
+        if a in PASS_THROUGH:
+            return args[:k]
+    return args
 
 
 def info_call(name, args):
-    return any(a in INFO_FLAGS for a in args) or (name != "ctest" and "-V" in args)
+    return any(a in INFO_FLAGS for a in own_flags(args))
 
 
 def classify(seg, i, cwd="", rules=None):
@@ -448,6 +456,8 @@ def classify(seg, i, cwd="", rules=None):
         hits = analyze(inner, rules)[1]
         return Hit(hits[0][1].kind, None, None, hits[0][1].rule) if hits else None
     if vals and info_call(os.path.basename(vals[0]), vals[1:]):
+        if rules and custom_rule(os.path.basename(vals[0]), " ".join(vals), rules) is not None:
+            door_error("door: help/version call passed ungated, skipping custom rule: %s" % " ".join(vals)[:200])
         return None
     hit = _classify_builtin(seg, i, cwd)
     if hit is None and rules:
@@ -470,13 +480,13 @@ def _classify_builtin(seg, i, cwd=""):
     if _browser_job(name, args, cwd):
         return _builtin("browser", i, i)
     if PYTHON.match(name) and args and os.path.basename(args[0]) == "waf":
-        return _builtin("waf", i + 1, i + 1) if not any(a in LIGHT["waf"] for a in args[1:]) else None
+        return _builtin("waf", i + 1, i + 1) if not any(a in LIGHT["waf"] for a in own_flags(args[1:])) else None
     if name in ("sh", "bash", "zsh") and args and not args[0].startswith("-") and fnmatch.fnmatch(os.path.basename(args[0]), "build*.sh"):
         return _builtin("script", i + 1, i + 1)
     if name in ("make", "gmake"):
-        return None if any(a in LIGHT["make"] for a in args) else _builtin("make", i, i)
+        return None if any(a in LIGHT["make"] for a in own_flags(args)) else _builtin("make", i, i)
     if name in ("ninja", "waf", "xcodebuild", "ctest"):
-        return None if any(a in LIGHT[name] for a in args) else _builtin(name, i, i)
+        return None if any(a in LIGHT[name] for a in own_flags(args)) else _builtin(name, i, i)
     if name == "swift":
         return _builtin("swift", i, i + 1) if args and args[0] in ("build", "test") else None
     if name == "cargo":
