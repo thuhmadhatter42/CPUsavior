@@ -34,7 +34,8 @@ struct GuardStatus: Decodable, Equatable {
         var enabled: Bool?
         var defaultOn: Bool?
         var capPct: Int?
-        static let capRange = 25...75
+        static let capMax = 75
+        static let capRange = 1...capMax
 
         enum CodingKeys: String, CodingKey { case enabled; case defaultOn = "default", capPct = "cap_pct" }
         init(enabled: Bool? = nil, defaultOn: Bool? = nil, capPct: Int? = nil) {

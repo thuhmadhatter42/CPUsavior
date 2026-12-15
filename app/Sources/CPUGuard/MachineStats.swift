@@ -116,7 +116,7 @@ struct MemoryStats: Equatable {
     }
 
     var used: UInt64 { app + wired + compressed }
-    var fill: Double? { Shown.fraction(Double(used) / Double(total)) }
+    var fill: Double? { total > 0 ? Shown.saturating(Double(used) / Double(total)) : nil }
 
     static func make(vm: VMCounts, pageSize: UInt64, total: UInt64, swapUsed: UInt64, swapTotal: UInt64,
                      pressure: MemoryPressure, flow: SwapFlow? = nil, swappingNow: Bool = false) -> MemoryStats {
@@ -144,7 +144,10 @@ struct NetRate: Equatable {
     var outPacketsPerSecond: Double
     var interfaces: Int
 
-    var fill: Double? { Shown.fraction(((inPerSecond + outPerSecond) / Self.scaleBytesPerSecond).squareRoot()) }
+    var fill: Double? {
+        guard Shown.valid(inPerSecond, .bytes) != nil, Shown.valid(outPerSecond, .bytes) != nil else { return nil }
+        return Shown.saturating(((inPerSecond + outPerSecond) / Self.scaleBytesPerSecond).squareRoot())
+    }
 
     static func between(_ a: [String: IfCounters], _ b: [String: IfCounters], seconds: Double) -> NetRate? {
         guard seconds > 0 else { return nil }

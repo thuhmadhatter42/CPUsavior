@@ -186,7 +186,7 @@ final class NonFiniteTests: DecodingTestCase {
             XCTAssertNil(net.fill, "\(bad)")
         }
         XCTAssertNil(MemoryStats(total: 0, app: 1, wired: 0, compressed: 0, cached: 0, swapUsed: 0, swapTotal: 0, pressure: .normal, flow: nil, swappingNow: false).fill)
-        XCTAssertNil(MemoryStats(total: 10, app: 20, wired: 0, compressed: 0, cached: 0, swapUsed: 0, swapTotal: 0, pressure: .normal, flow: nil, swappingNow: false).fill)
+        XCTAssertEqual(MemoryStats(total: 10, app: 20, wired: 0, compressed: 0, cached: 0, swapUsed: 0, swapTotal: 0, pressure: .normal, flow: nil, swappingNow: false).fill, 1)
 
         let gauge = RingsStrip.memoryGauge(MemoryStats(total: 0, app: 1, wired: 0, compressed: 0, cached: 0, swapUsed: 0, swapTotal: 0,
                                                        pressure: .normal, flow: nil, swappingNow: false), tint: .pressure, glow: true, accent: .amber)
@@ -200,8 +200,20 @@ final class NonFiniteTests: DecodingTestCase {
         XCTAssertEqual(Elapsed.text(seconds: 400_000_000), Shown.mark)
         XCTAssertEqual(Elapsed.short(seconds: -1), Shown.mark)
         XCTAssertEqual(Elapsed.short(seconds: 90), "1m")
-        XCTAssertEqual(CoreStepper.shown(5, in: 1...4), nil)
         XCTAssertEqual(JobText.linkedFree(nil), 0)
+    }
+
+    func testRatesAboveTheScaleDrawFullAndStillShowTheRealRate() {
+        for rate in [NetRate.scaleBytesPerSecond * 1.0001, 1e9, 1e12, 1e17] {
+            let n = NetRate(inPerSecond: rate, outPerSecond: 0, inPacketsPerSecond: 1, outPacketsPerSecond: 1, interfaces: 1)
+            XCTAssertEqual(n.fill, 1, "\(rate)")
+            XCTAssertNotEqual(Shown.rate(rate), Shown.mark)
+        }
+        XCTAssertEqual(Shown.rate(1e9), "954M/s")
+        let invalid = NetRate(inPerSecond: .nan, outPerSecond: 1e9, inPacketsPerSecond: 0, outPacketsPerSecond: 0, interfaces: 1)
+        XCTAssertNil(invalid.fill)
+        XCTAssertNil(NetRate(inPerSecond: 1e19, outPerSecond: 0, inPacketsPerSecond: 0, outPacketsPerSecond: 0, interfaces: 1).fill)
+        XCTAssertEqual(NetRate(inPerSecond: 0, outPerSecond: 0, inPacketsPerSecond: 0, outPacketsPerSecond: 0, interfaces: 1).fill, 0)
     }
 
     func testAnInvalidUseOrPoolLightsNoCores() throws {

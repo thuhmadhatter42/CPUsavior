@@ -29,6 +29,8 @@ enum Shown {
 
     static func fraction(_ v: Double) -> Double? { valid(v, .unit) }
 
+    static func saturating(_ v: Double) -> Double? { v.isFinite && v >= 0 ? min(1, v) : nil }
+
     static func number(_ v: Double, _ kind: Kind, places: Int = 1) -> String {
         valid(v, kind).map { String(format: "%.\(places)f", $0) } ?? mark
     }

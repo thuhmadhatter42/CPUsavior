@@ -85,7 +85,7 @@ final class GuardModel: ObservableObject {
     }
     var linkOn: Bool { pendingLinkOn ?? status?.link?.enabled ?? true }
     var linkDefault: Bool { pendingLinkDefault ?? status?.link?.defaultOn ?? true }
-    var capPct: Int { pendingCap ?? status?.link?.capPct ?? 75 }
+    var capPct: Int { pendingCap ?? status?.link?.capPct ?? GuardStatus.Link.capMax }
     var reniceOn: Bool { pendingRenice ?? (status?.renice == "on") }
     var pool: Int { pendingPool ?? status?.pool ?? 0 }
     var poolAuto: Bool { pendingPoolAuto ?? status?.poolAuto ?? false }

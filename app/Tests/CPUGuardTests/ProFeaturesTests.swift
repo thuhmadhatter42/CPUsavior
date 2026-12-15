@@ -80,7 +80,7 @@ final class ProFeaturesTests: DecodingTestCase {
     }
 
     func testTheCapStepperNeverOffersMoreThan75() {
-        XCTAssertEqual(GuardStatus.Link.capRange, 25...75)
+        XCTAssertEqual(GuardStatus.Link.capRange, 1...75)
         let src = (try? String(contentsOf: Self.sourceDir.appendingPathComponent("LinkPanes.swift"), encoding: .utf8)) ?? ""
         XCTAssertTrue(src.contains("range: GuardStatus.Link.capRange"))
         XCTAssertFalse(src.contains("25...100"))

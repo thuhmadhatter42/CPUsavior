@@ -38,11 +38,11 @@ final class MachineStatsTests: XCTestCase {
         XCTAssertEqual(m.pressure, .warn)
     }
 
-    func testMemoryFillIsUnknownWhenUsedPassesTotalAndPurgeableOverInternalIsZeroApp() {
+    func testMemoryFillIsFullWhenUsedPassesTotalAndPurgeableOverInternalIsZeroApp() {
         let vm = VMCounts(wired: 4000, compressed: 0, purgeable: 50, internalPages: 10)
         let m = MemoryStats.make(vm: vm, pageSize: 4096, total: 1000 * 4096, swapUsed: 0, swapTotal: 0, pressure: .critical)
         XCTAssertEqual(m.app, 0)
-        XCTAssertNil(m.fill)
+        XCTAssertEqual(m.fill, 1)
     }
 
     func testPressureLevelsAreTheKernelsThree() {
@@ -73,7 +73,8 @@ final class MachineStatsTests: XCTestCase {
         let quarter = NetRate(inPerSecond: NetRate.scaleBytesPerSecond / 4, outPerSecond: 0, inPacketsPerSecond: 0, outPacketsPerSecond: 0, interfaces: 1)
         XCTAssertEqual(try XCTUnwrap(quarter.fill), 0.5, accuracy: 1e-9)
         let over = NetRate(inPerSecond: NetRate.scaleBytesPerSecond * 3, outPerSecond: 0, inPacketsPerSecond: 0, outPacketsPerSecond: 0, interfaces: 1)
-        XCTAssertNil(over.fill)
+        XCTAssertEqual(over.fill, 1, "beyond the gigabit scale is a full ring, not no reading")
+        XCTAssertEqual(Shown.rate(over.inPerSecond), "358M/s")
     }
 
     func testTextIsAbbreviated() {

@@ -155,15 +155,28 @@ final class WorkRowsTests: DecodingTestCase {
         XCTAssertEqual(try XCTUnwrap(s.queue.first).why, "memory pressure")
     }
 
-    func testStepperShowsNothingForAnEngineValueOutsideItsRange() {
-        let range = 25...75
-        XCTAssertNil(CoreStepper.shown(100, in: range))
-        XCTAssertNil(CoreStepper.shown(10, in: range))
-        XCTAssertEqual(CoreStepper.shown(25, in: range), 25)
-        XCTAssertEqual(CoreStepper.shown(75, in: range), 75)
-        XCTAssertEqual(CoreStepper.stepped(50, in: range, by: -5), 45)
-        XCTAssertEqual(CoreStepper.stepped(50, in: range, by: 5), 55)
-        XCTAssertNil(CoreStepper.stepped(75, in: range, by: 5))
-        XCTAssertNil(CoreStepper.stepped(25, in: range, by: -5))
+    func testStepperAlwaysShowsTheRealValueAndOnePressLandsInRange() {
+        let range = 4...16
+        XCTAssertEqual(CoreStepper.stepTarget(2, in: range, by: -1), nil, "below the range: only plus")
+        XCTAssertEqual(CoreStepper.stepTarget(2, in: range, by: 1), 4, "the first plus sets the min")
+        XCTAssertEqual(CoreStepper.stepTarget(40, in: range, by: 1), nil, "above the range: only minus")
+        XCTAssertEqual(CoreStepper.stepTarget(40, in: range, by: -1), 16, "the first minus sets the max")
+        XCTAssertEqual(CoreStepper.stepTarget(8, in: range, by: 1), 9)
+        XCTAssertEqual(CoreStepper.stepTarget(8, in: range, by: -1), 7)
+        XCTAssertNil(CoreStepper.stepTarget(16, in: range, by: 1))
+        XCTAssertNil(CoreStepper.stepTarget(4, in: range, by: -1))
+        XCTAssertEqual(CoreStepper.stepTarget(15, in: range, by: 5), 16, "a step that overshoots lands on the end")
+    }
+
+    func testTheLinkCapStepperMatchesTheCLIsRangeAndStepsFromTen() {
+        XCTAssertEqual(GuardStatus.Link.capRange, 1...75)
+        let range = GuardStatus.Link.capRange
+        XCTAssertEqual(Shown.count(10), "10")
+        XCTAssertEqual(CoreStepper.stepTarget(10, in: range, by: 5), 15)
+        XCTAssertEqual(CoreStepper.stepTarget(10, in: range, by: -5), 5)
+        XCTAssertEqual(CoreStepper.stepTarget(5, in: range, by: -5), 1)
+        XCTAssertNil(CoreStepper.stepTarget(1, in: range, by: -5))
+        XCTAssertEqual(CoreStepper.stepTarget(90, in: range, by: -5), 75)
+        XCTAssertEqual(CoreStepper.stepTarget(0, in: range, by: 5), 1)
     }
 }

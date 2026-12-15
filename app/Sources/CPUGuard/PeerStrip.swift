@@ -9,7 +9,7 @@ struct CapBar: View {
 
     var body: some View {
         let t = Self.tone(used: used, cap: cap)
-        let f: Double? = cap > 0 ? (Shown.fraction(used / cap) ?? (t == 2 && Shown.valid(used, .cores) != nil && Shown.valid(cap, .cores) != nil ? 1 : nil)) : nil
+        let f: Double? = Shown.valid(used, .cores) != nil && Shown.valid(cap, .cores) != nil && cap > 0 ? Shown.saturating(used / cap) : nil
         GeometryReader { g in
             ZStack(alignment: .leading) {
                 RoundedRectangle(cornerRadius: 1.5).fill(Look.selected)
