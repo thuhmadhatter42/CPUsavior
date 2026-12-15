@@ -67,7 +67,7 @@ class RouteAndRun(PeerCase):
             f.write("check:\n\t@sleep 30\n")
         subprocess.run(["/usr/bin/git", "-C", self.repo, "commit", "-aqm", "y", "--author=t <t@t>"], env=dict(os.environ, GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"))
         self.hog()
-        p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo, env={"CPU_GUARD_CLEANUP_GRACE": "10"})
+        p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo, env={"CPU_GUARD_CLEANUP_GRACE": "40"})
         self.wait_until(lambda: [r for r in self.status()["running"] if r["host"] == "sofia" and r["remote"]["phase"] == "running"])
         p.send_signal(signal.SIGTERM)
         self.assertEqual(p.wait(timeout=20), 143)
