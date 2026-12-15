@@ -86,7 +86,7 @@ struct MemStepper: View {
         let canUp = up != nil
         let canDown = value != nil
         let display = MemSteps.display(value, total: total)
-        if display.outside { StepRule.note("ram", display.text, limit: Shown.gb(MemSteps.top(total: total) ?? total ?? 0)) }
+        if display.outside { StepRule.note("ram", display.text, limit: display.limit) }
         return HStack(spacing: 0) {
             step("minus", can: canDown, name: "Less RAM") { set(MemSteps.previous(from: value, total: total)) }
             Text(display.text).font(Look.number(11, .medium)).foregroundColor(display.outside ? Look.warn : (value == nil ? Look.dim : Look.text))

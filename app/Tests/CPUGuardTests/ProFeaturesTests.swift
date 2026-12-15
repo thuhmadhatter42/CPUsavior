@@ -229,6 +229,16 @@ final class ProFeaturesTests: DecodingTestCase {
         XCTAssertNil(MemSteps.next(from: 1, total: 1.5))
         XCTAssertNil(MemSteps.previous(from: 8, total: 1.5))
         XCTAssertEqual(MemSteps.display(8, total: 1.5).text, "8 GB (max 1.5 GB)")
+        XCTAssertEqual(MemSteps.display(1, total: 1.5).text, "1 GB (auto)", "never asks for the 2 GB the Mac lacks")
+    }
+
+    func testBelowTheMinimumWithNoKnownTotalAndTheLoggedLimit() {
+        let d = MemSteps.display(1, total: nil)
+        XCTAssertEqual(d.text, "1 GB (min 2 GB or auto)")
+        XCTAssertEqual(d.limit, "min 2 GB or auto")
+        XCTAssertNil(MemSteps.previous(from: 1, total: nil))
+        XCTAssertEqual(MemSteps.next(from: 1, total: nil), 2)
+        XCTAssertEqual(MemSteps.display(64, total: 32).limit, "max 32 GB")
     }
 
     func testARamValueAboveTheMacLandsInRangeInOnePress() {

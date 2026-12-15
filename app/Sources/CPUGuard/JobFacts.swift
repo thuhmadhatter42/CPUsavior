@@ -224,16 +224,18 @@ enum MemSteps {
         return all.last { $0 < v }
     }
 
-    static func display(_ v: Double?, total: Double?) -> (text: String, outside: Bool) {
+    static func display(_ v: Double?, total: Double?) -> (text: String, outside: Bool, limit: String) {
         let shown = text(v)
-        guard let v else { return (shown, false) }
-        if let floor = all.first, v < floor {
-            return (StepRule.label(shown, above: false, limit: "\(Shown.gb(floor)) or auto"), true)
-        }
+        guard let v else { return (shown, false, "") }
         let ceiling = top(total: total)
-        guard v > (ceiling ?? 0) else { return (shown, false) }
-        let limit = ceiling ?? total ?? 0
-        return (StepRule.label(shown, above: true, limit: Shown.gb(limit)), true)
+        if let floor = all.first, v < floor {
+            if ceiling == nil { return ("\(shown) (auto)", true, "auto, the Mac has under \(Shown.gb(floor))") }
+            let limit = "\(Shown.gb(floor)) or auto"
+            return (StepRule.label(shown, above: false, limit: limit), true, "min \(limit)")
+        }
+        guard v > (ceiling ?? 0) else { return (shown, false, "") }
+        let limit = Shown.gb(ceiling ?? total ?? 0)
+        return (StepRule.label(shown, above: true, limit: limit), true, "max \(limit)")
     }
 
     static func text(_ v: Double?) -> String { v.map { Shown.gb($0) } ?? "auto" }
