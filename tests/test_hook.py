@@ -119,7 +119,7 @@ class Fixtures(DoorCase):
                     "node --experimental-loader x node_modules/vue-tsc/bin/vue-tsc.js", "node --require=x node_modules/typescript/bin/tsc",
                     "yarn workspaces foreach exec tsc", "yarn workspaces foreach -A exec tsc", "yarn workspaces foreach --include app exec tsc"):
             line, _ = self.gated(cmd)
-            self.assertNotIn("CPU_GUARD_JOBS", line.split(")\" && ", 1)[1])
+            self.assertNotIn("CPU_GUARD_JOBS", line.split("; esac && ", 1)[1])
 
     def test_typescript_help_and_version_calls_pass(self):
         for cmd in ("tsc --help", "tsc --version", "tsc -v", "tsc -h", "npx tsc --help", "npx tsc -v", "pnpm exec tsc --version",
