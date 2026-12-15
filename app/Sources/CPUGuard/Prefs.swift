@@ -30,6 +30,14 @@ enum RingTint: String, CaseIterable, Identifiable {
         }
     }
 
+    static func level(_ s: MemoryState) -> Level {
+        switch s {
+        case .calm, .leftover: return .calm
+        case .swapping, .strained: return .busy
+        case .critical: return .high
+        }
+    }
+
     static func color(_ level: Level, accent: Accent) -> Color {
         switch level {
         case .calm: return accent.color

@@ -27,12 +27,7 @@ struct RingsStrip: View {
         let glow = colors.shows("glow")
         switch r {
         case .memory:
-            let m = machine.memory
-            let level = m.map { RingTint.level($0.pressure) } ?? .calm
-            return RingGauge(fill: m?.fill, color: prefs.tint(.memory).color(level: level, accent: theme), glow: glow,
-                             value: m.map { MachineText.bytes(Double($0.used)) } ?? "–",
-                             sub: m.map { "of " + MachineText.bytes(Double($0.total)) }, caption: "Memory",
-                             spoken: m.map { "\(MachineText.bytes(Double($0.used))) used, pressure \($0.pressure.words)" } ?? "no reading")
+            return Self.memoryGauge(machine.memory, tint: prefs.tint(.memory), glow: glow, accent: theme)
         case .cpu:
             let c = machine.cpu
             let level = RingTint.level(fill: c?.busy ?? 0)
@@ -46,6 +41,17 @@ struct RingsStrip: View {
                              sub: n.map { "↑" + MachineText.bytes($0.outPerSecond) }, caption: "Network",
                              spoken: n.map { "in \(MachineText.rate($0.inPerSecond)), out \(MachineText.rate($0.outPerSecond))" } ?? "no reading")
         }
+    }
+
+    static func memoryGauge(_ m: MemoryStats?, tint: RingTint, glow: Bool, accent: Accent) -> RingGauge {
+        let state = m?.state ?? .calm
+        let level = RingTint.level(state)
+        return RingGauge(fill: m?.fill, color: tint.color(level: level, accent: accent), glow: glow,
+                         value: m.map { MachineText.bytes(Double($0.used)) } ?? "–",
+                         sub: m.map { "of " + MachineText.bytes(Double($0.total)) }, caption: "Memory",
+                         spoken: m.map { MemoryNote.spoken($0) } ?? "no reading",
+                         note: m.flatMap { MemoryNote.line($0) },
+                         noteColor: MemoryNote.color(state))
     }
 
     @ViewBuilder private func detail(_ r: Ring) -> some View {
@@ -69,6 +75,8 @@ struct RingGauge: View {
     let caption: String
     let spoken: String
     var big = false
+    var note: String?
+    var noteColor: Color = Look.dim
     @Environment(\.highContrast) private var highContrast
 
     var body: some View {
@@ -85,7 +93,11 @@ struct RingGauge: View {
                     .opacity(fill == nil ? 0 : 1)
                 VStack(spacing: 0) {
                     Text(value).font(Look.number(big ? 15 : 12, .medium)).foregroundColor(Look.text)
-                    if let sub { Text(sub).font(Look.number(10)).foregroundColor(Look.dim) }
+                    if let note {
+                        Text(note).font(Look.number(10, .medium)).foregroundColor(noteColor)
+                    } else if let sub {
+                        Text(sub).font(Look.number(10)).foregroundColor(Look.dim)
+                    }
                 }
                 .lineLimit(1).minimumScaleFactor(0.8)
                 .padding(.horizontal, 6)
@@ -97,6 +109,30 @@ struct RingGauge: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(caption)
         .accessibilityValue(spoken)
+    }
+}
+
+enum MemoryNote {
+    static let leftover = "Swap that isn't moving is left over from earlier; it clears on its own or at restart."
+    static let moving = "Pages are being written to swap right now."
+
+    static func line(_ m: MemoryStats) -> String? {
+        if m.swappingNow { return "swapping" }
+        return m.swapUsed > 0 ? "swap " + MachineText.bytes(Double(m.swapUsed)) : nil
+    }
+
+    static func color(_ s: MemoryState) -> Color {
+        switch s {
+        case .calm, .leftover: return Look.dim
+        case .swapping, .strained: return Look.warn
+        case .critical: return Look.alarm
+        }
+    }
+
+    static func spoken(_ m: MemoryStats) -> String {
+        let base = "\(MachineText.bytes(Double(m.used))) used, pressure \(m.pressure.words)"
+        if m.swappingNow { return base + ", swapping now" }
+        return m.swapUsed > 0 ? base + ", \(MachineText.bytes(Double(m.swapUsed))) swap not moving" : base
     }
 }
 
@@ -144,6 +180,18 @@ struct MemoryDetail: View {
                 DetailLine(label: "Compressed", value: b(m.compressed))
                 DetailLine(label: "Cached files", value: b(m.cached))
                 DetailLine(label: "Swap used", value: m.swapTotal == 0 ? "none" : "\(b(m.swapUsed)) of \(b(m.swapTotal))")
+                if let f = m.flow {
+                    DetailLine(label: "Swapping out", value: MachineText.rate(f.outPerSecond),
+                               color: m.swappingNow ? Look.warn : Look.text)
+                    DetailLine(label: "Swapping in", value: MachineText.rate(f.inPerSecond))
+                } else {
+                    DetailLine(label: "Swapping", value: "reading after the next tick")
+                }
+                if m.swappingNow {
+                    Text(MemoryNote.moving).font(Look.font(11)).foregroundColor(Look.warn).fixedSize(horizontal: false, vertical: true)
+                } else if m.swapUsed > 0 {
+                    Text(MemoryNote.leftover).font(Look.font(11)).foregroundColor(Look.dim).fixedSize(horizontal: false, vertical: true)
+                }
             } else {
                 Text("No reading. Details in the log.").font(Look.font(11)).foregroundColor(Look.dim)
             }

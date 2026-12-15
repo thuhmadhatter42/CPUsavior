@@ -54,6 +54,20 @@ final class SnapshotTests: XCTestCase {
             NetworkDetail(net: machine.net)
         }.padding(10).background(Look.bg), size: CGSize(width: 700, height: 260), to: dir)
 
+        let still = MemoryStats(total: 16 << 30, app: 5 << 30, wired: 2 << 30, compressed: 1 << 30, cached: 4 << 30,
+                                swapUsed: 2709 << 20, swapTotal: 3840 << 20, pressure: .normal,
+                                flow: SwapFlow(inPerSecond: 196_608, outPerSecond: 0), swappingNow: false)
+        var live = still; live.swappingNow = true; live.flow = SwapFlow(inPerSecond: 196_608, outPerSecond: 1_048_576)
+        var crit = live; crit.pressure = .critical
+        try shoot("12-memory-swap-states", HStack(alignment: .top, spacing: 14) {
+            ForEach([("still swap", still), ("swapping now", live), ("critical", crit)], id: \.0) { item in
+                VStack(alignment: .leading, spacing: 8) {
+                    RingsStrip.memoryGauge(item.1, tint: .pressure, glow: true, accent: Accent.house)
+                    MemoryDetail(memory: item.1)
+                }
+            }
+        }.padding(14).background(Look.bg), size: CGSize(width: 800, height: 470), to: dir)
+
         let built = WorkRows.build(status: model.status, agents: agents.agents)
         let rows = try XCTUnwrap(c.store("rows"))
         try shoot("5-lanes-panel", LanesPanel(lanes: model.status?.lanes ?? [], model: model, store: rows) {}.background(Look.bg),
