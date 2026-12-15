@@ -42,7 +42,7 @@ def running_mem(ctx, r):
 
 
 def queue_mem(ctx, q):
-    return {"mem_needs_gb": ctx["mem_needs"][q["ticket"]]}
+    return {"kind": q.get("kind"), "mem_needs_gb": ctx["mem_needs"][q["ticket"]]}
 
 
 def refine_reasons(ctx):

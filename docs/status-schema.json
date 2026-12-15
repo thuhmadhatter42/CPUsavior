@@ -527,6 +527,13 @@
           "offload": {
             "type": "string",
             "description": "eligible, or the reason the job cannot go to a peer, for people."
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The door's kind for the waiting job (make, swift, ...), null when unknown."
           }
         }
       }

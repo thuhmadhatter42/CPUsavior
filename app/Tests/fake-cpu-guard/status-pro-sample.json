@@ -106,7 +106,9 @@
    "keeper": "event",
    "jobserver": true,
    "host": "js-macbook-pro",
-   "est_end": "2026-12-14T21:40:00-08:00"
+   "est_end": "2026-12-14T21:40:00-08:00",
+   "keeper_why": null,
+   "remote": null
   },
   {
    "ticket": "t-20",
@@ -135,7 +137,8 @@
    "keeper_why": "kqueue refused on this volume",
    "jobserver": false,
    "host": "js-macbook-pro",
-   "est_end": null
+   "est_end": null,
+   "remote": null
   },
   {
    "ticket": "t-30",
@@ -169,7 +172,8 @@
     "transfer_s": 14,
     "run_s": 190
    },
-   "est_end": null
+   "est_end": null,
+   "keeper_why": null
   }
  ],
  "queue": [
@@ -256,7 +260,8 @@
    "checked_at": "2026-12-14T21:25:00-08:00",
    "unusable": null,
    "cap_cores": 9.0,
-   "used_cores": 6.1
+   "used_cores": 6.1,
+   "busy_cores": 6.1
   },
   {
    "name": "mini",
@@ -272,7 +277,10 @@
    "running": 0,
    "waiting": 0,
    "checked_at": "2026-12-14T21:24:10-08:00",
-   "unusable": "away, Tailscale down"
+   "unusable": "away, Tailscale down",
+   "busy_cores": 0.0,
+   "cap_cores": null,
+   "used_cores": null
   }
  ]
 }
