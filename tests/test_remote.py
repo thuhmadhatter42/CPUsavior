@@ -1,3 +1,4 @@
+import glob
 import json
 import os
 import signal
@@ -11,6 +12,9 @@ from fakepeer import PeerCase
 
 
 class RouteAndRun(PeerCase):
+    def make_started(self):
+        return glob.glob(os.path.join(self.rhome, "**", "started"), recursive=True)
+
     def room(self):
         t0 = time.time()
         self.status()
@@ -49,7 +53,7 @@ class RouteAndRun(PeerCase):
 
     def test_the_status_shows_the_phase_and_times_while_it_runs(self):
         with open(os.path.join(self.repo, "Makefile"), "w") as f:
-            f.write("check:\n\t@sleep 30\n")
+            f.write("check:\n\t@touch started; sleep 30\n")
         subprocess.run(["/usr/bin/git", "-C", self.repo, "commit", "-aqm", "y", "--author=t <t@t>"], env=dict(os.environ, GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"))
         self.hog()
         room = self.room()
@@ -57,6 +61,7 @@ class RouteAndRun(PeerCase):
         row = self.wait_until(lambda: [r for r in self.status()["running"] if r["host"] == "sofia" and r["remote"]["phase"] == "running"], timeout=room)[0]
         self.assertEqual((row["cores"], row["remote"]["peer"], row["remote"]["cores"]), (0, "sofia", 1))
         self.assertEqual((row["mem_need_gb"], row["mem_source"], row["mem_now_gb"]), (2.0, "default", None))
+        self.wait_until(self.make_started, timeout=room)
         self.assertGreaterEqual(row["remote"]["transfer_s"], 0)
         s = self.status()
         self.assertEqual(s["peers"][0]["used_cores"], 1.0)
@@ -65,12 +70,13 @@ class RouteAndRun(PeerCase):
 
     def test_an_interrupted_job_is_cleaned_and_leaves_the_line(self):
         with open(os.path.join(self.repo, "Makefile"), "w") as f:
-            f.write("check:\n\t@sleep 30\n")
+            f.write("check:\n\t@touch started; sleep 30\n")
         subprocess.run(["/usr/bin/git", "-C", self.repo, "commit", "-aqm", "y", "--author=t <t@t>"], env=dict(os.environ, GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"))
         self.hog()
         room = self.room()
         p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo)
         self.wait_until(lambda: [r for r in self.status()["running"] if r["host"] == "sofia" and r["remote"]["phase"] == "running"], timeout=room)
+        self.wait_until(self.make_started, timeout=room)
         p.send_signal(signal.SIGTERM)
         self.assertEqual(p.wait(timeout=room), 143)
         self.assertEqual(self.remote_temp(), [])
