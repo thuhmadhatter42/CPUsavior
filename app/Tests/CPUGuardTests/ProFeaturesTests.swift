@@ -214,6 +214,13 @@ final class ProFeaturesTests: DecodingTestCase {
         XCTAssertEqual([nil, 8, 1.5].map { MemSteps.text($0) }, ["auto", "8 GB", "1.5 GB"])
     }
 
+    func testARamValueAboveTheMacLandsInRangeInOnePress() {
+        XCTAssertEqual(MemSteps.previous(from: 64, total: 32), 32)
+        XCTAssertEqual(MemSteps.previous(from: 40, total: 36), 32)
+        XCTAssertNil(MemSteps.next(from: 64, total: 32), "plus is off while above the RAM")
+        XCTAssertEqual(MemSteps.previous(from: 32, total: 32), 24)
+    }
+
     func testEveryNewActionIsOneCLIVerbFromThePlan() {
         let table: [(GuardCommand, [String])] = [
             (.laneMem("Jtools", 8), ["lane", "set", "Jtools", "--mem", "8"]),

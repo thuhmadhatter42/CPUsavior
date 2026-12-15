@@ -278,31 +278,32 @@ struct CoreStepper: View {
     }
 
     static func stepTarget(_ value: Int, in range: ClosedRange<Int>, by delta: Int) -> Int? {
-        if value > range.upperBound { return delta < 0 ? range.upperBound : nil }
-        if value < range.lowerBound { return delta > 0 ? range.lowerBound : nil }
-        let to = min(range.upperBound, max(range.lowerBound, value + delta))
-        return to == value ? nil : to
+        StepRule.target(value, in: range, by: delta)
     }
 
-    private static var loggedOutOfRange = Set<String>()
-
-    private static func noteOutOfRange(_ engine: Int, _ range: ClosedRange<Int>) {
-        let key = "\(engine)@\(range)"
-        guard loggedOutOfRange.insert(key).inserted else { return }
-        AppLog.shared.error("stepper", "engine holds \(engine), outside \(range.lowerBound)...\(range.upperBound); showing it and stepping to the nearest end")
+    static func display(_ value: Int, range: ClosedRange<Int>, unit: String?) -> (text: String, outside: Bool) {
+        let shown = unit.map { "\(Shown.count(value)) \($0)" } ?? Shown.count(value)
+        guard !range.contains(value) else { return (shown, false) }
+        let above = value > range.upperBound
+        let limit = above ? range.upperBound : range.lowerBound
+        let limitText = unit.map { "\(Shown.count(limit)) \($0)" } ?? Shown.count(limit)
+        return (StepRule.label(shown, above: above, limit: limitText), true)
     }
 
-    private var value: Int {
-        if !range.contains(engineValue) { Self.noteOutOfRange(engineValue, range) }
-        return engineValue
+    private var shown: (text: String, outside: Bool) {
+        let d = Self.display(engineValue, range: range, unit: unit)
+        if d.outside { StepRule.note("cores", d.text, limit: "\(range.lowerBound)...\(range.upperBound)") }
+        return d
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        let value = engineValue
+        let display = shown
+        return HStack(spacing: 0) {
             stepButton("minus", Self.stepTarget(value, in: range, by: -step), name: "Fewer cores")
-            Text(unit.map { "\(Shown.count(value)) \($0)" } ?? Shown.count(value))
+            Text(display.text)
                 .font(Look.number(11, .medium))
-                .foregroundColor(Look.text)
+                .foregroundColor(display.outside ? Look.warn : Look.text)
                 .fixedSize()
                 .frame(minWidth: 16)
             stepButton("plus", Self.stepTarget(value, in: range, by: step), name: "More cores")
@@ -314,7 +315,7 @@ struct CoreStepper: View {
         .opacity(enabled ? 1 : 0.4)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Cores")
-        .accessibilityValue(Shown.count(value))
+        .accessibilityValue(display.text)
         .accessibilityAdjustableAction { dir in
             switch dir {
             case .increment: if let to = Self.stepTarget(value, in: range, by: step) { set(to) }

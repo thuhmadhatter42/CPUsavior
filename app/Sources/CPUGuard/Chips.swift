@@ -85,9 +85,11 @@ struct MemStepper: View {
         let up = MemSteps.next(from: value, total: total)
         let canUp = up != nil
         let canDown = value != nil
-        HStack(spacing: 0) {
-            step("minus", can: canDown, name: "Less RAM") { set(MemSteps.previous(from: value)) }
-            Text(MemSteps.text(value)).font(Look.number(11, .medium)).foregroundColor(value == nil ? Look.dim : Look.text)
+        let display = MemSteps.display(value, total: total)
+        if display.outside { StepRule.note("ram", display.text, limit: Shown.gb(MemSteps.top(total: total))) }
+        return HStack(spacing: 0) {
+            step("minus", can: canDown, name: "Less RAM") { set(MemSteps.previous(from: value, total: total)) }
+            Text(display.text).font(Look.number(11, .medium)).foregroundColor(display.outside ? Look.warn : (value == nil ? Look.dim : Look.text))
                 .fixedSize().frame(minWidth: 30)
             step("plus", can: canUp, name: "More RAM") { set(up) }
         }
@@ -97,11 +99,11 @@ struct MemStepper: View {
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("RAM per job")
-        .accessibilityValue(MemSteps.text(value))
+        .accessibilityValue(display.text)
         .accessibilityAdjustableAction { dir in
             switch dir {
             case .increment: if canUp { set(up) }
-            case .decrement: if canDown { set(MemSteps.previous(from: value)) }
+            case .decrement: if canDown { set(MemSteps.previous(from: value, total: total)) }
             @unknown default: break
             }
         }

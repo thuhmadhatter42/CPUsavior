@@ -179,4 +179,33 @@ final class WorkRowsTests: DecodingTestCase {
         XCTAssertEqual(CoreStepper.stepTarget(90, in: range, by: -5), 75)
         XCTAssertEqual(CoreStepper.stepTarget(0, in: range, by: 5), 1)
     }
+
+    func testTheLinkCapReadsOneFiveTen() {
+        let range = GuardStatus.Link.capRange
+        let up = [1, 5, 10, 15]
+        var v = 1
+        var seen = [v]
+        for _ in 0..<3 { v = CoreStepper.stepTarget(v, in: range, by: 5) ?? v; seen.append(v) }
+        XCTAssertEqual(seen, up)
+        XCTAssertEqual(CoreStepper.stepTarget(7, in: range, by: -5), 5)
+        XCTAssertEqual(CoreStepper.stepTarget(3, in: range, by: -5), 1)
+        XCTAssertEqual(CoreStepper.stepTarget(73, in: range, by: 5), 75)
+    }
+
+    func testBothSteppersSayWhenTheValueIsOutsideItsRange() {
+        let cores = CoreStepper.display(4, range: 1...2, unit: nil)
+        XCTAssertTrue(cores.outside)
+        XCTAssertEqual(cores.text, "4 (max 2)")
+        let low = CoreStepper.display(1, range: 4...16, unit: nil)
+        XCTAssertEqual(low.text, "1 (min 4)")
+        let cap = CoreStepper.display(90, range: GuardStatus.Link.capRange, unit: "%")
+        XCTAssertEqual(cap.text, "90 % (max 75 %)")
+        XCTAssertFalse(CoreStepper.display(8, range: 4...16, unit: nil).outside)
+        XCTAssertEqual(CoreStepper.display(8, range: 4...16, unit: nil).text, "8")
+        let ram = MemSteps.display(64, total: 32)
+        XCTAssertTrue(ram.outside)
+        XCTAssertEqual(ram.text, "64 GB (max 32 GB)")
+        XCTAssertFalse(MemSteps.display(16, total: 32).outside)
+        XCTAssertFalse(MemSteps.display(nil, total: 32).outside)
+    }
 }
