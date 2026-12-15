@@ -1,7 +1,4 @@
 #!/bin/sh
-# Runs every CPU Guard test under each Python found (the newest on PATH, and the 3.9 Sofia has).
-# Prints PASS / FAIL per test, exits non-zero on any failure. Scratch lives in tests/tmp (gitignored);
-# nothing touches the live ~/.cpu-guard or ~/.claude.
 cd "$(dirname "$0")" || exit 1
 rc=0
 seen=""

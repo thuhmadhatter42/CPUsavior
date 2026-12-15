@@ -1,4 +1,3 @@
-"""The test helper cleans up what it makes: tests/tmp must not grow on every run."""
 import os
 import subprocess
 import sys

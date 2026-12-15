@@ -1,5 +1,4 @@
 #!/bin/sh
-# render.sh <file.svg> [size]  -> <file>.png (transparent, size x size, default 1024) via headless Brave
 set -e
 svg="$1"; size="${2:-1024}"; out="${svg%.svg}.png"; [ "$size" != 1024 ] && out="${svg%.svg}-$size.png"
 abs="$(cd "$(dirname "$svg")" && pwd)/$(basename "$svg")"

@@ -1,10 +1,4 @@
 #!/bin/sh
-# CPU Savior install. Copies the CLI + door hook into ~/.claude and registers the hook in settings.json.
-# Idempotent. Backs settings.json up into <claude dir>/archive/ before changing it. Never touches ~/.cpu-guard data.
-# After this, run ~/.claude/scripts/sync-claude-setup.sh to carry it to account #2 and Sofia.
-# Env (tests): CPU_GUARD_CLAUDE_DIR (default ~/.claude), CPU_GUARD_SETTINGS (default <claude dir>/settings.json),
-#              CPU_GUARD_HOME (default ~/.cpu-guard).
-# Usage: sh install.sh [--help] [--version]
 set -eu
 REPO=$(cd "$(dirname "$0")" && pwd)
 VERSION=$(cat "$REPO/VERSION")
@@ -22,7 +16,6 @@ GUARD_HOME=${CPU_GUARD_HOME:-$HOME/.cpu-guard}
 STAMP=$(date +%Y%m%d-%H%M%S)
 PY=$(command -v python3 || true)
 [ -n "$PY" ] || { echo "install: python3 not found" >&2; exit 1; }
-# A Claude Code folder with no settings.json yet (a fresh install): start an empty one. No folder at all = Claude Code is not here.
 if [ ! -f "$SETTINGS" ]; then
   [ -d "$CLAUDE_DIR" ] || { echo "install: no Claude Code folder at $CLAUDE_DIR" >&2; exit 1; }
   printf '{}\n' > "$SETTINGS" || { echo "install: could not create $SETTINGS" >&2; exit 1; }
@@ -39,7 +32,7 @@ if [ -z "$TRASH" ]; then
   done
 fi
 
-put() { # src dest mode
+put() {
   if [ -f "$2" ] && ! cmp -s "$1" "$2"; then
     cp "$2" "$CLAUDE_DIR/archive/$(basename "$2").$STAMP-before-cpu-guard-$VERSION"
     printf 'replaced %s (old copy in %s/archive/)\n' "$2" "$CLAUDE_DIR"

@@ -17,14 +17,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 
 
 def guard_home():
-    """The guard's data folder. Same rule as the CLI's guard_home() (a test holds them equal): the door reads
-    config.json for custom rules before it loads the CLI, so plain Bash calls never pay the ~30 ms CLI load."""
     return os.environ.get("CPU_GUARD_HOME") or os.path.expanduser("~/.cpu-guard")
-
-# --------------------------------------------------------------------------------------------
-# tokenizer: words with their spans in the original text. Quotes, heredoc bodies, comments never
-# yield words, so "echo make" and "git commit -m 'run make'" are not heavy.
-# --------------------------------------------------------------------------------------------
 
 
 class Tok(object):
@@ -38,7 +31,6 @@ class Tok(object):
 
 
 def _balanced(s, i):
-    """s[i] == '(' (after a '$'); return the index just past the matching ')'."""
     depth = 0
     n = len(s)
     j = i
@@ -80,7 +72,6 @@ def _skip_heredocs(s, i, pending):
 
 
 def tokenize(s):
-    """-> list of segments, each a list of Tok. Segments split on ; & | ( ) backtick newline."""
     segs, seg = [], []
     n = len(s)
     i = 0
@@ -116,7 +107,7 @@ def tokenize(s):
                 pending = []
         elif c == "\\":
             if i + 1 < n and s[i + 1] == "\n":
-                i += 2  # line continuation
+                i += 2
             else:
                 begin(i)
                 if i + 1 < n:
@@ -151,7 +142,7 @@ def tokenize(s):
                 j = _balanced(s, i + 1)
                 state["buf"].append(s[i:j])
                 i = j
-            else:  # command substitution: its inside is a command of its own
+            else:
                 end_word(i)
                 end_seg()
                 i += 2
@@ -204,10 +195,6 @@ def tokenize(s):
     return segs
 
 
-# --------------------------------------------------------------------------------------------
-# heavy detection
-# --------------------------------------------------------------------------------------------
-
 ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
 SKIP_KW = ("{", "!", "if", "then", "do", "else", "elif", "while", "until")
 FLAG_SKIP = ("time", "command", "exec", "nohup", "builtin")
@@ -259,7 +246,6 @@ LIGHT = {
 
 
 def strip_prefix(seg):
-    """Index of the first real command word, plus leading VAR=val assignments."""
     i, n, env = 0, len(seg), {}
     while i < n:
         v = seg[i].val
@@ -372,9 +358,6 @@ def _browser_job(name, args, cwd):
 
 
 def valid_rules(raw, log=None):
-    """Custom rules (config.json "rules") that are well formed. A bad entry or a bad list is skipped and
-    logged, never raised: a broken rule must not break the door (fail open).
-    Entry: {"id": str, "comm": str} or {"id": str, "match": str}, optional "label"."""
     out = []
     if raw is None:
         return out
@@ -400,7 +383,6 @@ def valid_rules(raw, log=None):
 
 
 def read_rules(log=None):
-    """The valid custom rules from config.json, read only. No file = no rules; any other trouble -> [] and a log line."""
     try:
         with open(os.path.join(guard_home(), "config.json")) as f:
             txt = f.read()
@@ -424,9 +406,6 @@ def read_rules(log=None):
 
 
 def rule_matches(rule, name, text):
-    """name = the command's program name, text = the whole command line (program + args, single spaces).
-    comm rule: program name equals it. match rule: fnmatch glob on the command line; a glob with no
-    wildcard characters is a substring match."""
     if "comm" in rule:
         return name == rule["comm"]
     g = rule["match"]
@@ -443,7 +422,6 @@ def custom_rule(name, text, rules):
 
 
 def gate_rule_name(kind, rule):
-    """The rule that gates a command, as procs names it: builtin:<kind>, or custom:<rule id> when a custom rule matched."""
     return ("custom:%s" % rule["id"]) if rule is not None else ("builtin:%s" % kind)
 
 
@@ -592,9 +570,6 @@ def apply_edits(cmd, edits):
 
 
 def follow_cd(seg, cwd):
-    """THE one place `cd X` / `pushd X` is understood: the directory after this segment runs, given the one before.
-    Lexical (the shell is not asked): `~` and env variables expand, a relative path joins `cwd` ("" = not known).
-    A target that cannot be followed (`cd -`, a flag, a glob, an unset variable, backticks) leaves cwd as it was."""
     i, _ = strip_prefix(seg)
     if not (i + 1 < len(seg) and seg[i].val in ("cd", "pushd")):
         return cwd
@@ -605,8 +580,6 @@ def follow_cd(seg, cwd):
 
 
 def effective_cwd(segs, upto, cwd):
-    """The directory the heavy segment `upto` runs in: the session's cwd, then every `cd` before it (follow_cd).
-    A followed path that is not a folder here is dropped for the session's cwd (the lane comes from a real folder)."""
     start = cwd
     for seg in segs[:upto]:
         cwd = follow_cd(seg, cwd)
@@ -614,8 +587,6 @@ def effective_cwd(segs, upto, cwd):
 
 
 def analyze(cmd, rules=None):
-    """-> (segments, hits) where each hit is (seg_index, Hit, env). The directory a segment runs in comes from
-    follow_cd, starting "" (only a `cd` inside the command counts, e.g. into real-search)."""
     segs = tokenize(cmd)
     hits = []
     cwd = ""
@@ -627,11 +598,6 @@ def analyze(cmd, rules=None):
                 hits.append((si, c, env))
         cwd = follow_cd(seg, cwd)
     return segs, hits
-
-
-# --------------------------------------------------------------------------------------------
-# the CLI, logging, output
-# --------------------------------------------------------------------------------------------
 
 
 CLI_LAYOUTS = (os.path.join("..", "scripts", "cpu-guard"),
@@ -661,7 +627,6 @@ def cli_module():
 
 
 def emergency_log(msg):
-    """The last resort, only when the CLI (and with it the house log) cannot load: one plain line."""
     try:
         d = os.path.join(guard_home(), "logs")
         os.makedirs(d, exist_ok=True)
@@ -679,7 +644,6 @@ def door_error(msg):
 
 
 def _rules_log(msg):
-    """A bad rule is logged, but at most once every 5 minutes (the door runs on every Bash call)."""
     try:
         stamp = os.path.join(guard_home(), "logs", ".rules-warned")
         try:
@@ -811,7 +775,7 @@ def main():
         signal.alarm(3)
         out = run()
         signal.alarm(0)
-    except BaseException as e:  # fail open, always
+    except BaseException as e:
         signal.alarm(0)
         door_error("door: %s: %s; command passes ungated" % (type(e).__name__, e))
         out = None

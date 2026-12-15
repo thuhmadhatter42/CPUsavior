@@ -1,6 +1,3 @@
-"""app/scripts/publish.sh against a throwaway git repo + origin, a REAL .pkg (pkgbuild), and stand-ins for the
-network and the keychain: gh, curl, sign_update, generate_keys. Nothing real is touched: no GitHub, no keychain,
-no ~/.claude. Every stand-in appends its arguments to a call log and answers from env vars / a state file."""
 import hashlib
 import json
 import os
@@ -140,7 +137,6 @@ class PublishShTest(unittest.TestCase):
         self.git("commit", "-q", "-m", "release")
         self.git("tag", TAG)
         self.git("push", "-q", "origin", "main", TAG)
-        # stand-ins
         self.bin = os.path.join(self.stubs, "bin")
         self.sparkle = os.path.join(self.stubs, "sparkle")
         os.makedirs(self.bin); os.makedirs(self.sparkle)
@@ -196,7 +192,6 @@ class PublishShTest(unittest.TestCase):
     def writes(self, calls):
         return [c for c in calls if c.startswith(("gh release create", "gh release edit"))]
 
-    # ---- the good paths
     def test_a_dry_run_good(self):
         r, out, calls = self.run_publish("--dry-run")
         self.assertEqual(r.returncode, 0, out)
@@ -233,7 +228,7 @@ class PublishShTest(unittest.TestCase):
         w = self.writes(calls)
         self.assertEqual(len(w), 2, w)
         self.assertTrue(w[0].startswith("gh release create %s -R %s --draft --verify-tag" % (TAG, REPO_SLUG)), w[0])
-        self.assertIn("/%s " % ASSET, w[0] + " ")       # a space-free asset name
+        self.assertIn("/%s " % ASSET, w[0] + " ")
         self.assertIn("appcast.xml", w[0])
         self.assertNotIn("CPU Savior-", w[0].replace("CPU Savior %s" % V, ""))
         self.assertTrue(w[1].startswith("gh release edit %s -R %s --draft=false --latest" % (TAG, REPO_SLUG)), w[1])
@@ -248,11 +243,9 @@ class PublishShTest(unittest.TestCase):
 
     def test_a_same_release_only_final_check(self):
         r, out, calls = self.run_publish(STUB_RELEASE_STATE="same")
-        # the same pkg is already public; the feed stand-in has no appcast then, so the final check is what answers
         self.assertEqual(self.writes(calls), [], out)
         self.assertIn("only the final check runs", out)
 
-    # ---- phase 1 refusals: nothing public
     def refuses(self, expect, *args, **env):
         r, out, calls = self.run_publish(*args, **env)
         self.assertNotEqual(r.returncode, 0, out)
@@ -328,7 +321,6 @@ class PublishShTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, out)
         self.assertIn("is version '9.8.6'", out)
 
-    # ---- after the write: what is left public is named
     def final_fails(self, expect, steps, **env):
         r, out, calls = self.run_publish(**env)
         self.assertNotEqual(r.returncode, 0, out)

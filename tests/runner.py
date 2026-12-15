@@ -1,4 +1,3 @@
-"""Runs every test_*.py, printing PASS or FAIL per test. Exit 1 on any failure."""
 import os
 import sys
 import time

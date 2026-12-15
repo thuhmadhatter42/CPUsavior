@@ -1,31 +1,36 @@
 #!/bin/bash
-# release.sh: build, sign, notarize, staple and package a Mac app into <out>/<App>-<version>.dmg, then prove
-# the DMG works as a quarantined download. Generalised from Jlipper (scripts/release.sh, the most complete
-# of J's release scripts). The SAME script ships in every app; what differs is the app's `release.conf`.
-#
-#   scripts/release.sh [options]
-#
-# Pipeline: read VERSION -> preflight -> build_app (release.conf) -> house-kit gate (the bundled files every
-#   app must carry) -> codesign helpers (hardened runtime, timestamp, per-helper entitlements) -> codesign
-#   nested code and the app -> notarize + staple app -> DMG (Applications link) -> sign DMG -> notarize +
-#   staple DMG -> verify (codesign, spctl, stapler, slices, minimum macOS) -> smoke test the DMG as a
-#   quarantined download -> optional git tag <TAG_PREFIX>-<version> -> sha256.
-# Everything is logged to <out>/release-<version>.log. On notarization failure the notarytool log is
-# fetched and printed.
-#
-# Options (all optional):
-#   --conf FILE         the app's settings (default: release.conf beside this script)
-#   --version X         override the VERSION file
-#   --app-path PATH     skip build_app, package this already-built .app instead
-#   --out-dir DIR       output dir (default <repo>/dist; gitignored)
-#   --no-notarize       DRY RUN: sign + package only. Output is named *-UNNOTARIZED.dmg. Never ship it.
-#   --plain-dmg         skip create-dmg (Finder layout); use plain hdiutil (no icon positions)
-#   --no-smoke          skip the quarantined-download smoke test
-#   --check-only        run ONLY the house-kit gate on --app-path and exit (no signing; for a retrofit)
-#   --tag               after success, create git tag <TAG_PREFIX>-<version> (refused if it exists)
-#   -h, --help
-#
-# Env overrides: SIGN_IDENTITY, TEAM_ID, NOTARY_PROFILE.
+usage() {
+    cat <<'EOF'
+release.sh: build, sign, notarize, staple and package a Mac app into <out>/<App>-<version>.dmg, then prove
+the DMG works as a quarantined download. Generalised from Jlipper (scripts/release.sh, the most complete
+of J's release scripts). The SAME script ships in every app; what differs is the app's `release.conf`.
+
+  scripts/release.sh [options]
+
+Pipeline: read VERSION -> preflight -> build_app (release.conf) -> house-kit gate (the bundled files every
+  app must carry) -> codesign helpers (hardened runtime, timestamp, per-helper entitlements) -> codesign
+  nested code and the app -> notarize + staple app -> DMG (Applications link) -> sign DMG -> notarize +
+  staple DMG -> verify (codesign, spctl, stapler, slices, minimum macOS) -> smoke test the DMG as a
+  quarantined download -> optional git tag <TAG_PREFIX>-<version> -> sha256.
+Everything is logged to <out>/release-<version>.log. On notarization failure the notarytool log is
+fetched and printed.
+
+Options (all optional):
+  --conf FILE         the app's settings (default: release.conf beside this script)
+  --version X         override the VERSION file
+  --app-path PATH     skip build_app, package this already-built .app instead
+  --out-dir DIR       output dir (default <repo>/dist; gitignored)
+  --no-notarize       DRY RUN: sign + package only. Output is named *-UNNOTARIZED.dmg. Never ship it.
+  --plain-dmg         skip create-dmg (Finder layout); use plain hdiutil (no icon positions)
+  --no-smoke          skip the quarantined-download smoke test
+  --check-only        run ONLY the house-kit gate on --app-path and exit (no signing; for a retrofit)
+  --tag               after success, create git tag <TAG_PREFIX>-<version> (refused if it exists)
+  -h, --help
+
+Env overrides: SIGN_IDENTITY, TEAM_ID, NOTARY_PROFILE.
+EOF
+}
+
 set -eE -o pipefail
 SCRIPT_LABEL="release"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -49,7 +54,7 @@ while [ $# -gt 0 ]; do
     --no-smoke) SMOKE=0; shift ;;
     --check-only) CHECK_ONLY=1; shift ;;
     --tag) DO_TAG=1; shift ;;
-    -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+    -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done

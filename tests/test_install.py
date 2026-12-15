@@ -1,4 +1,3 @@
-"""install.sh / uninstall.sh against a throwaway copy of settings.json. Never the live ~/.claude."""
 import json
 import os
 import shutil
@@ -63,7 +62,6 @@ class Install(GuardCase):
         for k in ("permissions", "env", "Stop"):
             self.assertIn(k, json.dumps(d))
         self.assertEqual(d["env"]["X"], "café")
-        # files in place and runnable
         for rel, mode in (("scripts/cpu-guard", 0o755), ("hooks/cpu-guard-door", 0o755), ("hooks/cpu-guard-door.py", 0o644),
                           ("scripts/cpu-guard-lib/houselog.py", 0o644)):
             p = os.path.join(self.claude, rel)
@@ -73,7 +71,6 @@ class Install(GuardCase):
         self.assertEqual(len(backups), 1)
         with open(os.path.join(self.claude, "archive", backups[0])) as f:
             self.assertEqual(json.load(f), SETTINGS)
-        # run it twice: no second entry, no second backup
         r2 = self.sh("install.sh")
         self.assertEqual(r2.returncode, 0, r2.stderr)
         self.assertIn("already registered", r2.stdout)
@@ -120,12 +117,10 @@ class Install(GuardCase):
         self.assertEqual(len(os.listdir(self.trash)), 4, os.listdir(self.trash))
         self.assertTrue(os.path.isdir(self.home), "data is kept without --all")
         self.assertIn("kept", r.stdout)
-        r = self.sh("uninstall.sh")  # nothing left to do: still clean
+        r = self.sh("uninstall.sh")
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_uninstall_without_python_changes_nothing(self):
-        # before: the settings edit was skipped in silence and the files were trashed anyway, leaving a hook entry
-        # that points every Bash call at a file in the Trash
         self.sh("install.sh")
         before = self.settings_json()
         tools = os.path.join(self.work, "tools")
@@ -181,7 +176,7 @@ class Install(GuardCase):
 
     def test_uninstall_without_a_trash_command_moves_into_the_users_trash(self):
         self.sh("install.sh")
-        self.e["CPU_GUARD_TRASH"] = "move_to_trash"  # the script's own fallback, named explicitly (this Mac has /usr/bin/trash)
+        self.e["CPU_GUARD_TRASH"] = "move_to_trash"
         r = self.sh("uninstall.sh")
         self.assertEqual(r.returncode, 0, r.stderr)
         mine = os.path.join(self.work, ".Trash")

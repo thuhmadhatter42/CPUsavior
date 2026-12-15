@@ -1,4 +1,3 @@
-"""Custom rules (PLAN section 9): rule add / ls / rm, the door gating them, fail-open on corrupt rules."""
 import json
 import os
 import unittest
@@ -28,14 +27,13 @@ class RuleAdmin(GuardCase):
         self.assertIn("r-1", text)
         self.assertIn("comm ffmpeg", text)
         self.assertIn("# video encodes", text)
-        # the same rule again is the same rule
         self.assertEqual(self.cli("rule", "add", "--comm", "ffmpeg").stdout.strip(), "r-1")
         self.assertEqual(len(self.rules()), 2)
         j = json.loads(self.cli("rule", "add", "--comm", "sox", "--json").stdout)
         self.assertEqual((j["id"], j["comm"]), ("r-3", "sox"))
         self.assertEqual(self.cli("rule", "rm", "r-2").returncode, 0)
         self.assertEqual([x["id"] for x in self.rules()], ["r-1", "r-3"])
-        self.assertEqual(self.cli("rule", "add", "--comm", "x264").stdout.strip(), "r-4")  # ids are never reused
+        self.assertEqual(self.cli("rule", "add", "--comm", "x264").stdout.strip(), "r-4")
         r = self.cli("rule", "rm", "r-99")
         self.assertEqual(r.returncode, 1)
         self.assertIn("no rule r-99", r.stderr)
@@ -55,11 +53,10 @@ class RuleAdmin(GuardCase):
             cfg = json.load(f)
         self.assertEqual(cfg["lanes"]["X"]["cores"], 2)
         self.assertEqual(cfg["rules"][0]["comm"], "ffmpeg")
-        self.cli("pool", "set", "6")  # other writers keep the rules
+        self.cli("pool", "set", "6")
         self.assertEqual(len(self.rules()), 1)
 
     def test_rules_that_are_not_a_list_are_kept_aside_never_overwritten(self):
-        # rule add used to replace a non-list "rules" with [new rule], silently dropping what was there
         with open(os.path.join(self.home, "config.json"), "w") as f:
             json.dump({"lanes": {}, "rules": "oops"}, f)
         self.assertEqual(self.cli("rule", "add", "--comm", "sox").stdout.strip(), "r-1")
@@ -71,7 +68,7 @@ class RuleAdmin(GuardCase):
 
     def test_a_malformed_entry_never_answers_for_a_new_rule(self):
         with open(os.path.join(self.home, "config.json"), "w") as f:
-            json.dump({"lanes": {}, "rules": [{"comm": "ffmpeg"}], "rule_seq": 4}, f)  # no id: malformed
+            json.dump({"lanes": {}, "rules": [{"comm": "ffmpeg"}], "rule_seq": 4}, f)
         r = self.cli("rule", "add", "--comm", "ffmpeg")
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "r-5"), r.stderr)
 
@@ -84,8 +81,8 @@ class RuleAdmin(GuardCase):
         self.assertEqual(r.returncode, 0)
         self.assertIn("3 malformed", r.stdout)
         self.assertIn("malformed", self.log_text())
-        self.assertEqual(self.cli("status", "--json").returncode, 0)  # the rest of the CLI is unaffected
-        self.assertEqual(self.cli("rule", "rm", "r-4").returncode, 0)  # even a broken one can be removed by id
+        self.assertEqual(self.cli("status", "--json").returncode, 0)
+        self.assertEqual(self.cli("rule", "rm", "r-4").returncode, 0)
 
 
 class DoorRules(test_hook.DoorCase):
@@ -122,7 +119,7 @@ class DoorRules(test_hook.DoorCase):
         self.gated("./render-all.sh --fast")
         self.gated("bash scripts/render-all.sh")
         self.passes("./render-one.sh")
-        self.add("--match", "convert-video")  # no wildcard = contains
+        self.add("--match", "convert-video")
         self.gated("python3 tools/convert-video.py in.mov")
         self.passes("python3 tools/other.py")
         self.add("--match", "sox * trim *")
