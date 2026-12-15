@@ -6,6 +6,9 @@ import Foundation
 //   change: cpu-guard lane set <L> --cores N | --priority high|normal|low | --door open|closed
 //           cpu-guard pool set N | pool auto
 //           cpu-guard rule add --comm <comm> --label <text>   (future runs of <comm> wait in line; nothing running is touched)
+//           cpu-guard lane set <L> --mem GB|auto | --sofia auto|yes|no      cpu-guard pool set-backfill off|safe|easy
+//           cpu-guard meter tick --json (every 10 s) | meter set --renice on|off --cores X --after S
+//           cpu-guard link refresh (every 15 s while a Mac is linked) | link add|rm|check | link sofia on|off | link set-default on|off | link set-cap N
 // Every failure (missing CLI, non-zero exit, timeout, undecodable JSON) is an AppLog error with the command and stderr.
 // A call that outlives its timeout is terminated: it is the app's own child process, never a guarded job.
 // Every child process the app starts (this CLI, and Connect's install.sh / uninstall.sh / `cpu-guard --version`) goes
@@ -20,6 +23,18 @@ enum GuardCommand: Equatable {
     case pool(Int)
     case poolAuto
     case ruleAdd(comm: String, label: String)
+    case laneMem(String, Double?)
+    case laneSofia(String, GuardStatus.SofiaChoice)
+    case poolBackfill(GuardStatus.BackfillMode)
+    case meterTick
+    case meterSet(on: Bool, cores: Double, after: Int)
+    case linkRefresh
+    case linkAdd(name: String, host: String)
+    case linkRemove(String)
+    case linkCheck(String)
+    case linkSofia(on: Bool)
+    case linkSetDefault(on: Bool)
+    case linkSetCap(Int)
 
     /// The argv after the CLI path. Pure, tested: this is what a stepper click turns into.
     var arguments: [String] {
@@ -33,12 +48,30 @@ enum GuardCommand: Equatable {
         case .poolAuto: return ["pool", "auto"]
         case let .ruleAdd(comm, label):
             return ["rule", "add", "--comm", comm] + (label.isEmpty ? [] : ["--label", label])
+        case let .laneMem(l, gb): return ["lane", "set", l, "--mem", gb.map { JobText.gb($0, unit: false) } ?? "auto"]
+        case let .laneSofia(l, c): return ["lane", "set", l, "--sofia", c.rawValue]
+        case let .poolBackfill(m): return ["pool", "set-backfill", m.rawValue]
+        case .meterTick: return ["meter", "tick", "--json"]
+        case let .meterSet(on, cores, after):
+            return ["meter", "set", "--renice", on ? "on" : "off", "--cores", String(format: "%g", cores), "--after", String(after)]
+        case .linkRefresh: return ["link", "refresh"]
+        case let .linkAdd(name, host): return ["link", "add", name, "--host", host]
+        case let .linkRemove(name): return ["link", "rm", name]
+        case let .linkCheck(name): return ["link", "check", name]
+        case let .linkSofia(on): return ["link", "sofia", on ? "on" : "off"]
+        case let .linkSetDefault(on): return ["link", "set-default", on ? "on" : "off"]
+        case let .linkSetCap(n): return ["link", "set-cap", String(n)]
         }
     }
 
     /// A read (status, procs) or a change. Reads get the short timeout.
     var isRead: Bool { self == .status || self == .procs }
-    var timeout: TimeInterval { isRead ? 6 : 12 }
+    var timeout: TimeInterval {
+        switch self {
+        case .linkRefresh, .linkCheck, .linkAdd: return 30
+        default: return isRead ? 6 : 12
+        }
+    }
 }
 
 /// A CLI call that exited 0: what it printed.

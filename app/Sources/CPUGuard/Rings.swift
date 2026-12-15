@@ -34,6 +34,10 @@ struct RingsStrip: View {
             return RingGauge(fill: c?.busy, color: prefs.tint(.cpu).color(level: level, accent: theme), glow: glow,
                              value: c.map { MachineText.percent($0.busy) } ?? "–", sub: nil, caption: "CPU",
                              spoken: c.map { "\(MachineText.percent($0.busy)) busy" } ?? "no reading", big: true)
+        case .jobram:
+            let j = JobRam(status)
+            return RingGauge(fill: j?.fill, color: prefs.tint(.jobram).color(level: RingTint.level(fill: j?.fill ?? 0), accent: theme),
+                             glow: glow, value: j?.value ?? "–", sub: j?.sub, caption: "Job RAM", spoken: j?.spoken ?? "no reading")
         case .network:
             let n = machine.net
             return RingGauge(fill: n?.fill, color: prefs.tint(.network).color(level: RingTint.level(fill: n?.fill ?? 0), accent: theme),
@@ -59,6 +63,7 @@ struct RingsStrip: View {
         case .memory: MemoryDetail(memory: machine.memory)
         case .cpu: CPUDetail(cpu: machine.cpu, load: status?.load ?? procs?.load ?? [], procs: procs)
         case .network: NetworkDetail(net: machine.net)
+        case .jobram: JobRamDetail(status: status)
         }
     }
 }
@@ -142,7 +147,8 @@ struct DetailLine: View {
         HStack(spacing: 12) {
             Text(label).foregroundColor(Look.dim)
             Spacer(minLength: 8)
-            Text(value).font(Look.number(11)).foregroundColor(color)
+            Text(value).font(Look.number(11)).foregroundColor(color).lineLimit(1).truncationMode(.tail)
+                .tip(HouseTips.full(value))
         }
         .font(Look.font(11))
     }
@@ -196,6 +202,25 @@ struct MemoryDetail: View {
     }
 
     private func b(_ v: UInt64) -> String { MachineText.bytes(Double(v)) }
+}
+
+struct JobRamDetail: View {
+    let status: GuardStatus?
+
+    var body: some View {
+        DetailCard(title: "Job RAM") {
+            if let s = status, let j = JobRam(s) {
+                DetailLine(label: "Free for jobs", value: JobText.gb(max(j.free, 0)))
+                if let a = s.memAvailGB { DetailLine(label: "Free on the Mac", value: JobText.gb(a)) }
+                if let r = j.reserve { DetailLine(label: "Kept for you", value: JobText.gb(r)) }
+                DetailLine(label: "Total", value: JobText.gb(j.total))
+                let held = s.running.compactMap(\.memNeedGB).reduce(0, +)
+                if !s.running.isEmpty { DetailLine(label: "Booked by jobs", value: JobText.gb(held)) }
+            } else {
+                Text("This cpu-guard sends no memory numbers yet.").font(Look.font(11)).foregroundColor(Look.dim)
+            }
+        }
+    }
 }
 
 struct CPUDetail: View {

@@ -16,15 +16,17 @@ struct PopoverView: View {
     @State private var lanesOpen = false
     @State private var open: Set<String> = []
     @State private var otherOpen = false
+    @State private var whoOpen = false
 
     var body: some View {
         if let display = customize.store("display"), let rows = customize.store("rows"), let colors = customize.store("colors"),
-           let presets = customize.store("presets") {
-            content(display: display, rows: rows, colors: colors, presets: presets)
+           let presets = customize.store("presets"), let links = customize.store("links") {
+            content(display: display, rows: rows, colors: colors, presets: presets, links: links)
         }
     }
 
-    private func content(display: CustomizeStore, rows: CustomizeStore, colors: CustomizeStore, presets: CustomizeStore) -> some View {
+    private func content(display: CustomizeStore, rows: CustomizeStore, colors: CustomizeStore, presets: CustomizeStore,
+                         links: CustomizeStore) -> some View {
         let built = WorkRows.build(status: model.status, agents: agents.agents)
         return VStack(alignment: .leading, spacing: 0) {
             Header(model: model, presets: presets, showMenu: showMenu)
@@ -33,7 +35,7 @@ struct PopoverView: View {
             }
             RingsStrip(machine: machine, display: display, colors: colors, prefs: prefs, status: model.status, procs: agents.snapshot)
                 .padding(.top, 14).padding(.bottom, 12)
-            GuardStrip(model: model, display: display).padding(.horizontal, 12).padding(.bottom, 10)
+            GuardStrip(model: model, display: display, links: links).padding(.horizontal, 12).padding(.bottom, 10)
             Hairline()
             if lanesOpen {
                 LanesPanel(lanes: built.hiddenLanes, model: model, store: rows) { lanesOpen = false }
@@ -57,7 +59,9 @@ struct PopoverView: View {
                     WorkRowView(row: r, model: model, agents: agents, store: rows, colors: colors, expanded: open.contains(r.id),
                                 toggle: { if open.contains(r.id) { open.remove(r.id) } else { open.insert(r.id) } }, gate: gate)
                 }
-                if display.shows("other"), let other = agents.snapshot?.other, !other.isEmpty {
+                if display.shows("other"), let p = agents.snapshot, let classes = p.classes {
+                    WhoUsesSection(procs: p, classes: classes, now: model.now, expanded: whoOpen) { whoOpen.toggle() }
+                } else if display.shows("other"), let other = agents.snapshot?.other, !other.isEmpty {
                     OtherRow(other: other, expanded: otherOpen) { otherOpen.toggle() }
                 }
                 if agents.unsupported {
@@ -125,6 +129,7 @@ struct PresetChips: View {
 struct GuardStrip: View {
     @ObservedObject var model: GuardModel
     @ObservedObject var display: CustomizeStore
+    @ObservedObject var links: CustomizeStore
     @Environment(\.accent) private var theme
 
     var body: some View {
@@ -137,9 +142,13 @@ struct GuardStrip: View {
                         .font(Look.number(11, .medium))
                         .foregroundColor(model.running ? theme.color : Look.label)
                         .fixedSize()
+                    if links.shows("strip"), JobText.linkedFree(model.status) > 0 {
+                        Text("+ \(JobText.linkedFree(model.status)) free").font(Look.number(11)).foregroundColor(Look.dim).fixedSize()
+                    }
                 }
                 .tip(HouseTips.guardCores)
             }
+            PeerStrip(status: model.status, links: links)
             if display.shows("pool") { PoolRow(model: model) }
             if display.shows("load"), let l = model.status?.load, l.count >= 3 {
                 HStack(spacing: 10) {

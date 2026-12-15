@@ -1,0 +1,196 @@
+import Foundation
+
+struct JobRam: Equatable {
+    var free: Double
+    var total: Double
+    var reserve: Double?
+
+    init?(_ s: GuardStatus?) {
+        guard let s, let free = s.memFreeGB, let total = s.memTotalGB, total > 0 else { return nil }
+        self.free = free; self.total = total; self.reserve = s.memReserveGB
+    }
+
+    var fill: Double { min(1, max(0, 1 - max(free, 0) / total)) }
+    var value: String { JobText.gb(max(free, 0), unit: false) }
+    var sub: String { "of " + JobText.gb(total) }
+    var spoken: String {
+        "\(JobText.gb(max(free, 0))) free for jobs of \(JobText.gb(total))" + (reserve.map { ", \(JobText.gb($0)) kept for you" } ?? "")
+    }
+}
+
+struct MacChip: Equatable {
+    var name: String
+    var arch: String
+    var remote: Bool
+
+    var text: String { arch.isEmpty ? name : "\(name) \(arch)" }
+}
+
+enum MacNames {
+    static var localArch: String {
+        var u = utsname()
+        uname(&u)
+        return withUnsafePointer(to: &u.machine) { $0.withMemoryRebound(to: CChar.self, capacity: Int(_SYS_NAMELEN)) { String(cString: $0) } }
+    }
+
+    static func local(host: String) -> String {
+        let h = host.lowercased()
+        if h.contains("macbook-pro") { return "MBP" }
+        if h.contains("macbook-air") { return "MBA" }
+        if h.contains("mac-mini") { return "Mini" }
+        if h.contains("studio") { return "Studio" }
+        let first = h.split(separator: "-").first.map(String.init) ?? h
+        return first.isEmpty ? "This Mac" : first.prefix(1).uppercased() + first.dropFirst()
+    }
+
+    static func peer(_ name: String) -> String { name.prefix(1).uppercased() + name.dropFirst() }
+}
+
+enum JobText {
+    static func gb(_ v: Double, unit: Bool = true) -> String {
+        let n = v == v.rounded() ? String(Int(v)) : String(format: "%.1f", v)
+        return unit ? "\(n) GB" : n
+    }
+
+    static func size(_ job: GuardStatus.RunningJob, withCores: Bool = true) -> String? {
+        guard let g = job.memNeedGB else { return nil }
+        let ram = (job.memSource == "default" ? "~" : "") + gb(g)
+        return withCores ? "\(job.remote?.cores ?? job.cores) cores · \(ram)" : ram
+    }
+
+    static func useLine(_ job: GuardStatus.RunningJob, withRam: Bool) -> String? {
+        let ram = withRam ? size(job, withCores: false) : nil
+        if let r = job.remote { return "\(r.cores) cores" + (ram.map { " · " + $0 } ?? "") }
+        guard let use = job.useText else { return ram }
+        return use + (ram.map { " · " + $0 } ?? "")
+    }
+
+    static func useWords(_ job: GuardStatus.RunningJob, withRam: Bool) -> String {
+        [job.remote == nil ? job.useWords : nil, withRam ? sizeWords(job) : nil].compactMap { $0 }.joined(separator: " ")
+    }
+
+    static func remoteChip(_ r: GuardStatus.Remote) -> String {
+        let who = MacNames.peer(r.peer)
+        switch r.phase {
+        case "copying": return "\(who) · copying"
+        case "running": return "\(who) · running"
+        case "returning": return "\(who) · copying back"
+        case "cleaning": return "\(who) · cleaning"
+        case "lost": return "\(who) · lost"
+        default: return "\(who) · \(r.phase)"
+        }
+    }
+
+    static func isGuess(_ job: GuardStatus.RunningJob) -> Bool { job.memSource == "default" }
+
+    static func sourceWords(_ source: String?) -> String {
+        switch source {
+        case "asked": return "the job asked for it"
+        case "lane": return "the lane's setting"
+        case "learned": return "learned from its past runs"
+        case "default": return "a guess of 2 GB a core"
+        default: return "source unknown"
+        }
+    }
+
+    static func sizeWords(_ job: GuardStatus.RunningJob) -> String? {
+        guard let g = job.memNeedGB else { return nil }
+        var s = "Booked \(job.cores) cores and \(gb(g)) of RAM, \(sourceWords(job.memSource))."
+        if let now = job.memNowGB { s += " Holding \(gb(now)) now" + (job.memPeakGB.map { ", peak \(gb($0))" } ?? "") + "." }
+        return s
+    }
+
+    static func startsIn(_ iso: String?, now: Date) -> String? {
+        guard let iso, let d = Elapsed.date(iso) else { return nil }
+        let s = Int(d.timeIntervalSince(now))
+        return s < 30 ? "starts soon" : "starts ~" + Elapsed.short(seconds: s)
+    }
+
+    static func headReason(_ status: GuardStatus?, _ job: GuardStatus.WaitingJob, now: Date) -> String? {
+        guard let status else { return nil }
+        let base = status.reason(job)
+        guard job.position == 1, !base.contains("starts"), let eta = startsIn(status.headEta, now: now) else { return base }
+        return "\(base), \(eta)"
+    }
+
+    static func besideTheLine(_ job: GuardStatus.RunningJob) -> Bool { job.how == "backfill" }
+
+    static let besideWords = "It started beside the line: the first job in line still goes in on time."
+
+    static func keeperChip(_ job: GuardStatus.RunningJob) -> String? { job.keeper == "polling" ? "polling" : nil }
+
+    static func keeperWords(_ job: GuardStatus.RunningJob) -> String {
+        "Its cores come back by a timer, not the instant it ends" + (job.keeperWhy.map { ": \($0)." } ?? ".")
+    }
+
+    static func chip(for job: GuardStatus.RunningJob, status: GuardStatus?) -> MacChip? {
+        guard let status else { return nil }
+        if let h = job.host, !h.isEmpty, h != status.host {
+            let peer = status.peers.first { $0.name.lowercased() == h.lowercased() || $0.host == h }
+            return MacChip(name: MacNames.peer(peer?.name ?? h), arch: peer?.arch ?? "", remote: true)
+        }
+        guard !status.peers.isEmpty else { return nil }
+        return MacChip(name: MacNames.local(host: status.host), arch: MacNames.localArch, remote: false)
+    }
+
+    static func phase(_ r: GuardStatus.Remote) -> String {
+        let who = MacNames.peer(r.peer)
+        switch r.phase {
+        case "copying": return "copying to \(who)"
+        case "running": return "running on \(who)"
+        case "returning": return "copying back"
+        case "cleaning": return "cleaning up \(who)"
+        case "lost": return "lost \(who)"
+        default: return r.phase
+        }
+    }
+
+    static func timing(_ r: GuardStatus.Remote) -> String? {
+        let parts = [r.transferS.map { "copy " + Elapsed.text(seconds: Int($0)) }, r.runS.map { "run " + Elapsed.text(seconds: Int($0)) }]
+            .compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    static func peerLine(_ p: GuardStatus.Peer) -> String {
+        if let why = p.unusable { return why }
+        if !p.reachable { return "not answering" }
+        return "\(Int(p.coresFree.rounded())) cores free · \(gb(p.memFreeGB)) free"
+    }
+
+    static func capLine(_ p: GuardStatus.Peer, capPct: Int?) -> String? {
+        guard let cap = p.capCores, let used = p.usedCores else { return nil }
+        return String(format: "%.1f of %.0f cores", used, cap) + (capPct.map { " (\($0)% cap)" } ?? "")
+    }
+
+    static func overCap(_ p: GuardStatus.Peer) -> Bool {
+        guard let cap = p.capCores, let used = p.usedCores else { return false }
+        return used > cap
+    }
+
+    static func linkedFree(_ status: GuardStatus?) -> Int {
+        Int((status?.peers.filter(\.usable).reduce(0) { $0 + max(0, $1.coresFree) } ?? 0).rounded())
+    }
+
+    static func cleanupLine(_ status: GuardStatus?) -> String? {
+        guard let n = status?.cleanupPending, n > 0 else { return nil }
+        let who = status?.peers.first.map { MacNames.peer($0.name) } ?? "A linked Mac"
+        return "\(who): \(n) temp folder\(n == 1 ? "" : "s") left"
+    }
+}
+
+enum MemSteps {
+    static let all: [Double] = [2, 4, 6, 8, 12, 16, 24, 32, 48, 64]
+
+    static func next(from v: Double?, total: Double?) -> Double? {
+        let top = total.map { t in all.filter { $0 <= t } } ?? all
+        guard let v else { return top.first }
+        return top.first { $0 > v }
+    }
+
+    static func previous(from v: Double?) -> Double? {
+        guard let v else { return nil }
+        return all.last { $0 < v }
+    }
+
+    static func text(_ v: Double?) -> String { v.map { JobText.gb($0) } ?? "auto" }
+}

@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MachineModel.shared.sample()
         }
         AgentsModel.shared.start()
+        UpkeepModel.shared.start()
         ConnectModel.shared.refresh()
         followLoginSwitch()
     }
@@ -53,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ note: Notification) {
         ticker.stop()
         AgentsModel.shared.stop()
+        UpkeepModel.shared.stop()
         AppLog.shared.info("app", "quit")
     }
 }
@@ -334,7 +336,7 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         let root = HouseHost(model: model)
             .accentRoot()
             .quickKeysSheet()
-            .reportSheet(extra: { [model] in model.summary + AgentsModel.shared.summary + MachineModel.shared.summary + ["Start at login: \(LoginItem.state)"] })
+            .reportSheet(extra: { [model] in model.summary + AgentsModel.shared.summary + UpkeepModel.shared.summary + MachineModel.shared.summary + ["Start at login: \(LoginItem.state)"] })
             .uninstallSheet(what: "\(House.appName) (the app only; its Claude Code helper stays unless you Disconnect first)")
             .doctorSheet()
             .customizeSheet(preview: { [model] s in CustomizePanes.preview(for: s, model: model) },

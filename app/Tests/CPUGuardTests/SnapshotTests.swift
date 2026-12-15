@@ -114,6 +114,86 @@ final class SnapshotTests: XCTestCase {
             }
         }.padding(14).background(Look.bg), size: CGSize(width: 420, height: 60), scale: 4, to: dir)
     }
+
+    func testProSnapshots() async throws {
+        guard let path = ProcessInfo.processInfo.environment["CPU_GUARD_SNAPSHOT_DIR"], !path.isEmpty else {
+            throw XCTSkip("set CPU_GUARD_SNAPSHOT_DIR to write the PNGs")
+        }
+        let dir = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fakeDir = FileManager.default.temporaryDirectory.appendingPathComponent("fake-cpu-guard-\(UUID().uuidString)")
+        setenv("FAKE_CPU_GUARD_DIR", fakeDir.path, 1)
+        setenv("FAKE_CPU_GUARD_SAMPLE", GuardTests.fakeDir.appendingPathComponent("status-pro-sample.json").path, 1)
+        setenv("FAKE_CPU_GUARD_PROCS_SAMPLE", GuardTests.fakeDir.appendingPathComponent("procs-meter-sample.json").path, 1)
+        defer {
+            unsetenv("FAKE_CPU_GUARD_DIR"); unsetenv("FAKE_CPU_GUARD_SAMPLE"); unsetenv("FAKE_CPU_GUARD_PROCS_SAMPLE")
+            try? FileManager.default.removeItem(at: fakeDir)
+        }
+        let cli = GuardCLI(path: GuardTests.fakeDir.appendingPathComponent("cpu-guard").path)
+        let model = GuardModel(cli: cli)
+        let agents = AgentsModel(cli: cli, guardModel: model)
+        let machine = MachineModel()
+        machine.sample()
+        try await Task.sleep(nanoseconds: 400_000_000)
+        machine.sample()
+        model.refresh(); agents.refresh(force: true)
+        try await waitUntil { model.status != nil && agents.snapshot?.classes != nil }
+        let c = CustomizeCenter.shared
+        for s in c.stores { await s.reset() }
+        AccentSettings.shared.reset()
+        let status = try XCTUnwrap(model.status)
+        let procs = try XCTUnwrap(agents.snapshot)
+        let rows = try XCTUnwrap(c.store("rows")), colors = try XCTUnwrap(c.store("colors")), display = try XCTUnwrap(c.store("display"))
+        let links = try XCTUnwrap(c.store("links"))
+
+        await display.set("jobram", true)
+        await display.set("other", true)
+        await display.set("cpu", false)
+        await display.set("network", false)
+        try shoot("13-popover-pro", PopoverView(model: model, agents: agents, machine: machine), size: CGSize(width: PopoverView.width, height: 560), to: dir)
+        try shoot("14-job-ram-ring-and-detail", HStack(alignment: .top, spacing: 14) {
+            RingsStrip(machine: machine, display: display, colors: colors, prefs: .shared, status: status, procs: procs).frame(width: 230)
+            JobRamDetail(status: status)
+        }.padding(14).background(Look.bg), size: CGSize(width: 520, height: 190), to: dir)
+
+        let built = WorkRows.build(status: status, agents: agents.agents)
+        func row(_ lane: String) throws -> WorkRow { try XCTUnwrap(built.rows.first { $0.lane == lane }) }
+        await rows.set("label", true)
+        try shoot("15-rows-ram-backfill-keeper-remote", VStack(spacing: 0) {
+            ForEach(["Jtools", "cpu-guard", "thekitchen", "beat-key"], id: \.self) { lane in
+                WorkRowView(row: (try? row(lane)) ?? WorkRow(lane: lane), model: model, agents: agents, store: rows, colors: colors)
+            }
+        }.background(Look.bg), size: CGSize(width: PopoverView.width, height: 150), to: dir)
+        try shoot("16-row-remote-expanded", WorkRowView(row: try row("thekitchen"), model: model, agents: agents, store: rows, colors: colors, expanded: true)
+            .background(Look.bg), size: CGSize(width: PopoverView.width, height: 150), to: dir)
+        try shoot("17-head-waiting-ram-eta", WorkRowView(row: try row("beat-key"), model: model, agents: agents, store: rows, colors: colors, expanded: true)
+            .background(Look.bg), size: CGSize(width: PopoverView.width, height: 120), to: dir)
+        await rows.set("mem", true)
+        try shoot("18-lane-ram-stepper", WorkRowView(row: try row("Jtools"), model: model, agents: agents, store: rows, colors: colors)
+            .background(Look.bg), size: CGSize(width: PopoverView.width, height: 40), to: dir)
+        await rows.reset()
+
+        var over = status
+        over.peers[0].usedCores = 9.8
+        try shoot("19-peer-strip", VStack(alignment: .leading, spacing: 8) {
+            PeerStrip(status: status, links: links)
+            PeerStrip(status: over, links: links)
+        }.padding(12).background(Look.bg), size: CGSize(width: PopoverView.width, height: 130), to: dir)
+
+        let classes = try XCTUnwrap(procs.classes)
+        try shoot("20-who-using-the-mac", VStack(spacing: 0) {
+            WhoUsesSection(procs: procs, classes: classes, now: model.now, expanded: false) {}
+            WhoUsesSection(procs: procs, classes: classes, now: model.now, expanded: true) {}
+        }.background(Look.bg), size: CGSize(width: PopoverView.width, height: 360), to: dir)
+
+        let linksArea = try XCTUnwrap(c.store("links"))
+        try shoot("21-customize-linked-macs", CustomizeAreaPane(store: linksArea, preview: nil, extra: CustomizePanes.extra(for: linksArea, model: model))
+            .background(Accent.base.color), size: CGSize(width: 470, height: 760), to: dir)
+        let behaviour = try XCTUnwrap(c.store("behaviour"))
+        try shoot("22-customize-behaviour-backfill-renice", CustomizeAreaPane(store: behaviour, preview: nil, extra: CustomizePanes.extra(for: behaviour, model: model))
+            .background(Accent.base.color), size: CGSize(width: 470, height: 640), to: dir)
+        for s in c.stores { await s.reset() }
+    }
 }
 
 @MainActor

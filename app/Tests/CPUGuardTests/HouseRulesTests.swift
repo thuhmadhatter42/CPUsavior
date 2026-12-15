@@ -2,10 +2,10 @@ import XCTest
 @testable import CPUGuard
 
 final class HouseRulesTests: XCTestCase {
-    static let appOwned = ["ActivityRing", "AgentsModel", "AgentsView", "CPUGuardApp", "Connect", "CustomizePanes", "CustomizeTable", "GuardCLI",
-                           "GuardModel", "GuardStatus", "HouseConfig", "LoginItem", "Look", "MachineModel", "MachineStats",
-                           "PopoverView", "Presets", "Prefs", "Procs", "QuickKeyTable", "Rings", "Smoke", "TipTable", "WorkRowView",
-                           "WorkRows"]
+    static let appOwned = ["ActivityRing", "AgentsModel", "AgentsView", "CPUGuardApp", "Chips", "Connect", "CustomizePanes", "CustomizeTable",
+                           "GuardCLI", "GuardModel", "GuardStatus", "HouseConfig", "JobFacts", "LinkPanes", "LoginItem", "Look",
+                           "MachineModel", "MachineStats", "PeerStrip", "PopoverView", "Presets", "Prefs", "Procs", "QuickKeyTable",
+                           "Rings", "Smoke", "TipTable", "Upkeep", "WhoUses", "WorkRowView", "WorkRows"]
 
     private func source(_ name: String) throws -> String {
         let url = GuardTests.fakeDir.deletingLastPathComponent().deletingLastPathComponent()
@@ -53,7 +53,7 @@ final class HouseRulesTests: XCTestCase {
     }
 
     func testCustomizeStartsMinimalWithJsDefaults() throws {
-        XCTAssertEqual(CustomizeArea.all.map(\.id), ["display", "rows", "colors", "behaviour", "presets"])
+        XCTAssertEqual(CustomizeArea.all.map(\.id), ["display", "rows", "colors", "links", "behaviour", "presets"])
         XCTAssertEqual(CustomizeArea.all.flatMap(\.problems), [])
         let display = try XCTUnwrap(CustomizeArea.all.first { $0.id == "display" })
         XCTAssertEqual(display.fields.filter(\.on).map(\.id), ["memory", "cpu", "network", "cores"])

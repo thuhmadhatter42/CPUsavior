@@ -20,7 +20,8 @@ enum CustomizePanes {
     @MainActor static func extra(for store: CustomizeStore, model: GuardModel) -> AnyView? {
         switch store.id {
         case "colors": return AnyView(ColorsPane())
-        case "behaviour": return AnyView(BehaviourPane())
+        case "behaviour": return AnyView(BehaviourPane(model: model))
+        case "links": return AnyView(LinkedMacsPane(model: model))
         case "presets": return AnyView(PresetsPane())
         default: return nil
         }
@@ -70,6 +71,7 @@ struct ColorsPane: View {
 }
 
 struct BehaviourPane: View {
+    @ObservedObject var model: GuardModel
     @ObservedObject private var prefs = AppPrefs.shared
     @Environment(\.accent) private var theme
 
@@ -93,6 +95,7 @@ struct BehaviourPane: View {
                 }
             }
             Text("Start at login is \(LoginItem.state).").font(Look.font(11)).foregroundColor(Look.dim)
+            EngineSection(model: model).padding(.top, 6)
         }
     }
 }

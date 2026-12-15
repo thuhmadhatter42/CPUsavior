@@ -13,6 +13,55 @@ struct ProcsSnapshot: Decodable, Equatable {
     var load: [Double] = []
     var agents: [Agent] = []
     var other: [Other] = []
+    var classes: Classes?
+    var systemTop: [Busy] = []
+    var jAppsTop: [Busy] = []
+
+    struct Classes: Decodable, Equatable {
+        var inLine: Double = 0
+        var agentsOutside: Double = 0
+        var agentRuntime: Double = 0
+        var jApps: Double = 0
+        var system: Double = 0
+        var other: Double = 0
+        var idle: Double = 0
+
+        enum CodingKeys: String, CodingKey {
+            case system, other, idle
+            case inLine = "in_line", agentsOutside = "agents_outside", agentRuntime = "agent_runtime", jApps = "j_apps"
+        }
+        init(inLine: Double = 0, agentsOutside: Double = 0, agentRuntime: Double = 0, jApps: Double = 0, system: Double = 0,
+             other: Double = 0, idle: Double = 0) {
+            self.inLine = inLine; self.agentsOutside = agentsOutside; self.agentRuntime = agentRuntime; self.jApps = jApps
+            self.system = system; self.other = other; self.idle = idle
+        }
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            inLine = try c.decode(Double.self, forKey: .inLine)
+            agentsOutside = try c.decode(Double.self, forKey: .agentsOutside)
+            agentRuntime = try c.decode(Double.self, forKey: .agentRuntime)
+            jApps = try c.decode(Double.self, forKey: .jApps)
+            system = try c.decode(Double.self, forKey: .system)
+            other = try c.decode(Double.self, forKey: .other)
+            idle = try c.decode(Double.self, forKey: .idle)
+        }
+    }
+
+    struct Busy: Decodable, Equatable, Identifiable {
+        var comm: String
+        var cores: Double
+        var approx: Bool = false
+        var id: String { comm }
+
+        init(comm: String, cores: Double, approx: Bool = false) { self.comm = comm; self.cores = cores; self.approx = approx }
+    }
+
+    struct Lowered: Decodable, Equatable, Identifiable {
+        var pid: Int
+        var comm: String
+        var at: String
+        var id: Int { pid }
+    }
 
     /// One kind of process inside an agent, outside any admitted job: "80 × Google Chrome".
     struct Group: Decodable, Equatable {
@@ -54,6 +103,10 @@ struct ProcsSnapshot: Decodable, Equatable {
         var gatedCPU: Double = 0
         var ungatedCPU: Double = 0
         var top: [Group] = []
+        var session: String?
+        var outsideCores: Double?
+        var hotSince: String?
+        var reniced: [Lowered] = []
         var id: Int { claudePid }
 
         /// The row's name: the lane, else the folder's last part, else the pid.
@@ -64,7 +117,8 @@ struct ProcsSnapshot: Decodable, Equatable {
         }
 
         enum CodingKeys: String, CodingKey {
-            case folder, lane, cpu, procs, top
+            case folder, lane, cpu, procs, top, session, reniced
+            case outsideCores = "outside_cores", hotSince = "hot_since"
             case claudePid = "claude_pid", rssMB = "rss_mb", gatedCPU = "gated_cpu", ungatedCPU = "ungated_cpu"
         }
         init(claudePid: Int, folder: String = "", lane: String = "", cpu: Double = 0, rssMB: Double = 0, procs: Int = 1,
@@ -83,6 +137,10 @@ struct ProcsSnapshot: Decodable, Equatable {
             gatedCPU = try c.decode(Double.self, forKey: .gatedCPU)
             ungatedCPU = try c.decode(Double.self, forKey: .ungatedCPU)
             top = try c.decode([Group].self, forKey: .top)
+            session = try c.decodeIfPresent(String.self, forKey: .session)
+            outsideCores = try c.decodeIfPresent(Double.self, forKey: .outsideCores)
+            hotSince = try c.decodeIfPresent(String.self, forKey: .hotSince)
+            reniced = try c.decodeIfPresent([Lowered].self, forKey: .reniced) ?? []
         }
     }
 
@@ -100,7 +158,10 @@ struct ProcsSnapshot: Decodable, Equatable {
     /// The CLI's own failure document, `{"error": "..."}`.
     struct Reported: Error, Equatable { let message: String }
 
-    enum CodingKeys: String, CodingKey { case at, load, agents, other; case logicalCPUs = "logical_cpus" }
+    enum CodingKeys: String, CodingKey {
+        case at, load, agents, other, classes
+        case logicalCPUs = "logical_cpus", systemTop = "system_top", jAppsTop = "j_apps_top"
+    }
     private enum ErrorKey: String, CodingKey { case error }
 
     init(agents: [Agent] = [], other: [Other] = []) { self.agents = agents; self.other = other }
@@ -114,6 +175,9 @@ struct ProcsSnapshot: Decodable, Equatable {
         load = try c.decode([Double].self, forKey: .load)
         agents = try c.decode([Agent].self, forKey: .agents)
         other = try c.decode([Other].self, forKey: .other)
+        classes = try c.decodeIfPresent(Classes.self, forKey: .classes)
+        systemTop = try c.decodeIfPresent([Busy].self, forKey: .systemTop) ?? []
+        jAppsTop = try c.decodeIfPresent([Busy].self, forKey: .jAppsTop) ?? []
     }
 
     static func decode(_ data: Data) throws -> ProcsSnapshot {

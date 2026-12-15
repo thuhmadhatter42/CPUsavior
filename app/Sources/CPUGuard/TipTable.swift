@@ -17,8 +17,22 @@ extension HouseTips {
     static let lanesPanel = HouseTip("LANES AND POOL", "Idle lanes and the pool, with their settings.")
     static let presetChip = HouseTip("PRESET", "Switch every Customize area to this preset.")
 
+    static let besideLine = HouseTip("BESIDE THE LINE", "Started early; the first job in line is not held up.")
+    static let mem = HouseTip("RAM", "RAM each job in this lane asks for. Auto works it out.")
+    static let renice = HouseTip("LOWER", "Hot agent processes get nice +10. Never stopped.")
+    static let backfillMode = HouseTip("BACKFILL", "Off, safe or easy: how jobs may start beside the line.")
+    static let linkSwitch = HouseTip("SOFIA", "On: jobs may run on Sofia. Off: all stay here.")
+    static let linkDefault = HouseTip("DEFAULT", "Whether a job without its own choice may go to Sofia.")
+    static let linkCap = HouseTip("CAP", "Most of Sofia's cores and RAM jobs may use. Never crossed.")
+    static let laneSofia = HouseTip("THIS LANE", "Auto follows the default. Yes always may, no stays here.")
+    static let linkCheck = HouseTip("CHECK", "Test the link to this Mac now.")
+    static let linkRemove = HouseTip("UNLINK", "Stop sending jobs to this Mac.")
+    static let linkAddHint = HouseTip("LINK A MAC", "Add a Mac by its Tailscale name.")
+
     static let all: [HouseTip] = [report, accent, highContrast, pool, cores, priority, door, menu, refresh, poolAuto, gateThis,
-                                  load, agent, inLog, guardCores, lanesPanel, presetChip]
+                                  load, agent, inLog, guardCores, lanesPanel, presetChip,
+                                  besideLine, mem, renice, backfillMode, linkSwitch, linkDefault, linkCap, laneSofia,
+                                  linkCheck, linkRemove, linkAddHint]
 
     static func agentCPU(outside: Double, inside: Double, laneCores: Int?) -> HouseTip {
         HouseTip("CPU", "\(ProcText.cores(outside)) outside the line, \(String(format: "%.1f", max(0, inside) / 100)) inside."
@@ -29,5 +43,11 @@ extension HouseTips {
         HouseTip("WAITING", "#\(position) in line: \(reason)")
     }
 
+    static func full(_ text: String) -> HouseTip { HouseTip("FULL TEXT", text) }
+    static func jobSize(_ words: String) -> HouseTip { HouseTip("SIZE", words) }
+    static func mac(_ words: String) -> HouseTip { HouseTip("MAC", words) }
+    static func keeperPolling(_ words: String) -> HouseTip { HouseTip("POLLING", words) }
+    static func peer(_ words: String) -> HouseTip { HouseTip("LINKED MAC", words) }
+    static func lowered(_ words: String) -> HouseTip { HouseTip("LOWERED", words) }
     static func jobUse(_ words: String) -> HouseTip { HouseTip("USING", words) }
 }

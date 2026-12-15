@@ -15,7 +15,7 @@ struct WorkRowView: View {
     private var hot: Bool { row.agents.contains { agents.hot.contains($0.id) } }
     private var rowHeight: CGFloat { store.shows("roomy") ? 36 : 28 }
     private var changed: Bool {
-        guard let job = row.running else { return false }
+        guard let job = row.running, job.remote == nil else { return false }
         return WorkRows.changedSinceStart(job, laneCores: model.cores(named: row.lane), pool: model.pool)
     }
 
@@ -25,7 +25,7 @@ struct WorkRowView: View {
             if expanded { details.padding(.leading, 20).padding(.bottom, 8) }
             if store.shows("waiting") {
                 ForEach(row.extraJobs) {
-                    WaitingSubRow(job: $0, now: model.now, reason: model.status?.reason($0), showsLabel: store.shows("label"))
+                    WaitingSubRow(job: $0, now: model.now, reason: JobText.headReason(model.status, $0, now: model.now), showsLabel: store.shows("label"))
                 }
             }
         }
@@ -47,10 +47,11 @@ struct WorkRowView: View {
                     ActivityRing(state: row.activity)
                     Text(row.name).font(Look.font(12, .medium)).foregroundColor(Look.text)
                         .lineLimit(1).truncationMode(.middle)
-                        .layoutPriority(1)
+                        .layoutPriority(3)
                     if hot { HotBadge() }
                     if changed { ChangedBadge() }
-                    if let h = row.head { WhyLabel(job: h, reason: model.status?.reason(h)) }
+                    if let j = row.running { JobChips(job: j, status: model.status) }
+                    if let h = row.head { WhyLabel(job: h, reason: JobText.headReason(model.status, h, now: model.now)) }
                     ForEach(store.order.filter(store.shows), id: \.self) { fact($0) }
                     Spacer(minLength: 4)
                 }
@@ -77,7 +78,9 @@ struct WorkRowView: View {
     @ViewBuilder private func fact(_ id: String) -> some View {
         switch id {
         case "use":
-            if let j = row.running, let use = j.useText { Fact(text: use).tip(HouseTips.jobUse(j.useWords ?? use)) }
+            if let j = row.running { UseFact(job: j, withRam: store.shows("size")) }
+        case "mac":
+            if let j = row.running { MacFact(job: j, status: model.status) }
         case "cpu":
             if !row.agents.isEmpty {
                 HStack(spacing: 2) {
@@ -105,11 +108,20 @@ struct WorkRowView: View {
         VStack(alignment: .leading, spacing: 4) {
             if let j = row.running {
                 DetailLine(label: "Running", value: j.label.isEmpty ? "–" : j.label)
-                DetailLine(label: "Started with", value: "\(j.cores) cores")
-                if let use = j.useText { DetailLine(label: "Using now", value: use + (j.starting == true ? ", starting" : "")) }
+                DetailLine(label: "Started with", value: "\(j.remote?.cores ?? j.cores) cores")
+                if j.remote == nil, let use = j.useText { DetailLine(label: "Using now", value: use + (j.starting == true ? ", starting" : "")) }
             } else if let h = row.head {
                 DetailLine(label: "Waiting", value: h.label.isEmpty ? "–" : h.label)
             }
+            if let j = row.running, let r = j.remote {
+                DetailLine(label: "Away on", value: JobText.chip(for: j, status: model.status)?.text ?? MacNames.peer(r.peer))
+                DetailLine(label: "Stage", value: JobText.phase(r))
+                if let t = JobText.timing(r) { DetailLine(label: "Time", value: t) }
+            }
+            if let j = row.running, let g = j.memNeedGB {
+                DetailLine(label: "RAM", value: "\(JobText.gb(g)), \(JobText.sourceWords(j.memSource))")
+            }
+            if let h = row.head, let o = h.offload { DetailLine(label: "Other Mac", value: o == "eligible" ? "may run there" : o) }
             if store.shows("folder") {
                 ForEach(row.agents) { a in DetailLine(label: "Folder", value: ProcText.tail(a.folder)) }
             }
@@ -187,6 +199,9 @@ struct LaneControls: View {
             if store.shows("cores"), let n = model.cores(named: lane) {
                 CoreStepper(value: n, range: model.coresRange(), unit: nil) { model.setCores(lane, $0) }.tip(HouseTips.cores)
             }
+            if store.shows("mem") {
+                MemStepper(value: model.memGB(named: lane), total: model.status?.memTotalGB) { model.setMem(lane, $0) }.tip(HouseTips.mem)
+            }
             if store.shows("priority") {
                 PriorityMenu(value: model.priority(named: lane)) { model.setPriority(lane, $0) }
             }
@@ -246,19 +261,20 @@ struct CoreStepper: View {
     let value: Int
     let range: ClosedRange<Int>
     let unit: String?
+    var step = 1
     let set: (Int) -> Void
     @Environment(\.accent) private var theme
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
         HStack(spacing: 0) {
-            step("minus", value - 1, can: value > range.lowerBound, name: "Fewer cores")
+            stepButton("minus", max(range.lowerBound, value - step), can: value > range.lowerBound, name: "Fewer cores")
             Text(unit.map { "\(value) \($0)" } ?? "\(value)")
                 .font(Look.number(11, .medium))
                 .foregroundColor(Look.text)
                 .fixedSize()
                 .frame(minWidth: 16)
-            step("plus", value + 1, can: value < range.upperBound, name: "More cores")
+            stepButton("plus", min(range.upperBound, value + step), can: value < range.upperBound, name: "More cores")
         }
         .frame(height: 22)
         .background(RoundedRectangle(cornerRadius: 5).fill(Look.control))
@@ -270,14 +286,14 @@ struct CoreStepper: View {
         .accessibilityValue("\(value)")
         .accessibilityAdjustableAction { dir in
             switch dir {
-            case .increment: if value < range.upperBound { set(value + 1) }
-            case .decrement: if value > range.lowerBound { set(value - 1) }
+            case .increment: if value < range.upperBound { set(min(range.upperBound, value + step)) }
+            case .decrement: if value > range.lowerBound { set(max(range.lowerBound, value - step)) }
             @unknown default: break
             }
         }
     }
 
-    private func step(_ symbol: String, _ to: Int, can: Bool, name: String) -> some View {
+    private func stepButton(_ symbol: String, _ to: Int, can: Bool, name: String) -> some View {
         Button { set(to) } label: {
             Image(systemName: symbol).font(.system(size: 8, weight: .bold)).frame(width: 18, height: 22).contentShape(Rectangle())
         }

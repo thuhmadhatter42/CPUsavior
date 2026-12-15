@@ -16,6 +16,134 @@ struct GuardStatus: Decodable, Equatable {
     var poolCalculated: Int?
     var loadLimit: Double?
     var defaultCores: Int?
+    var memTotalGB: Double?
+    var memAvailGB: Double?
+    var memReserveGB: Double?
+    var memFreeGB: Double?
+    var backfill: String?
+    var headEta: String?
+    var backfillDelay: BackfillDelay?
+    var renice: String?
+    var renicedToday: Int?
+    var peers: [Peer] = []
+    var cleanupPending: Int?
+    var link: Link?
+
+    struct Link: Decodable, Equatable {
+        var enabled: Bool?
+        var defaultOn: Bool?
+        var capPct: Int?
+
+        enum CodingKeys: String, CodingKey { case enabled; case defaultOn = "default", capPct = "cap_pct" }
+        init(enabled: Bool? = nil, defaultOn: Bool? = nil, capPct: Int? = nil) {
+            self.enabled = enabled; self.defaultOn = defaultOn; self.capPct = capPct
+        }
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled)
+            defaultOn = try c.decodeIfPresent(Bool.self, forKey: .defaultOn)
+            capPct = try c.decodeIfPresent(Int.self, forKey: .capPct)
+        }
+    }
+
+    struct BackfillDelay: Decodable, Equatable {
+        var head: String
+        var seconds: Double
+    }
+
+    struct Peer: Decodable, Equatable, Identifiable {
+        var name: String
+        var host: String = ""
+        var reachable: Bool = false
+        var arch: String = ""
+        var os: String = ""
+        var swift: String = ""
+        var version: String = ""
+        var pool: Int = 0
+        var coresFree: Double = 0
+        var memFreeGB: Double = 0
+        var running: Int = 0
+        var waiting: Int = 0
+        var checkedAt: String = ""
+        var unusable: String?
+        var capCores: Double?
+        var usedCores: Double?
+        var id: String { name }
+
+        enum CodingKeys: String, CodingKey {
+            case name, host, reachable, arch, os, swift, version, pool, running, waiting, unusable
+            case coresFree = "cores_free", memFreeGB = "mem_free_gb", checkedAt = "checked_at"
+            case capCores = "cap_cores", usedCores = "used_cores"
+        }
+        init(name: String, host: String = "", reachable: Bool = true, arch: String = "", os: String = "", swift: String = "",
+             version: String = "", pool: Int = 0, coresFree: Double = 0, memFreeGB: Double = 0, running: Int = 0, waiting: Int = 0,
+             checkedAt: String = "", unusable: String? = nil) {
+            self.name = name; self.host = host; self.reachable = reachable; self.arch = arch; self.os = os; self.swift = swift
+            self.version = version; self.pool = pool; self.coresFree = coresFree; self.memFreeGB = memFreeGB
+            self.running = running; self.waiting = waiting; self.checkedAt = checkedAt; self.unusable = unusable
+        }
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            name = try c.decode(String.self, forKey: .name)
+            host = try c.decode(String.self, forKey: .host)
+            reachable = try c.decode(Bool.self, forKey: .reachable)
+            arch = try c.decodeIfPresent(String.self, forKey: .arch) ?? ""
+            os = try c.decodeIfPresent(String.self, forKey: .os) ?? ""
+            swift = try c.decodeIfPresent(String.self, forKey: .swift) ?? ""
+            version = try c.decodeIfPresent(String.self, forKey: .version) ?? ""
+            pool = try c.decodeIfPresent(Int.self, forKey: .pool) ?? 0
+            coresFree = try c.decodeIfPresent(Double.self, forKey: .coresFree) ?? 0
+            memFreeGB = try c.decodeIfPresent(Double.self, forKey: .memFreeGB) ?? 0
+            running = try c.decodeIfPresent(Int.self, forKey: .running) ?? 0
+            waiting = try c.decodeIfPresent(Int.self, forKey: .waiting) ?? 0
+            checkedAt = try c.decodeIfPresent(String.self, forKey: .checkedAt) ?? ""
+            unusable = try c.decodeIfPresent(String.self, forKey: .unusable)
+            capCores = try c.decodeIfPresent(Double.self, forKey: .capCores)
+            usedCores = try c.decodeIfPresent(Double.self, forKey: .usedCores)
+        }
+
+        var usable: Bool { reachable && unusable == nil }
+    }
+
+    struct Remote: Decodable, Equatable {
+        var peer: String
+        var cores: Int = 0
+        var phase: String
+        var transferS: Double?
+        var runS: Double?
+
+        enum CodingKeys: String, CodingKey { case peer, cores, phase; case transferS = "transfer_s", runS = "run_s" }
+        init(peer: String, cores: Int = 0, phase: String, transferS: Double? = nil, runS: Double? = nil) {
+            self.peer = peer; self.cores = cores; self.phase = phase; self.transferS = transferS; self.runS = runS
+        }
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            peer = try c.decode(String.self, forKey: .peer)
+            cores = try c.decodeIfPresent(Int.self, forKey: .cores) ?? 0
+            phase = try c.decode(String.self, forKey: .phase)
+            transferS = try c.decodeIfPresent(Double.self, forKey: .transferS)
+            runS = try c.decodeIfPresent(Double.self, forKey: .runS)
+        }
+    }
+
+    enum SofiaChoice: String, CaseIterable, Identifiable {
+        case auto, yes, no
+        var id: String { rawValue }
+        var title: String { rawValue.capitalized }
+    }
+
+    enum BackfillMode: String, CaseIterable, Identifiable {
+        case off, safe, easy
+        var id: String { rawValue }
+        var title: String { rawValue.capitalized }
+        var risk: String {
+            switch self {
+            case .off: return "The line goes strictly in order. Nothing starts beside it."
+            case .safe: return "A small job starts beside the line only if the first job still fits on time."
+            case .easy: return "Also lets a job start that past runs say will end in time. A long one can delay the first."
+            }
+        }
+    }
 
     enum Priority: String, CaseIterable, Identifiable {
         case high, normal, low
@@ -30,12 +158,17 @@ struct GuardStatus: Decodable, Equatable {
         var door: String = "open"
         var running: Int = 0
         var waiting: Int = 0
+        var memGB: Double?
+        var offload: String?
+        var sofia: String?
         var id: String { name }
         var doorOpen: Bool { door != "closed" }
 
-        enum CodingKeys: String, CodingKey { case name, cores, priority, door, running, waiting }
-        init(name: String, cores: Int, priority: String = "normal", door: String = "open", running: Int = 0, waiting: Int = 0) {
+        enum CodingKeys: String, CodingKey { case name, cores, priority, door, running, waiting, offload, sofia; case memGB = "mem_gb" }
+        init(name: String, cores: Int, priority: String = "normal", door: String = "open", running: Int = 0, waiting: Int = 0,
+             memGB: Double? = nil, offload: String? = nil, sofia: String? = nil) {
             self.name = name; self.cores = cores; self.priority = priority; self.door = door; self.running = running; self.waiting = waiting
+            self.memGB = memGB; self.offload = offload; self.sofia = sofia
         }
         init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self)
@@ -45,6 +178,9 @@ struct GuardStatus: Decodable, Equatable {
             door = try c.decode(String.self, forKey: .door)
             running = try c.decode(Int.self, forKey: .running)
             waiting = try c.decode(Int.self, forKey: .waiting)
+            memGB = try c.decodeIfPresent(Double.self, forKey: .memGB)
+            offload = try c.decodeIfPresent(String.self, forKey: .offload)
+            sofia = try c.decodeIfPresent(String.self, forKey: .sofia)
         }
     }
 
@@ -58,9 +194,24 @@ struct GuardStatus: Decodable, Equatable {
         var since: String = ""
         var coresUsed: Double?
         var starting: Bool?
+        var kind: String?
+        var memNeedGB: Double?
+        var memSource: String?
+        var memNowGB: Double?
+        var memPeakGB: Double?
+        var how: String?
+        var keeper: String?
+        var keeperWhy: String?
+        var host: String?
+        var remote: Remote?
+        var estEnd: String?
         var id: String { ticket }
 
-        enum CodingKeys: String, CodingKey { case ticket, lane, who, label, cores, pids, since, starting; case coresUsed = "cores_used" }
+        enum CodingKeys: String, CodingKey {
+            case ticket, lane, who, label, cores, pids, since, starting, kind, how, keeper, host, remote
+            case coresUsed = "cores_used", memNeedGB = "mem_need_gb", memSource = "mem_source", memNowGB = "mem_now_gb"
+            case memPeakGB = "mem_peak_gb", keeperWhy = "keeper_why", estEnd = "est_end"
+        }
         init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self)
             ticket = try c.decode(String.self, forKey: .ticket)
@@ -72,6 +223,17 @@ struct GuardStatus: Decodable, Equatable {
             since = try c.decode(String.self, forKey: .since)
             coresUsed = try c.decodeIfPresent(Double.self, forKey: .coresUsed)
             starting = try c.decodeIfPresent(Bool.self, forKey: .starting)
+            kind = try c.decodeIfPresent(String.self, forKey: .kind)
+            memNeedGB = try c.decodeIfPresent(Double.self, forKey: .memNeedGB)
+            memSource = try c.decodeIfPresent(String.self, forKey: .memSource)
+            memNowGB = try c.decodeIfPresent(Double.self, forKey: .memNowGB)
+            memPeakGB = try c.decodeIfPresent(Double.self, forKey: .memPeakGB)
+            how = try c.decodeIfPresent(String.self, forKey: .how)
+            keeper = try c.decodeIfPresent(String.self, forKey: .keeper)
+            keeperWhy = try c.decodeIfPresent(String.self, forKey: .keeperWhy)
+            host = try c.decodeIfPresent(String.self, forKey: .host)
+            remote = try c.decodeIfPresent(Remote.self, forKey: .remote)
+            estEnd = try c.decodeIfPresent(String.self, forKey: .estEnd)
         }
 
         var useText: String? {
@@ -94,9 +256,15 @@ struct GuardStatus: Decodable, Equatable {
         var reason: String?
         var behind: String?
         var needs: Int?
+        var kind: String?
+        var memNeedsGB: Double?
+        var offload: String?
         var id: String { ticket }
 
-        enum CodingKeys: String, CodingKey { case ticket, lane, who, label, position, since, reason, behind, needs; case blockedBy = "blocked_by" }
+        enum CodingKeys: String, CodingKey {
+            case ticket, lane, who, label, position, since, reason, behind, needs, kind, offload
+            case blockedBy = "blocked_by", memNeedsGB = "mem_needs_gb"
+        }
         init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self)
             ticket = try c.decode(String.self, forKey: .ticket)
@@ -109,6 +277,9 @@ struct GuardStatus: Decodable, Equatable {
             reason = try c.decodeIfPresent(String.self, forKey: .reason)
             behind = try c.decodeIfPresent(String.self, forKey: .behind)
             needs = try c.decodeIfPresent(Int.self, forKey: .needs)
+            kind = try c.decodeIfPresent(String.self, forKey: .kind)
+            memNeedsGB = try c.decodeIfPresent(Double.self, forKey: .memNeedsGB)
+            offload = try c.decodeIfPresent(String.self, forKey: .offload)
         }
 
         var why: String {
@@ -118,6 +289,8 @@ struct GuardStatus: Decodable, Equatable {
             case "door closed": return "door closed"
             case "load": return "load high"
             case "memory": return "memory pressure"
+            case "ram": return "needs RAM"
+            case "ceiling": return "ceiling reached"
             case "ready": return "going in"
             default: return blockedBy
             }
@@ -128,6 +301,9 @@ struct GuardStatus: Decodable, Equatable {
         case version, host, pool, load, lanes, running, queue
         case coresInUse = "cores_in_use", poolMode = "pool_mode", poolCalculated = "pool_calculated", loadLimit = "load_limit"
         case defaultCores = "default_cores", coresBusy = "cores_busy", cpu
+        case memTotalGB = "mem_total_gb", memAvailGB = "mem_avail_gb", memReserveGB = "mem_reserve_gb", memFreeGB = "mem_free_gb"
+        case backfill, peers, renice, link
+        case headEta = "head_eta", backfillDelay = "backfill_delay", renicedToday = "reniced_today", cleanupPending = "cleanup_pending"
     }
 
     private enum CPUKeys: String, CodingKey { case idle }
@@ -148,6 +324,18 @@ struct GuardStatus: Decodable, Equatable {
         loadLimit = try c.decodeIfPresent(Double.self, forKey: .loadLimit)
         defaultCores = try c.decodeIfPresent(Int.self, forKey: .defaultCores)
         coresBusy = try c.decodeIfPresent(Double.self, forKey: .coresBusy)
+        memTotalGB = try c.decodeIfPresent(Double.self, forKey: .memTotalGB)
+        memAvailGB = try c.decodeIfPresent(Double.self, forKey: .memAvailGB)
+        memReserveGB = try c.decodeIfPresent(Double.self, forKey: .memReserveGB)
+        memFreeGB = try c.decodeIfPresent(Double.self, forKey: .memFreeGB)
+        backfill = try c.decodeIfPresent(String.self, forKey: .backfill)
+        headEta = try c.decodeIfPresent(String.self, forKey: .headEta)
+        backfillDelay = try c.decodeIfPresent(BackfillDelay.self, forKey: .backfillDelay)
+        renice = try c.decodeIfPresent(String.self, forKey: .renice)
+        renicedToday = try c.decodeIfPresent(Int.self, forKey: .renicedToday)
+        peers = try c.decodeIfPresent([Peer].self, forKey: .peers) ?? []
+        cleanupPending = try c.decodeIfPresent(Int.self, forKey: .cleanupPending)
+        link = try c.decodeIfPresent(Link.self, forKey: .link)
         if c.contains(.cpu), (try? c.decodeNil(forKey: .cpu)) == false {
             cpuIdle = try c.nestedContainer(keyedBy: CPUKeys.self, forKey: .cpu).decodeIfPresent(Double.self, forKey: .idle)
         }

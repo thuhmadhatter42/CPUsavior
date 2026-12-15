@@ -9,6 +9,9 @@ line, in $FAKE_CPU_GUARD_DIR/calls.log. Changes are applied to a copy so the app
   procs [--json]                  print the process view; a comm with a rule added shows gate_rule "custom:r-<n>"
   lane set L [--cores N] [--priority high|normal|low] [--door open|closed]
   pool set N | pool auto          set: pool_mode "set"; auto: pool = pool_calculated (10 when the sample has none), pool_mode "auto"
+  lane set L [--mem GB|auto] [--sofia auto|yes|no]      pool set-backfill off|safe|easy
+  meter tick | meter set --renice on|off [--cores X --after S]
+  link refresh | check NAME | add NAME --host H | rm NAME | sofia on|off | set-default on|off | set-cap N
   rule add --comm C | --match GLOB [--label TEXT]
   --version
 Env: FAKE_CPU_GUARD_SAMPLE (a status json to serve instead of status-sample.json), FAKE_CPU_GUARD_PROCS_SAMPLE (a procs
@@ -40,6 +43,11 @@ def load():
     shift = now - min(stamps) - datetime.timedelta(minutes=12)
     for i, t in zip(items, stamps):
         i["since"] = (t + shift).astimezone().isoformat(timespec="seconds")
+    if s.get("head_eta"):
+        s["head_eta"] = (now + datetime.timedelta(minutes=4, seconds=10)).isoformat(timespec="seconds")
+    for j in s["running"]:
+        if j.get("est_end"):
+            j["est_end"] = (now + datetime.timedelta(minutes=9)).isoformat(timespec="seconds")
     save(s)
     return s
 
@@ -124,6 +132,59 @@ def main(argv):
         s["pool"] = s.get("pool_calculated") or 10
         s["pool_mode"] = "auto"
         save(s); return 0
+    if argv[:2] == ["meter", "tick"]:
+        record(argv)
+        print(json.dumps({"ticked": True, "reniced": []}))
+        return 0
+    if argv[:2] == ["meter", "set"]:
+        record(argv)
+        s = load()
+        opts = dict(zip(argv[2::2], argv[3::2]))
+        if opts.get("--renice") not in ("on", "off"):
+            die("meter set needs --renice on|off")
+        s["renice"] = opts["--renice"]
+        save(s); return 0
+    if argv[:2] == ["pool", "set-backfill"] and len(argv) == 3:
+        record(argv)
+        if argv[2] not in ("off", "safe", "easy"):
+            die("backfill is off, safe or easy")
+        s = load()
+        s["backfill"] = argv[2]
+        save(s); return 0
+    if argv[:2] == ["link", "refresh"]:
+        record(argv)
+        return 0
+    if argv[:2] == ["link", "check"] and len(argv) == 3:
+        record(argv)
+        print("%s: reachable, guard 0.2.0" % argv[2])
+        return 0
+    if argv[:2] == ["link", "add"] and len(argv) == 5 and argv[3] == "--host":
+        record(argv)
+        s = load()
+        s.setdefault("peers", []).append({"name": argv[2], "host": argv[4], "reachable": True, "arch": "x86_64"})
+        save(s)
+        print("linked %s" % argv[2])
+        return 0
+    if argv[:2] == ["link", "rm"] and len(argv) == 3:
+        record(argv)
+        s = load()
+        s["peers"] = [p for p in s.get("peers", []) if p["name"] != argv[2]]
+        save(s); return 0
+    if argv[:2] == ["link", "sofia"] and argv[2:3] in (["on"], ["off"]):
+        record(argv)
+        s = load()
+        s.setdefault("link", {})["enabled"] = argv[2] == "on"
+        save(s); return 0
+    if argv[:2] == ["link", "set-default"] and argv[2:3] in (["on"], ["off"]):
+        record(argv)
+        s = load()
+        s.setdefault("link", {})["default"] = argv[2] == "on"
+        save(s); return 0
+    if argv[:2] == ["link", "set-cap"] and len(argv) == 3:
+        record(argv)
+        s = load()
+        s.setdefault("link", {})["cap_pct"] = int(argv[2])
+        save(s); return 0
     if argv[:2] == ["rule", "add"]:
         record(argv)
         rest, rule = argv[2:], {}
@@ -160,6 +221,10 @@ def main(argv):
             val = rest.pop(0)
             if flag == "--cores":
                 lane["cores"] = int(val)
+            elif flag == "--mem":
+                lane["mem_gb"] = None if val == "auto" else float(val)
+            elif flag == "--sofia" and val in ("auto", "yes", "no"):
+                lane["sofia"] = val
             elif flag == "--priority" and val in ("high", "normal", "low"):
                 lane["priority"] = val
             elif flag == "--door" and val in ("open", "closed"):

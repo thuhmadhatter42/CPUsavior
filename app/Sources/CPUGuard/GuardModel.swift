@@ -13,6 +13,14 @@ final class GuardModel: ObservableObject {
     @Published private(set) var pendingDoor: [String: Bool] = [:]
     @Published private(set) var pendingPool: Int?
     @Published private(set) var pendingPoolAuto: Bool?
+    @Published private(set) var pendingMem: [String: Double] = [:]
+    @Published private(set) var pendingSofia: [String: GuardStatus.SofiaChoice] = [:]
+    @Published private(set) var pendingBackfill: GuardStatus.BackfillMode?
+    @Published private(set) var pendingLinkOn: Bool?
+    @Published private(set) var pendingLinkDefault: Bool?
+    @Published private(set) var pendingCap: Int?
+    @Published private(set) var pendingRenice: Bool?
+    @Published private(set) var linkNote: String?
 
     let cli: GuardCLI
     private let queue = DispatchQueue(label: "cpu-guard.cli")
@@ -65,6 +73,20 @@ final class GuardModel: ObservableObject {
         pendingPriority[name] ?? lane(name).flatMap { GuardStatus.Priority(rawValue: $0.priority) } ?? .normal
     }
     func doorOpen(named name: String) -> Bool { pendingDoor[name] ?? lane(name)?.doorOpen ?? true }
+    func memGB(named name: String) -> Double? {
+        if let p = pendingMem[name] { return p == 0 ? nil : p }
+        return lane(name)?.memGB
+    }
+    func sofia(named name: String) -> GuardStatus.SofiaChoice {
+        pendingSofia[name] ?? lane(name)?.sofia.flatMap(GuardStatus.SofiaChoice.init(rawValue:)) ?? .auto
+    }
+    var backfill: GuardStatus.BackfillMode {
+        pendingBackfill ?? status?.backfill.flatMap(GuardStatus.BackfillMode.init(rawValue:)) ?? .safe
+    }
+    var linkOn: Bool { pendingLinkOn ?? status?.link?.enabled ?? true }
+    var linkDefault: Bool { pendingLinkDefault ?? status?.link?.defaultOn ?? true }
+    var capPct: Int { pendingCap ?? status?.link?.capPct ?? 75 }
+    var reniceOn: Bool { pendingRenice ?? (status?.renice == "on") }
     var pool: Int { pendingPool ?? status?.pool ?? 0 }
     var poolAuto: Bool { pendingPoolAuto ?? status?.poolAuto ?? false }
     var poolAutoLabel: String {
@@ -86,7 +108,18 @@ final class GuardModel: ObservableObject {
         send(.poolAuto)
     }
 
-    private func send(_ cmd: GuardCommand) {
+    func setMem(_ lane: String, _ gb: Double?) { pendingMem[lane] = gb ?? 0; send(.laneMem(lane, gb)) }
+    func setSofia(_ lane: String, _ c: GuardStatus.SofiaChoice) { pendingSofia[lane] = c; send(.laneSofia(lane, c)) }
+    func setBackfill(_ m: GuardStatus.BackfillMode) { pendingBackfill = m; send(.poolBackfill(m)) }
+    func setLink(on: Bool) { pendingLinkOn = on; send(.linkSofia(on: on)) }
+    func setLinkDefault(on: Bool) { pendingLinkDefault = on; send(.linkSetDefault(on: on)) }
+    func setCap(_ n: Int) { pendingCap = n; send(.linkSetCap(n)) }
+    func setRenice(on: Bool, cores: Double, after: Int) { pendingRenice = on; send(.meterSet(on: on, cores: cores, after: after)) }
+    func linkAdd(name: String, host: String) { send(.linkAdd(name: name, host: host), note: true) }
+    func linkRemove(_ name: String) { send(.linkRemove(name), note: true) }
+    func linkCheck(_ name: String) { send(.linkCheck(name), note: true) }
+
+    private func send(_ cmd: GuardCommand, note: Bool = false) {
         let cli = self.cli
         AppLog.shared.info("change", cli.display(cmd))
         queue.async {
@@ -95,6 +128,7 @@ final class GuardModel: ObservableObject {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.dropPending(cmd)
+                    if note { self.linkNote = Self.noteLine(r) }
                     switch r {
                     case let .failure(e):
                         AppLog.shared.error("change", e.description)
@@ -109,6 +143,15 @@ final class GuardModel: ObservableObject {
         }
     }
 
+    static func noteLine(_ r: Result<CLIResult, CLIError>) -> String {
+        switch r {
+        case let .success(res):
+            let text = (String(data: res.stdout, encoding: .utf8) ?? "") + "\n" + res.stderr
+            return text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? "Done."
+        case let .failure(e): return e.short
+        }
+    }
+
     private func dropPending(_ cmd: GuardCommand) {
         switch cmd {
         case let .laneCores(l, n): if pendingCores[l] == n { pendingCores[l] = nil }
@@ -118,7 +161,14 @@ final class GuardModel: ObservableObject {
         case .poolAuto:
             if pendingPoolAuto == true { pendingPoolAuto = nil }
             if pendingPool == status?.poolCalculated { pendingPool = nil }
-        case .status, .procs, .ruleAdd: break
+        case let .laneMem(l, g): if pendingMem[l] == (g ?? 0) { pendingMem[l] = nil }
+        case let .laneSofia(l, c): if pendingSofia[l] == c { pendingSofia[l] = nil }
+        case let .poolBackfill(m): if pendingBackfill == m { pendingBackfill = nil }
+        case let .linkSofia(on): if pendingLinkOn == on { pendingLinkOn = nil }
+        case let .linkSetDefault(on): if pendingLinkDefault == on { pendingLinkDefault = nil }
+        case let .linkSetCap(n): if pendingCap == n { pendingCap = nil }
+        case let .meterSet(on, _, _): if pendingRenice == on { pendingRenice = nil }
+        case .status, .procs, .ruleAdd, .meterTick, .linkRefresh, .linkAdd, .linkRemove, .linkCheck: break
         }
     }
 
