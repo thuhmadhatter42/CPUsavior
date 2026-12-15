@@ -154,20 +154,19 @@ def read_identity(pid):
 
 
 def who_of(apid):
+    if apid is None:
+        return "unknown agent"
     session = proctable.read_sessions([apid]).get(apid, "?")
     folder = proctable.read_cwds_soft([apid]).get(apid, "")
     return "agent pid %d session %s folder %s lane %s" % (apid, session, folder or "?", lanes.derive_lane(folder) if folder else "?")
 
 
-def hot_rows(rows, cls, owner, mine, guarded, threshold, refused):
+def hot_rows(rows, cls, mine, guarded, threshold, refused):
     by_pid = dict((r["pid"], r) for r in rows)
     hot = {}
     for r in rows:
         pid = r["pid"]
         if cls[pid] != "agents_outside" or r.get("uid", -1) != mine or pid in refused or r.get("approx") or r["cpu"] / 100.0 < threshold:
-            continue
-        if pid not in owner:
-            log.error("meter: skipped pid %d (%s), no agent owner found for it, class %s" % (pid, r["name"], cls[pid]))
             continue
         if is_protected(r, by_pid, guarded):
             continue
@@ -200,7 +199,7 @@ def tick(rows, config, state, now, mine, logical, dry_run=False):
     live = set(r["pid"] for r in rows)
     refused = [p for p in meter["refused"] if p in live]
     guarded = guard_pids(rows, state)
-    hot = hot_rows(rows, cls, owner, mine, guarded, cfg["cores"], set(refused)) if cfg["mode"] == "on" else {}
+    hot = hot_rows(rows, cls, mine, guarded, cfg["cores"], set(refused)) if cfg["mode"] == "on" else {}
     idents = {}
     for pid in sorted(hot):
         ident = read_identity(pid)
@@ -221,7 +220,7 @@ def tick(rows, config, state, now, mine, logical, dry_run=False):
             would.append(entry)
             continue
         why = "%.2f cores for %ds, limit %.2f cores for %ds" % (hot[pid]["cpu"] / 100.0, now - streaks[key], cfg["cores"], cfg["after_s"])
-        who = who_of(owner[pid])
+        who = who_of(owner.get(pid))
         again = read_identity(pid)
         if again != idents[pid]:
             log.info("meter: skipped pid %d (%s), it is no longer the process seen hot: was %s, now %s" % (pid, hot[pid]["name"], idents[pid], again))
