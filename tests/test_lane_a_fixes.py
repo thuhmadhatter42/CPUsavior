@@ -91,6 +91,8 @@ class NonFinite(GuardCase):
                 cg.store._check_state({"running": [], "queue": [], "cpu_idle": {"idle": 50, "at": bad}})
             with self.assertRaises(ValueError, msg=repr(bad)):
                 cg.store._check_state({"running": [], "queue": [], "last_admit_ts": bad})
+        with self.assertRaises(ValueError):
+            cg.store._check_state({"running": [], "queue": [], "seq": True})
         self.assertFalse(cg.store.is_percent(float("nan")))
         self.assertFalse(cg.store.is_percent(True))
 
