@@ -1,5 +1,8 @@
+import fcntl
 import json
 import os
+import shlex
+import signal
 import subprocess
 import time
 import unittest
@@ -137,7 +140,8 @@ class UnreadableHistory(GuardCase):
 class NonFiniteHistory(GuardCase):
     def test_a_row_with_a_non_finite_number_takes_the_corrupt_path(self):
         good = {"lane": "A", "wall_s": 1.0, "end_ts": 2.0}
-        for field, bad in (("wall_s", "NaN"), ("end_ts", "Infinity"), ("mem_peak", "Infinity"), ("mem_need", "-Infinity"), ("cores", "NaN")):
+        for field, bad in (("wall_s", "NaN"), ("end_ts", "Infinity"), ("mem_peak", "Infinity"), ("mem_need", "-Infinity"), ("cores", "NaN"),
+                           ("mem_peak", '"NaN"'), ("mem_need", '"Infinity"'), ("cores", '"2"')):
             for name in os.listdir(self.home):
                 if name.startswith("history.jsonl"):
                     os.remove(os.path.join(self.home, name))
@@ -166,8 +170,11 @@ class NonFiniteHistory(GuardCase):
 
 class Cause(GuardCase):
     def rows(self):
-        with open(os.path.join(self.home, "history.jsonl")) as f:
-            return [json.loads(x) for x in f if x.strip()]
+        try:
+            with open(os.path.join(self.home, "history.jsonl")) as f:
+                return [json.loads(x) for x in f if x.strip()]
+        except FileNotFoundError:
+            return []
 
     def left(self, *extra):
         h = self.holder()
@@ -190,12 +197,87 @@ class Cause(GuardCase):
             if not os.path.exists(shell):
                 continue
             for sig, want in (("TERM", "killed"), ("INT", "killed"), ("HUP", "killed")):
-                before = len(self.rows()) if os.path.exists(os.path.join(self.home, "history.jsonl")) else 0
+                before = len(self.rows())
                 p = subprocess.run([shell, "-c", 'eval "$(%s)"; kill -%s $$; sleep 5' % (enter, sig)], env=self.env, capture_output=True, text=True, timeout=30)
                 rows = self.rows()
                 self.assertEqual(len(rows), before + 1, (shell, sig, p.stderr))
                 self.assertEqual(rows[-1]["cause"], want, (shell, sig))
                 self.assertEqual(self.status()["running"], [], (shell, sig))
+
+    def test_every_trap_disarms_all_the_traps_before_it_leaves(self):
+        h = self.holder()
+        r = self.cli("enter", "--lane", "A", "--holder", str(h.pid), "--cores", "1")
+        traps = [line for line in r.stdout.splitlines() if line.startswith("trap ")]
+        self.assertEqual(len(traps), 4, r.stdout)
+        for line in traps:
+            body = shlex.split(line)[1]
+            self.assertIn("trap - EXIT TERM INT HUP;", body, line)
+            self.assertLess(body.index("trap - EXIT TERM INT HUP;"), body.index(" leave "), line)
+            self.assertEqual(body.count(" leave "), 1, line)
+
+    def shell_in_line(self, shell, after):
+        enter = "%s enter --holder $$ --lane A --cores 1" % os.path.join(ROOT, "bin", "cpu-guard")
+        p = subprocess.Popen([shell, "-c", 'eval "$(%s)"; echo ready; read x; %s' % (enter, after)], env=self.env, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.procs.append(p)
+        self.assertEqual(p.stdout.readline().strip(), "ready")
+        return p
+
+    def hold_lock(self):
+        fd = os.open(os.path.join(self.home, "lock"), os.O_RDWR | os.O_CREAT, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd
+
+    def release_lock(self, fd):
+        os.close(fd)
+
+    def rows_after_leave(self, p, want):
+        p.wait(timeout=15)
+        deadline = time.time() + 15
+        while time.time() < deadline and len(self.rows()) < want:
+            time.sleep(0.1)
+        time.sleep(1.0)
+        return self.rows()
+
+    def test_a_signal_while_the_exit_trap_is_leaving_leaves_once(self):
+        for shell in ("/bin/sh", "/bin/bash", "/bin/zsh"):
+            before = len(self.rows())
+            p = self.shell_in_line(shell, "exit 3")
+            fd = self.hold_lock()
+            p.stdin.write("\n")
+            p.stdin.flush()
+            time.sleep(1.0)
+            os.kill(p.pid, signal.SIGTERM)
+            time.sleep(0.5)
+            self.release_lock(fd)
+            rows = self.rows_after_leave(p, before + 1)
+            self.assertEqual(len(rows), before + 1, shell)
+            self.assertEqual(rows[-1]["cause"], "failed", shell)
+            self.assertEqual(self.status()["running"], [], shell)
+
+    def test_a_second_signal_while_a_signal_trap_is_leaving_leaves_once(self):
+        for shell in ("/bin/sh", "/bin/bash", "/bin/zsh"):
+            before = len(self.rows())
+            p = self.shell_in_line(shell, "kill -TERM $$; sleep 5")
+            fd = self.hold_lock()
+            p.stdin.write("\n")
+            p.stdin.flush()
+            time.sleep(1.0)
+            os.kill(p.pid, signal.SIGINT)
+            time.sleep(0.5)
+            self.release_lock(fd)
+            rows = self.rows_after_leave(p, before + 1)
+            self.assertEqual(len(rows), before + 1, shell)
+            self.assertEqual(rows[-1]["cause"], "killed", shell)
+            self.assertEqual(self.status()["running"], [], shell)
+
+    def test_a_shell_killed_with_sigkill_has_its_slot_reclaimed(self):
+        for shell in ("/bin/sh", "/bin/bash", "/bin/zsh"):
+            p = self.shell_in_line(shell, "sleep 5")
+            self.assertEqual(len(self.status()["running"]), 1, shell)
+            os.kill(p.pid, signal.SIGKILL)
+            p.wait(timeout=10)
+            self.assertEqual(self.status()["running"], [], shell)
 
     def test_an_old_waiter_without_rc_still_leaves_cleanly(self):
         self.assertEqual(self.left(), "exited")

@@ -10,19 +10,22 @@ KEEP_PER_KEY = 50
 COMPACT_AT_LINES = 2000
 MIN_RUNS_TIME = 5
 MIN_RUNS_MEM = 3
+OPTIONAL_NUMBERS = ("mem_peak", "mem_need", "cores")
 
 
 def key_of(lane, kind):
     return "%s|%s" % (lane, kind or "")
 
 
-OPTIONAL_NUMBERS = ("mem_peak", "mem_need", "cores")
-
-
 def row_ok(r):
-    if not (isinstance(r, dict) and isinstance(r.get("lane"), str) and store.is_number(r.get("wall_s")) and store.is_number(r.get("end_ts"))):
+    if not isinstance(r, dict) or not isinstance(r.get("lane"), str):
         return False
-    return all(r.get(k) is None or not isinstance(r[k], (int, float)) or store.is_number(r[k]) for k in OPTIONAL_NUMBERS)
+    if not store.is_number(r.get("wall_s")) or not store.is_number(r.get("end_ts")):
+        return False
+    for key in OPTIONAL_NUMBERS:
+        if r.get(key) is not None and not store.is_number(r[key]):
+            return False
+    return True
 
 
 def entry_row(entry, now, cause, host):
