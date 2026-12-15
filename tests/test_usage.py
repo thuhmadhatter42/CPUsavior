@@ -33,7 +33,7 @@ class Libproc(GuardCase):
 
     def test_rusage_is_none_for_a_process_it_may_not_read_or_that_is_gone(self):
         self.assertIsNone(cg.proctable.rusage(1))
-        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p = self.spawn([sys.executable, "-c", "pass"])
         p.wait()
         self.assertIsNone(cg.proctable.rusage(p.pid))
 

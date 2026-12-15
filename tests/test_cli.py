@@ -177,13 +177,13 @@ class EnterLeave(GuardCase):
             if not shutil.which(shell):
                 continue
             script = 'eval "$(%s %s enter --lane S)" && %s %s status --json && echo shell=$$' % (PY, CLI, PY, CLI)
-            r = subprocess.run([shell, "-c", script], capture_output=True, text=True, env=self.env)
+            r = subprocess.run([shell, "-c", script], capture_output=True, text=True, env=self.env, timeout=60)
             self.assertEqual(r.returncode, 0, (shell, r.stderr))
             inner = json.loads(r.stdout.splitlines()[0])
             shell_pid = int(r.stdout.splitlines()[1].split("=")[1])
             self.assertEqual(inner["running"][0]["pids"], [shell_pid], "%s: holder should be the shell itself" % shell)
             env_ok = subprocess.run([shell, "-c", 'eval "$(%s %s enter --lane S)" && echo "$MAKEFLAGS $CPU_GUARD_JOBS $JOBS"' % (PY, CLI)],
-                                    capture_output=True, text=True, env=self.env)
+                                    capture_output=True, text=True, env=self.env, timeout=60)
             self.assertEqual(env_ok.stdout.strip(), "-j4 4 4", shell)
             self.assertEqual(self.status()["running"], [], "%s: the EXIT trap should have released" % shell)
 
@@ -362,7 +362,7 @@ class FailOpen(GuardCase):
         shutil.copy(os.path.join(helpers.ROOT, "bin", "cpu-guard"), os.path.join(kit, "bin", "cpu-guard"))
         shutil.copytree(os.path.join(helpers.ROOT, "lib", "cpuguard"), os.path.join(kit, "lib", "cpuguard"))
         r = subprocess.run([PY, os.path.join(kit, "bin", "cpu-guard"), "pool", "set", "3"], capture_output=True, text=True,
-                           env=dict(os.environ, CPU_GUARD_HOME=os.path.join(self.work, "home2")))
+                           env=dict(os.environ, CPU_GUARD_HOME=os.path.join(self.work, "home2")), timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("houselog.py is not beside the CLI", r.stderr)
 

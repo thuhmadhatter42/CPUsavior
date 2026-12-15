@@ -238,7 +238,7 @@ class Command(GuardCase):
         shutil.copytree(os.path.join(ROOT, "lib"), os.path.join(kit, "lib"))
         cli = os.path.join(kit, "bin", "cpu-guard")
         env = dict(os.environ, CPU_GUARD_HOME=self.home, CPU_GUARD_DOOR=os.path.join(ROOT, "hooks", "cpu-guard-door.py"))
-        r = subprocess.run([PY, cli, "rule", "ls"], env=env, capture_output=True, text=True)
+        r = subprocess.run([PY, cli, "rule", "ls"], env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("is not beside the CLI", r.stderr)
 

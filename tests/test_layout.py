@@ -53,7 +53,7 @@ class Layout(GuardCase):
         self.lib = os.path.join(self.scripts, "cpu-guard-lib")
 
     def install(self):
-        r = subprocess.run(["sh", os.path.join(self.kit, "install.sh")], capture_output=True, text=True, env=self.install_env)
+        r = subprocess.run(["sh", os.path.join(self.kit, "install.sh")], capture_output=True, text=True, env=self.install_env, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r
 
@@ -69,7 +69,7 @@ class Layout(GuardCase):
         return sorted(n for n in os.listdir(self.lib) if n.startswith("cpuguard-"))
 
     def first_job(self, entry):
-        r = subprocess.run([PY, entry, "enter", "--lane", "L", "--holder", str(self.holder().pid)], capture_output=True, text=True, env=self.env)
+        r = subprocess.run([PY, entry, "enter", "--lane", "L", "--holder", str(self.holder().pid)], capture_output=True, text=True, env=self.env, timeout=60)
         self.assertIn("CPU_GUARD_TICKET=t-1", r.stdout, r.stderr)
 
     def waiter(self, entry):
@@ -79,12 +79,12 @@ class Layout(GuardCase):
         return w
 
     def status_of(self, entry):
-        r = subprocess.run([PY, entry, "status", "--json"], capture_output=True, text=True, env=self.env)
+        r = subprocess.run([PY, entry, "status", "--json"], capture_output=True, text=True, env=self.env, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
 
     def leave(self, entry, ticket):
-        return subprocess.run([PY, entry, "leave", "--ticket", ticket], capture_output=True, text=True, env=self.env)
+        return subprocess.run([PY, entry, "leave", "--ticket", ticket], capture_output=True, text=True, env=self.env, timeout=60)
 
     def finish(self, w, entry):
         self.leave(entry, "t-1")
@@ -170,7 +170,7 @@ class Layout(GuardCase):
         self.finish(w, entry)
 
     def old_entry(self):
-        old = subprocess.run(["git", "-C", ROOT, "show", "%s:bin/cpu-guard" % OLD_SINGLE_FILE_COMMIT], capture_output=True, text=True)
+        old = subprocess.run(["git", "-C", ROOT, "show", "%s:bin/cpu-guard" % OLD_SINGLE_FILE_COMMIT], capture_output=True, text=True, timeout=60)
         if old.returncode != 0:
             self.skipTest("no git history here: %s" % old.stderr.strip())
         os.makedirs(self.lib)
@@ -220,7 +220,7 @@ class Layout(GuardCase):
         return first, self.pointer()
 
     def run_version(self, entry):
-        return subprocess.run([PY, entry, "--version"], capture_output=True, text=True, env=self.env)
+        return subprocess.run([PY, entry, "--version"], capture_output=True, text=True, env=self.env, timeout=60)
 
     def test_install_records_the_previous_release_and_a_file_list(self):
         first, second = self.two_releases()
@@ -254,7 +254,7 @@ class Layout(GuardCase):
         os.remove(os.path.join(peer, "cpu-guard-lib", second, "main.py"))
         entry = os.path.join(peer, "cpu-guard")
         self.assertEqual(self.run_version(entry).returncode, 0)
-        loaded = subprocess.run([PY, entry, "status", "--json"], capture_output=True, text=True, env=self.env)
+        loaded = subprocess.run([PY, entry, "status", "--json"], capture_output=True, text=True, env=self.env, timeout=60)
         self.assertEqual(loaded.returncode, 0, loaded.stderr)
         shutil.copy(os.path.join(self.lib, second, "main.py"), os.path.join(peer, "cpu-guard-lib", second, "main.py"))
         self.assertEqual(self.run_version(entry).returncode, 0)
@@ -284,12 +284,25 @@ class Layout(GuardCase):
         entry = helpers.load_module(os.path.join(peer, "cpu-guard"), "entry_under_test_%d" % time.time_ns())
         return entry.locate()[1]
 
-    def test_with_current_missing_and_previous_incomplete_the_newest_complete_release_runs(self):
+    def test_with_no_complete_release_the_entry_logs_and_exits_without_importing(self):
+        first, second = self.two_releases()
+        peer = self.peer_with([second])
+        os.remove(os.path.join(peer, "cpu-guard-lib", second, "main.py"))
+        self.point(peer, second, second)
+        r = self.run_version(os.path.join(peer, "cpu-guard"))
+        self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
+        self.assertIn("no complete release", self.log_text())
+        self.assertIn(second, self.log_text())
+
+    def test_with_current_missing_an_incomplete_previous_newer_than_the_complete_release_loses_to_it(self):
         first, second = self.two_releases()
         peer = self.peer_with([first, second])
-        os.remove(os.path.join(peer, "cpu-guard-lib", first, "main.py"))
-        self.point(peer, "cpuguard-9.9.9-0000000", first)
-        self.assertEqual(self.release_picked(peer), second)
+        base = os.stat(os.path.join(peer, "cpu-guard-lib", first)).st_mtime_ns
+        os.utime(os.path.join(peer, "cpu-guard-lib", first), ns=(base, base))
+        os.utime(os.path.join(peer, "cpu-guard-lib", second), ns=(base + 10 ** 9, base + 10 ** 9))
+        os.remove(os.path.join(peer, "cpu-guard-lib", second, "main.py"))
+        self.point(peer, "cpuguard-9.9.9-0000000", second)
+        self.assertEqual(self.release_picked(peer), first)
         r = self.run_version(os.path.join(peer, "cpu-guard"))
         self.assertEqual((r.returncode, r.stdout.strip()), (0, VERSION), r.stderr)
 
@@ -307,8 +320,8 @@ class Layout(GuardCase):
         shutil.rmtree(os.path.join(self.lib, self.pointer()))
         r = self.run_version(self.entry)
         self.assertEqual(r.returncode, 1)
-        self.assertEqual(len(r.stderr.strip().splitlines()), 1, r.stderr)
-        self.assertTrue(r.stderr.startswith("cpu-guard: the cpuguard package is not at"), r.stderr)
+        self.assertEqual(len(self.log_text().strip().splitlines()), 1, self.log_text())
+        self.assertIn("no complete release", self.log_text())
 
     def test_a_syntax_error_in_an_installed_module_is_one_line_not_a_traceback(self):
         self.install()
@@ -324,7 +337,7 @@ class Layout(GuardCase):
     def test_an_entry_with_no_package_says_so_and_exits_1(self):
         os.makedirs(self.scripts)
         shutil.copy(os.path.join(self.kit, "bin", "cpu-guard"), self.entry)
-        r = subprocess.run([PY, self.entry, "--version"], capture_output=True, text=True, env=self.env)
+        r = subprocess.run([PY, self.entry, "--version"], capture_output=True, text=True, env=self.env, timeout=60)
         self.assertEqual(r.returncode, 1)
         self.assertIn("cpu-guard: the cpuguard package is not at", r.stderr)
         self.assertEqual(r.stdout, "")
@@ -334,12 +347,12 @@ class Layout(GuardCase):
         peer = os.path.join(self.work, "peer-scripts")
         os.makedirs(peer)
         flags = ["-ric", "--backup", "--backup-dir=" + os.path.join(self.work, "sync-replaced")]
-        r = subprocess.run(["rsync"] + flags + [self.scripts + "/", peer + "/"], capture_output=True, text=True)
+        r = subprocess.run(["rsync"] + flags + [self.scripts + "/", peer + "/"], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("skipping non-regular file", r.stderr + r.stdout)
         copy_entry = os.path.join(peer, "cpu-guard")
         for interpreter in {PY, "/usr/bin/python3"}:
-            r = subprocess.run([interpreter, copy_entry, "--version"], capture_output=True, text=True, env=self.env)
+            r = subprocess.run([interpreter, copy_entry, "--version"], capture_output=True, text=True, env=self.env, timeout=60)
             self.assertEqual((r.returncode, r.stdout.strip()), (0, VERSION), r.stderr)
         with open(os.path.join(peer, "cpu-guard-lib", "current")) as f:
             self.assertEqual(f.read().strip(), self.pointer())
@@ -348,7 +361,7 @@ class Layout(GuardCase):
     def test_the_hook_in_the_installed_layout_finds_the_installed_package(self):
         self.install()
         data = {"tool_name": "Bash", "session_id": "abcdef12", "cwd": self.work, "tool_input": {"command": "make -j8"}}
-        r = subprocess.run(["/bin/sh", os.path.join(self.claude, "hooks", "cpu-guard-door")], input=json.dumps(data), capture_output=True, text=True, env=self.env)
+        r = subprocess.run(["/bin/sh", os.path.join(self.claude, "hooks", "cpu-guard-door")], input=json.dumps(data), capture_output=True, text=True, env=self.env, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertEqual(self.log_text("door-errors.log"), "")

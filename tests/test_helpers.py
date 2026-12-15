@@ -10,7 +10,7 @@ import helpers
 class PyBinCleanup(unittest.TestCase):
     def test_the_pybin_folder_is_removed_when_the_test_process_ends(self):
         code = "import sys; sys.path.insert(0, %r); import helpers; print(helpers.py_bin_dir())" % os.path.dirname(os.path.abspath(__file__))
-        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         d = r.stdout.strip().splitlines()[-1]
         self.assertTrue(os.path.basename(d).startswith("pybin-"), d)

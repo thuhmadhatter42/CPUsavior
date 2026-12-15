@@ -19,7 +19,7 @@ class CoresCase(GuardCase):
         return h, r
 
     def dead_pid(self):
-        p = subprocess.Popen(["true"])
+        p = self.spawn(["true"])
         p.wait()
         return p.pid
 

@@ -114,7 +114,7 @@ WHATSNEW = """<!doctype html><body><h1>What's New</h1>
 
 
 def sh(*cmd, cwd=None, env=None):
-    r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+    r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, "%s: %s%s" % (cmd, r.stdout, r.stderr)
     return r.stdout.strip()
 
