@@ -2,7 +2,7 @@ import os
 import re
 import time
 
-from cpuguard import knobs, log, proctable, say
+from cpuguard import errors, knobs, lanes, log, proctable, say
 
 
 NICE = 10
@@ -124,7 +124,12 @@ def fresh(meter, now):
 def hot_since(meter, pids, now):
     if not fresh(meter, now):
         return None
-    starts = [meter["streaks"][str(p)] for p in pids if str(p) in meter["streaks"]]
+    wanted = set(pids)
+    starts = []
+    for key, began in meter["streaks"].items():
+        pid, _, start = key.partition(":")
+        if pid.isdigit() and int(pid) in wanted and (read_identity(int(pid)) or {}).get("start") == start:
+            starts.append(began)
     return say.iso_of(min(starts)) if starts else None
 
 
@@ -140,12 +145,26 @@ def set_nice(pid):
     os.setpriority(os.PRIO_PROCESS, pid, NICE)
 
 
+def read_identity(pid):
+    try:
+        return proctable.identity(pid)
+    except errors.GuardError as e:
+        log.error("meter: %s" % e)
+        return None
+
+
+def who_of(apid):
+    session = proctable.read_sessions([apid]).get(apid, "?")
+    folder = proctable.read_cwds_soft([apid]).get(apid, "")
+    return "agent pid %d session %s folder %s lane %s" % (apid, session, folder or "?", lanes.derive_lane(folder) if folder else "?")
+
+
 def hot_rows(rows, cls, mine, guarded, threshold, refused):
     by_pid = dict((r["pid"], r) for r in rows)
     hot = {}
     for r in rows:
         pid = r["pid"]
-        if cls[pid] != "agents_outside" or r.get("uid", -1) != mine or pid in refused or r["cpu"] / 100.0 < threshold:
+        if cls[pid] != "agents_outside" or r.get("uid", -1) != mine or pid in refused or r.get("approx") or r["cpu"] / 100.0 < threshold:
             continue
         if is_protected(r, by_pid, guarded):
             continue
@@ -174,40 +193,56 @@ def tick(rows, config, state, now, mine, logical, dry_run=False):
     cfg = dict(knobs.RENICE_DEFAULT, **config.get("renice", {}))
     meter = meter_of(state)
     held = proctable.held_tree(rows, state["running"])
-    cls, _ = classify(rows, mine, held)
+    cls, owner = classify(rows, mine, held)
     live = set(r["pid"] for r in rows)
     refused = [p for p in meter["refused"] if p in live]
     guarded = guard_pids(rows, state)
     hot = hot_rows(rows, cls, mine, guarded, cfg["cores"], set(refused)) if cfg["mode"] == "on" else {}
+    idents = {}
+    for pid in sorted(hot):
+        ident = read_identity(pid)
+        if ident is None:
+            del hot[pid]
+        else:
+            idents[pid] = ident
+    keys = dict((pid, "%d:%s" % (pid, idents[pid]["start"])) for pid in hot)
     prior = meter["streaks"] if fresh(meter, now) else {}
-    streaks = dict((str(pid), prior.get(str(pid), now)) for pid in hot)
+    streaks = dict((keys[pid], prior.get(keys[pid], now)) for pid in hot)
     lowered, would = [], []
     for pid in sorted(hot):
-        if now - streaks[str(pid)] < cfg["after_s"]:
+        key = keys[pid]
+        if now - streaks[key] < cfg["after_s"]:
             continue
         entry = {"pid": pid, "comm": hot[pid]["name"], "at": say.now_iso()}
         if dry_run:
             would.append(entry)
             continue
+        why = "%.2f cores for %ds, limit %.2f cores for %ds" % (hot[pid]["cpu"] / 100.0, now - streaks[key], cfg["cores"], cfg["after_s"])
+        who = who_of(owner[pid])
+        again = read_identity(pid)
+        if again != idents[pid]:
+            log.info("meter: skipped pid %d (%s), it is no longer the process seen hot: was %s, now %s" % (pid, hot[pid]["name"], idents[pid], again))
+            streaks.pop(key)
+            continue
         try:
             set_nice(pid)
         except ProcessLookupError:
-            streaks.pop(str(pid))
+            streaks.pop(key)
             continue
         except OSError as e:
-            log.error("meter: could not lower pid %d (%s): %s" % (pid, hot[pid]["name"], e))
+            log.error("meter: could not lower pid %d (%s) of %s, hot %s: %s" % (pid, hot[pid]["name"], who, why, e))
             refused.append(pid)
-            streaks.pop(str(pid))
+            streaks.pop(key)
             continue
-        log.info("meter: lowered pid %d (%s) to nice %d" % (pid, hot[pid]["name"], NICE))
+        log.info("meter: lowered pid %d (%s) to nice %d, spawned by %s, hot %s" % (pid, hot[pid]["name"], NICE, who, why))
         lowered.append(entry)
-        streaks.pop(str(pid))
+        streaks.pop(key)
     by_pid = dict((r["pid"], r) for r in rows)
     kept = [e for e in meter["reniced"] if by_pid.get(e["pid"], {}).get("name") == e["comm"]]
     day = time.strftime("%Y-%m-%d", time.localtime(now))
     new = {"streaks": streaks, "reniced": (kept + lowered)[-KEEP_LOWERED:], "at": now, "refused": refused,
            "day": day, "count": today_count(meter, now) + len(lowered)}
-    seen = [{"pid": p, "comm": hot[p]["name"], "cores": round(hot[p]["cpu"] / 100.0, 2), "since": say.iso_of(streaks[str(p)])} for p in sorted(hot) if str(p) in streaks]
+    seen = [{"pid": p, "comm": hot[p]["name"], "cores": round(hot[p]["cpu"] / 100.0, 2), "since": say.iso_of(streaks[keys[p]])} for p in sorted(hot) if keys[p] in streaks]
     return {"meter": new, "today": new["count"], "lowered": lowered, "would_lower": would, "hot": seen, "classes": tally(rows, cls, logical)}
 
 
