@@ -65,16 +65,17 @@ enum WhoUses {
 struct ReadOnlyUse: Equatable, Identifiable {
     enum Group: String { case system, jApps }
     var group: Group
+    var pid: Int
     var comm: String
     var cores: Double
     var approx: Bool
-    var id: String { group.rawValue + comm }
+    var id: String { group.rawValue + String(pid) }
 }
 
 extension ProcsSnapshot {
     var readOnlyRows: [ReadOnlyUse] {
-        systemTop.map { ReadOnlyUse(group: .system, comm: $0.comm, cores: $0.cores, approx: $0.approx) }
-            + jAppsTop.map { ReadOnlyUse(group: .jApps, comm: $0.comm, cores: $0.cores, approx: $0.approx) }
+        systemTop.map { ReadOnlyUse(group: .system, pid: $0.pid, comm: $0.comm, cores: $0.cores, approx: $0.approx) }
+            + jAppsTop.map { ReadOnlyUse(group: .jApps, pid: $0.pid, comm: $0.comm, cores: $0.cores, approx: $0.approx) }
     }
 }
 

@@ -27,12 +27,15 @@ struct GuardStatus: Decodable, Equatable {
     var renicedToday: Int?
     var peers: [Peer] = []
     var cleanupPending: Int?
+    var keepersLost: Int?
+    var slotLeaks: Int?
     var link: Link?
 
     struct Link: Decodable, Equatable {
         var enabled: Bool?
         var defaultOn: Bool?
         var capPct: Int?
+        static let capRange = 25...75
 
         enum CodingKeys: String, CodingKey { case enabled; case defaultOn = "default", capPct = "cap_pct" }
         init(enabled: Bool? = nil, defaultOn: Bool? = nil, capPct: Int? = nil) {
@@ -205,10 +208,11 @@ struct GuardStatus: Decodable, Equatable {
         var host: String?
         var remote: Remote?
         var estEnd: String?
+        var jobserver: Bool?
         var id: String { ticket }
 
         enum CodingKeys: String, CodingKey {
-            case ticket, lane, who, label, cores, pids, since, starting, kind, how, keeper, host, remote
+            case ticket, lane, who, label, cores, pids, since, starting, kind, how, keeper, host, remote, jobserver
             case coresUsed = "cores_used", memNeedGB = "mem_need_gb", memSource = "mem_source", memNowGB = "mem_now_gb"
             case memPeakGB = "mem_peak_gb", keeperWhy = "keeper_why", estEnd = "est_end"
         }
@@ -234,6 +238,7 @@ struct GuardStatus: Decodable, Equatable {
             host = try c.decodeIfPresent(String.self, forKey: .host)
             remote = try c.decodeIfPresent(Remote.self, forKey: .remote)
             estEnd = try c.decodeIfPresent(String.self, forKey: .estEnd)
+            jobserver = try c.decodeIfPresent(Bool.self, forKey: .jobserver)
         }
 
         var useText: String? {
@@ -304,6 +309,7 @@ struct GuardStatus: Decodable, Equatable {
         case memTotalGB = "mem_total_gb", memAvailGB = "mem_avail_gb", memReserveGB = "mem_reserve_gb", memFreeGB = "mem_free_gb"
         case backfill, peers, renice, link
         case headEta = "head_eta", backfillDelay = "backfill_delay", renicedToday = "reniced_today", cleanupPending = "cleanup_pending"
+        case keepersLost = "keepers_lost", slotLeaks = "slot_leaks"
     }
 
     private enum CPUKeys: String, CodingKey { case idle }
@@ -335,6 +341,8 @@ struct GuardStatus: Decodable, Equatable {
         renicedToday = try c.decodeIfPresent(Int.self, forKey: .renicedToday)
         peers = try c.decodeIfPresent([Peer].self, forKey: .peers) ?? []
         cleanupPending = try c.decodeIfPresent(Int.self, forKey: .cleanupPending)
+        keepersLost = try c.decodeIfPresent(Int.self, forKey: .keepersLost)
+        slotLeaks = try c.decodeIfPresent(Int.self, forKey: .slotLeaks)
         link = try c.decodeIfPresent(Link.self, forKey: .link)
         if c.contains(.cpu), (try? c.decodeNil(forKey: .cpu)) == false {
             cpuIdle = try c.nestedContainer(keyedBy: CPUKeys.self, forKey: .cpu).decodeIfPresent(Double.self, forKey: .idle)

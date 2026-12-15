@@ -48,12 +48,13 @@ struct ProcsSnapshot: Decodable, Equatable {
     }
 
     struct Busy: Decodable, Equatable, Identifiable {
+        var pid: Int
         var comm: String
         var cores: Double
         var approx: Bool = false
-        var id: String { comm }
+        var id: Int { pid }
 
-        init(comm: String, cores: Double, approx: Bool = false) { self.comm = comm; self.cores = cores; self.approx = approx }
+        init(pid: Int, comm: String, cores: Double, approx: Bool = false) { self.pid = pid; self.comm = comm; self.cores = cores; self.approx = approx }
     }
 
     struct Lowered: Decodable, Equatable, Identifiable {

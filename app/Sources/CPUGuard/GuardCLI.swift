@@ -172,12 +172,15 @@ enum CLIError: Error, Equatable, CustomStringConvertible {
         }
     }
 
-    /// The short line the popover shows (Board Talk: a phrase).
+    static func firstLine(_ s: String) -> String? {
+        s.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
+    }
+
     var short: String {
         switch self {
         case .notFound: return "cpu-guard command not found."
         case .launch: return "cpu-guard would not start."
-        case let .exit(_, rc, _): return "cpu-guard failed (exit \(rc))."
+        case let .exit(_, rc, err): return Self.firstLine(err).map { $0.hasSuffix(".") ? $0 : $0 + "." } ?? "cpu-guard failed (exit \(rc))."
         case .timeout: return "cpu-guard gave no answer."
         case .decode: return "cpu-guard's answer did not read."
         case .reported: return "cpu-guard could not take a reading."

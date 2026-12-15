@@ -258,7 +258,7 @@ final class AgentsTests: XCTestCase {
         withFake(["FAKE_CPU_GUARD_NO_PROCS": "1"]) { cli, _ in
             guard case let .failure(e) = cli.procs() else { return XCTFail("should fail") }
             XCTAssertTrue(e.isUnknownCommand, "\(e)")
-            XCTAssertEqual(e.short, "cpu-guard failed (exit 2).")
+            XCTAssertEqual(e.short, "fake-cpu-guard: argument command: invalid choice: 'procs' (choose from 'enter', 'leave', 'run', 'status', 'lane', 'pool').")
             guard case .success = cli.status() else { return XCTFail("status still reads") }
         }
         XCTAssertFalse(CLIError.exit("x", 1, "invalid choice").isUnknownCommand, "exit 1 is a real failure")
@@ -316,7 +316,7 @@ final class AgentsTests: XCTestCase {
             defer { unsetenv("FAKE_CPU_GUARD_FAIL") }
             m.gate(GateRequest(agent: a, advice: try XCTUnwrap(m.advice(a))))
             waitUntil("rule add failed") { m.gating.isEmpty }
-            XCTAssertEqual(m.gateError["Google Chrome"], "cpu-guard failed (exit 1).")
+            XCTAssertEqual(m.gateError["Google Chrome"], "fake-cpu-guard: told to fail (FAKE_CPU_GUARD_FAIL=1).")
             XCTAssertTrue(m.gatedHere.isEmpty)
             let log = (try? String(contentsOf: AppLog.shared.fileURL, encoding: .utf8)) ?? ""
             XCTAssertTrue(log.contains("rule add --comm 'Google Chrome'"), "the command is in the log")
