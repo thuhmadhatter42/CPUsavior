@@ -206,8 +206,9 @@ enum JobText {
 enum MemSteps {
     static let all: [Double] = [2, 4, 6, 8, 12, 16, 24, 32, 48, 64]
 
-    static func top(total: Double?) -> Double {
-        total.flatMap { t in all.last { $0 <= t } } ?? all.last ?? 0
+    static func top(total: Double?) -> Double? {
+        guard let total else { return all.last }
+        return all.last { $0 <= total }
     }
 
     static func next(from v: Double?, total: Double?) -> Double? {
@@ -218,16 +219,21 @@ enum MemSteps {
 
     static func previous(from v: Double?, total: Double? = nil) -> Double? {
         guard let v else { return nil }
-        let ceiling = top(total: total)
+        guard let ceiling = top(total: total) else { return nil }
         if v > ceiling { return ceiling }
         return all.last { $0 < v }
     }
 
     static func display(_ v: Double?, total: Double?) -> (text: String, outside: Bool) {
         let shown = text(v)
+        guard let v else { return (shown, false) }
+        if let floor = all.first, v < floor {
+            return (StepRule.label(shown, above: false, limit: "\(Shown.gb(floor)) or auto"), true)
+        }
         let ceiling = top(total: total)
-        guard let v, v > ceiling else { return (shown, false) }
-        return (StepRule.label(shown, above: true, limit: Shown.gb(ceiling)), true)
+        guard v > (ceiling ?? 0) else { return (shown, false) }
+        let limit = ceiling ?? total ?? 0
+        return (StepRule.label(shown, above: true, limit: Shown.gb(limit)), true)
     }
 
     static func text(_ v: Double?) -> String { v.map { Shown.gb($0) } ?? "auto" }
