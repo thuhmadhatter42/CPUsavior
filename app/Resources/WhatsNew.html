@@ -7,7 +7,8 @@
 <li>New jobs now wait at the door while the Mac is short on memory, so builds stop pushing it into swap. Running jobs keep going.</li>
 <li>Rows stay in line order and no longer jump around. A turning ring means working, a pulsing ring means waiting at the door, grey means idle. One colour throughout.</li>
 <li>Memory now shows swap, and says plainly when the Mac is swapping right now versus swap left over from earlier.</li>
-<li>Cores go to jobs by what they really use. A job waits only when the Mac is actually busy, never because another job from the same project is running. Each waiting job says what it is waiting for.</li></ul>
+<li>Cores now go to each job, not each agent. A job asks for the cores it needs and gets its place in line (you're #3), then starts when those cores are really free. A job waits only when the Mac is actually busy, never because another job from the same project is running.</li>
+<li>The app shows why each job is waiting, and how many cores each running job really uses.</li></ul>
 <h2>0.1.8</h2>
 <ul><li>On a very busy Mac the CPU reading could fail for a moment and the app showed an error. It now waits for a real reading.</li></ul>
 <h2>0.1.7</h2>
