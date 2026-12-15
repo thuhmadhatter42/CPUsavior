@@ -62,7 +62,7 @@ def _is_count(v):
 
 
 def is_percent(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and 1 <= v <= 100
+    return is_number(v) and 1 <= v <= 100
 
 
 def in_range(v, lo_hi):
@@ -215,11 +215,10 @@ def _check_state(s):
     if not isinstance(s.get("seq", 0), int):
         raise ValueError("seq")
     ci = s.get("cpu_idle")
-    if ci is not None and not (isinstance(ci, dict) and all(isinstance(ci.get(k), (int, float)) and not isinstance(ci.get(k), bool) for k in ("idle", "at"))
-                               and 0 <= ci["idle"] <= 100):
+    if ci is not None and not (isinstance(ci, dict) and all(is_number(ci.get(k)) for k in ("idle", "at")) and 0 <= ci["idle"] <= 100):
         raise ValueError("cpu_idle %r" % (ci,))
     la = s.get("last_admit_ts", 0)
-    if not isinstance(la, (int, float)) or isinstance(la, bool):
+    if not is_number(la):
         raise ValueError("last_admit_ts %r" % (la,))
     for key, ok in _STATE_OPTIONAL.items():
         if key in s and not ok(s[key]):

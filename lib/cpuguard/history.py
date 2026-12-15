@@ -124,6 +124,6 @@ def learned_mem(rows):
     keys = {}
     for r in rows:
         peak = r.get("mem_peak")
-        if r.get("cause") == "exited" and isinstance(peak, (int, float)) and not isinstance(peak, bool) and peak > 0:
+        if r.get("cause") == "exited" and store.is_number(peak) and peak > 0:
             keys.setdefault(key_of(r["lane"], r.get("kind")), []).append(peak)
     return dict((k, round(percentile(v, 0.9) * knobs.MEM_PEAK_MARGIN, 3)) for k, v in keys.items() if len(v) >= MIN_RUNS_MEM)

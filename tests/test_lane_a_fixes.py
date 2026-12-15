@@ -81,6 +81,15 @@ class NonFinite(GuardCase):
         self.assertIn("state.json is corrupt", self.log_text())
 
 
+    def test_state_level_numbers_refuse_non_finite_values(self):
+        for bad in (float("nan"), float("inf"), True):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                cg.store._check_state({"running": [], "queue": [], "cpu_idle": {"idle": 50, "at": bad}})
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                cg.store._check_state({"running": [], "queue": [], "last_admit_ts": bad})
+        self.assertFalse(cg.store.is_percent(float("nan")))
+        self.assertFalse(cg.store.is_percent(True))
+
 class DoorSizes(GuardCase):
     def test_a_tiny_learned_need_is_never_printed_as_a_size_the_parser_refuses(self):
         for need in (0.001, 0.03, 0.049, 0.05, 0.1, 7.46, 1e9):
@@ -250,7 +259,8 @@ class Cause(GuardCase):
     def shell_in_line(self, shell, after):
         enter = "%s enter --holder $$ --lane A --cores 1" % os.path.join(ROOT, "bin", "cpu-guard")
         p = subprocess.Popen([shell, "-c", 'eval "$(%s)"; echo ready; read x; %s' % (enter, after)], env=self.env, stdin=subprocess.PIPE,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
         self.procs.append(p)
         self.assertEqual(p.stdout.readline().strip(), "ready")
         return p
@@ -344,6 +354,11 @@ class Cause(GuardCase):
         rows = [dict(row, end_ts=float(i)) for i in range(10)]
         self.assertIsNone(cg.history.estimates(rows, "A", "k"))
         self.assertEqual(cg.history.learned_mem(rows), {})
+
+    def test_a_non_finite_peak_never_teaches_ram(self):
+        row = {"lane": "A", "kind": "k", "host": "h", "cores": 2, "mem_need": 2.0, "wall_s": 0.1, "waited_s": 0.0, "how": "head", "cause": "exited", "end_ts": 1.0, "delayed_head_s": 0}
+        self.assertEqual(cg.history.learned_mem([dict(row, mem_peak=float("inf"), end_ts=float(i)) for i in range(10)]), {})
+        self.assertEqual(cg.history.learned_mem([dict(row, mem_peak=float("nan"), end_ts=float(i)) for i in range(10)]), {})
 
 
 if __name__ == "__main__":
