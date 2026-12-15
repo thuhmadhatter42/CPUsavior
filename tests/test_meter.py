@@ -311,6 +311,29 @@ class Guards(GuardCase):
         self.assertEqual(rec.calls, [102], text)
         self.assertNotIn("no agent owner", text)
 
+    def test_a_hot_agent_row_with_no_owner_is_neither_lowered_nor_previewed(self):
+        rows = fleet() + [row(170, 1, HOT, "orphan", "/usr/bin/orphan --serve")]
+        real_class = cg.meter.owner_class
+        forced = lambda r, by_pid, owner, held, mine: "agents_outside" if r["pid"] == 170 else real_class(r, by_pid, owner, held, mine)
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"CPU_GUARD_HOME": home}), \
+                mock.patch.object(cg.meter, "owner_class", forced), \
+                mock.patch.object(cg.proctable, "read_sessions", lambda pids: {}), mock.patch.object(cg.proctable, "read_cwds_soft", lambda pids: {}):
+            cg.meter.log.reset_logs()
+            rec = Recorder()
+            with mock.patch.object(cg.meter, "set_nice", rec), mock.patch.object(cg.meter, "current_nice", lambda pid: 0), \
+                    mock.patch.object(cg.meter, "read_identity", steady_identity):
+                dry = cg.meter.tick(rows, config(after=0), fresh_state(), NOW, ME, 10, dry_run=True)
+                self.assertEqual([e["pid"] for e in dry["would_lower"]], [102])
+                res = cg.meter.tick(rows, config(after=0), fresh_state(), NOW, ME, 10)
+            text = ""
+            for name in os.listdir(os.path.join(home, "logs")):
+                with open(os.path.join(home, "logs", name)) as f:
+                    text += f.read()
+            cg.meter.log.reset_logs()
+        self.assertEqual(rec.calls, [102], text)
+        self.assertEqual([e["pid"] for e in res["lowered"]], [102])
+        self.assertEqual(text.count("skipped pid 170 (orphan), no agent owner"), 2, text)
+
     def test_the_log_names_who_and_why_for_renice_and_failure(self):
         with mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home}):
             rows = fleet() + [row(160, 100, HOT, "yes", "/usr/bin/yes")]
