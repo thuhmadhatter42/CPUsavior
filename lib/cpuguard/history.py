@@ -39,6 +39,9 @@ def load():
             lines = f.read().splitlines()
     except FileNotFoundError:
         return []
+    except OSError as e:
+        log.error("history.jsonl is unreadable (%s: %s); backfill uses the extra-room rule only" % (type(e).__name__, e))
+        return []
     rows = []
     try:
         for line in lines:
@@ -62,7 +65,7 @@ def write_all(rows):
     tmp = "%s.tmp.%d" % (path(), os.getpid())
     with open(tmp, "w") as f:
         for r in rows:
-            f.write(json.dumps(r) + "\n")
+            f.write(json.dumps(r, allow_nan=False) + "\n")
     os.replace(tmp, path())
 
 
@@ -81,7 +84,7 @@ def trim(rows):
 def record(entry, now, cause, host):
     row = entry_row(entry, now, cause, host)
     with open(path(), "a") as f:
-        f.write(json.dumps(row) + "\n")
+        f.write(json.dumps(row, allow_nan=False) + "\n")
     with open(path()) as f:
         n = sum(1 for _ in f)
     if n > COMPACT_AT_LINES:

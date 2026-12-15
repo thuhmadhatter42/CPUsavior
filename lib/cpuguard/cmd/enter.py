@@ -28,7 +28,7 @@ def run(args, tail):
         prefix = ""
         if os.environ.get("CPU_GUARD_HOME"):
             prefix = "CPU_GUARD_HOME=%s " % shlex.quote(os.environ["CPU_GUARD_HOME"])
-        trap = "trap %s EXIT" % shlex.quote("%s%s leave --ticket %s" % (prefix, shlex.quote(home.entry_path()), granted["ticket"]))
+        trap = "trap %s EXIT" % shlex.quote("%s%s leave --ticket %s --rc $?" % (prefix, shlex.quote(home.entry_path()), granted["ticket"]))
         sys.stdout.write(exports + "\n" + trap + "\n")
         sys.stdout.flush()
         return 0

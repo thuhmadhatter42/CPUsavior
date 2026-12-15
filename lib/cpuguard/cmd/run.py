@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 from cpuguard import errors, home, lanes, log, slots, store
-from cpuguard.cmd import jobargs
+from cpuguard.cmd import jobargs, leave
 
 
 NAME = "run"
@@ -61,6 +61,7 @@ def execute_local(granted, argv):
         cmd = rewrite_argv(cmd, granted["cores"])
     child = None
     rc = 0
+    cause = "exited"
     try:
         try:
             child = subprocess.Popen(cmd, env=env)
@@ -89,9 +90,10 @@ def execute_local(granted, argv):
         for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(s, forward)
         rc = child.wait()
+        cause = leave.cause_of(rc if rc >= 0 else 128 + (-rc))
     finally:
         if granted is not None:
-            slots.drop_ticket(granted["ticket"])
+            slots.drop_ticket(granted["ticket"], cause)
     return rc if rc >= 0 else 128 + (-rc)
 
 

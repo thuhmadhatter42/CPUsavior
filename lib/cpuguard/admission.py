@@ -173,7 +173,8 @@ def settle(state, decision, now):
                 del strikes[key]
         if (state.get("backfill_delay") or {}).get("head") == decision.admit:
             state["backfill_delay"] = None
-        state["head_ready"] = None
+        if (state.get("head_ready") or {}).get("ticket") == decision.admit:
+            state["head_ready"] = None
     state["backfill_strikes"] = strikes
     return change["notes"]
 

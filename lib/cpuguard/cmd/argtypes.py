@@ -1,4 +1,5 @@
 import argparse
+import math
 
 from cpuguard import store
 
@@ -61,35 +62,25 @@ def reserve_arg(s):
     return v
 
 
-def gb_arg(s):
+def _gb(s, floor_open, what, allow_auto=False):
+    if allow_auto and s == "auto":
+        return s
     try:
         v = float(s)
     except ValueError:
-        raise argparse.ArgumentTypeError("RAM in GB, more than 0")
-    if v <= 0:
-        raise argparse.ArgumentTypeError("RAM in GB, more than 0")
+        v = None
+    if v is None or not math.isfinite(v) or v < 0 or (floor_open and v == 0):
+        raise argparse.ArgumentTypeError(what)
     return v
+
+
+def gb_arg(s):
+    return _gb(s, True, "RAM in GB, more than 0")
 
 
 def reserve_gb_arg(s):
-    if s == "auto":
-        return s
-    try:
-        v = float(s)
-    except ValueError:
-        raise argparse.ArgumentTypeError("RAM in GB, 0 or more, or auto")
-    if v < 0:
-        raise argparse.ArgumentTypeError("RAM in GB, 0 or more, or auto")
-    return v
+    return _gb(s, False, "RAM in GB, 0 or more, or auto", allow_auto=True)
 
 
 def mem_arg(s):
-    if s == "auto":
-        return s
-    try:
-        v = float(s)
-    except ValueError:
-        raise argparse.ArgumentTypeError("RAM in GB, more than 0, or auto")
-    if v <= 0:
-        raise argparse.ArgumentTypeError("RAM in GB, more than 0, or auto")
-    return v
+    return _gb(s, True, "RAM in GB, more than 0, or auto", allow_auto=True)

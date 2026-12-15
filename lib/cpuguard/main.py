@@ -16,8 +16,14 @@ from cpuguard.cmd import status as cmd_status
 COMMANDS = [cmd_enter, cmd_leave, cmd_run, cmd_status, cmd_lane, cmd_pool, cmd_adopt, cmd_procs, cmd_rule]
 
 
+class GuardParser(argparse.ArgumentParser):
+    def error(self, message):
+        log.error("%s: bad arguments, nothing was run: %s (argv: %s)" % (self.prog, message, " ".join(sys.argv[1:])[:200]))
+        super().error(message)
+
+
 def build_parser():
-    p = argparse.ArgumentParser(prog="cpu-guard", description="CPU Savior. Heavy jobs wait in line.",
+    p = GuardParser(prog="cpu-guard", description="CPU Savior. Heavy jobs wait in line.",
                                 epilog="Logs: ~/.cpu-guard/logs/cpu-guard.log and door-errors.log")
     p.add_argument("--version", action="version", version=home.version(), help="Print the version")
     sub = p.add_subparsers(dest="cmd", metavar="COMMAND")

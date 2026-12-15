@@ -115,7 +115,7 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
         raise
 
 
-def drop_ticket(ticket):
+def drop_ticket(ticket, cause="exited"):
     try:
         with store.locked(timeout=3.0):
             state = store.load_state()
@@ -129,7 +129,7 @@ def drop_ticket(ticket):
             for r in was_running:
                 log.info("release %s lane=%s held=%.1fs" % (ticket, r["lane"], time.time() - r["since_ts"]))
                 if not r.get("adopted"):
-                    history.record(r, time.time(), "exited", machine.host_name())
+                    history.record(r, time.time(), cause, machine.host_name())
             for q in was_waiting:
                 log.info("left line %s lane=%s (never ran)" % (ticket, q["lane"]))
             return True
