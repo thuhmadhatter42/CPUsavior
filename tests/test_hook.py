@@ -145,6 +145,30 @@ class Fixtures(DoorCase):
                     "yarn workspaces list", "yarn workspaces foreach run test"):
             self.passes(cmd)
 
+    def test_playwright_value_flags_do_not_hide_the_subcommand(self):
+        for cmd in ("playwright --config x test", "npx playwright -c pw.config.ts test", "pnpm exec playwright --project chromium test",
+                    "npx playwright --reporter list test", "playwright --workers 2 --grep foo test", "npx playwright --shard 1/3 test"):
+            self.gated(cmd)
+        for cmd in ("playwright --config test install", "playwright --config x install chromium", "npx playwright --grep test show-report"):
+            self.passes(cmd)
+
+    def test_yarn_since_takes_an_optional_value(self):
+        for cmd in ("yarn workspaces foreach --since main run build", "yarn workspaces foreach --since run build",
+                    "yarn workspaces foreach --since=main run build", "yarn workspaces foreach --since main exec tsc",
+                    "yarn workspaces foreach --since exec tsc"):
+            self.gated(cmd)
+        self.passes("yarn workspaces foreach --since main run test")
+        self.passes("yarn workspaces foreach --since run test")
+
+    def test_python_flags_go_through_the_one_reader(self):
+        rs = "~/.claude/skills/real-search/scripts"
+        for cmd in ("python3 -W ignore %s/render.py https://x.org" % rs, "python3 -X dev %s/render.py https://x.org" % rs,
+                    "python3 -u -B %s/search.py google q" % rs, "python3 -W error -X utf8 %s/render.py https://x.org" % rs):
+            self.gated(cmd)
+        for cmd in ("python3 -m pytest", "python3 -m pytest tests/render.py", "python3 -c \"import sys\"", "python3 -cprint(1)",
+                    "python3 -mpytest", "python3 -m render %s/render.py" % rs, "python3 -W ignore -m pytest", "python3 script.py"):
+            self.passes(cmd)
+
     def test_value_flags_of_runners_do_not_hide_the_tool(self):
         self.gated("pnpm --filter app exec playwright test")
         self.gated("yarn --cwd app playwright test")

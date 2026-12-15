@@ -240,6 +240,13 @@ VALUE_FLAGS = {
     "node": ("-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions") + NODE_INLINE,
     "nodejs": ("-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions") + NODE_INLINE,
 }
+VALUE_FLAGS["python"] = ("-m", "-c", "-W", "-X", "-Q")
+VALUE_FLAGS["playwright"] = ("-c", "--config", "--project", "--reporter", "--add-reporter", "-g", "--grep", "-G", "--grep-invert",
+                             "-j", "--workers", "--output", "--shard", "--timeout", "--global-timeout", "--retries",
+                             "--repeat-each", "--max-failures", "--tsconfig", "--trace", "--ui-host", "--ui-port",
+                             "--test-list", "--test-list-invert", "--last-failed-file", "--update-source-method", "--run-agents")
+INLINE_FLAGS = {"node": NODE_INLINE, "nodejs": NODE_INLINE, "python": ("-m", "-c")}
+FOREACH_SUBCOMMANDS = ("run", "exec", "node", "install", "add", "remove", "up", "pack", "info", "version", "npm", "dlx")
 FOREACH_VALUE_FLAGS = ("--include", "--exclude", "--from", "-j", "--jobs")
 RUNNER_WORDS = ("exec", "dlx", "x", "run")
 NODE_EXT = (".js", ".mjs", ".cjs")
@@ -315,22 +322,30 @@ def _in_real_search(path, cwd):
 
 
 def _arg_start(name, args, words=()):
-    valued = VALUE_FLAGS.get(name, ())
-    k, inline = 0, False
+    key = "python" if PYTHON.match(name) else name
+    valued = VALUE_FLAGS.get(key, ())
+    inline_flags = INLINE_FLAGS.get(key, ())
+    k, inline, foreach = 0, False, False
     while k < len(args):
         a = args[k]
         if a in valued:
-            inline = inline or (name in NODES and a in NODE_INLINE)
+            inline = inline or a in inline_flags
             k += 2
-        elif name == "yarn" and a == "workspace":
+        elif key == "yarn" and a == "workspace":
             k += 2
-        elif name == "yarn" and a == "workspaces":
+        elif key == "yarn" and a == "workspaces":
             k += 1
             if k < len(args) and args[k] == "foreach":
                 k += 1
+                foreach = True
                 valued = valued + FOREACH_VALUE_FLAGS
+        elif foreach and a == "--since":
+            k += 1
+            if k < len(args) and not args[k].startswith("-") and args[k] not in FOREACH_SUBCOMMANDS:
+                k += 1
         elif a.startswith("-") or a in words:
-            inline = inline or (name in NODES and a.startswith(("--eval=", "--print=")))
+            inline = inline or (key in NODES and a.startswith(("--eval=", "--print="))) \
+                or (key == "python" and not a.startswith("--") and a[:2] in inline_flags)
             k += 1
         else:
             break
@@ -369,9 +384,10 @@ def _builds_script(name, args):
 
 def _browser_job(name, args, cwd):
     if PYTHON.match(name):
-        rest = [a for a in args if not a.startswith("-")]
-        if not rest:
+        k, inline = _arg_start(name, args)
+        if inline or k >= len(args):
             return False
+        rest = [a for a in args[k:] if not a.startswith("-")]
         script = rest[0]
         base = os.path.basename(script)
         if not _in_real_search(script, cwd):
@@ -384,8 +400,8 @@ def _browser_job(name, args, cwd):
         return not inline and k < len(args) and re.search(r"puppeteer|playwright", args[k], re.I) is not None
     tool, rest = _package_tool(name, args)
     if tool == "playwright":
-        sub = [a for a in rest if not a.startswith("-")]
-        return bool(sub) and sub[0] in BROWSER_PW_SUB
+        k, _ = _arg_start("playwright", rest)
+        return k < len(rest) and rest[k] in BROWSER_PW_SUB
     return False
 
 
