@@ -93,11 +93,8 @@ struct RingGauge: View {
                     .opacity(fill == nil ? 0 : 1)
                 VStack(spacing: 0) {
                     Text(value).font(Look.number(big ? 15 : 12, .medium)).foregroundColor(Look.text)
-                    if let note {
-                        Text(note).font(Look.number(10, .medium)).foregroundColor(noteColor)
-                    } else if let sub {
-                        Text(sub).font(Look.number(10)).foregroundColor(Look.dim)
-                    }
+                    if let sub { Text(sub).font(Look.number(note == nil ? 10 : 9)).foregroundColor(Look.dim) }
+                    if let note { Text(note).font(Look.number(8.5, .medium)).foregroundColor(noteColor) }
                 }
                 .lineLimit(1).minimumScaleFactor(0.8)
                 .padding(.horizontal, 6)

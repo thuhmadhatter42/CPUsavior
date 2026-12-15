@@ -131,13 +131,37 @@ final class MachineStatsTests: XCTestCase {
         XCTAssertNil(SwapFlow.between(a, a, seconds: 0, pageSize: 4096))
     }
 
-    func testSwappingOutHoldsForTheLastThreeSamplesOnly() {
-        let still = SwapFlow(inPerSecond: 5, outPerSecond: 0)
-        let out = SwapFlow(inPerSecond: 0, outPerSecond: 1)
-        XCTAssertFalse(SwapFlow.swappingOut([]))
-        XCTAssertFalse(SwapFlow.swappingOut([still, still, still]))
-        XCTAssertTrue(SwapFlow.swappingOut([still, out, still]))
-        XCTAssertFalse(SwapFlow.swappingOut([out, still, still, still]))
+    private let t0 = Date(timeIntervalSince1970: 1_000_000)
+    private let page = SwapFlow(inPerSecond: 0, outPerSecond: 16384.0 / 2)
+
+    func testOneStrayPageIsNotSwapping() {
+        var w = SwapWindow()
+        w.push(page, seconds: 2, at: t0)
+        XCTAssertFalse(w.swappingOut(now: t0))
+    }
+
+    func testSustainedOneMegabytePerSecondIsSwapping() {
+        var w = SwapWindow()
+        for i in 1...5 { w.push(SwapFlow(inPerSecond: 0, outPerSecond: 1_048_576), seconds: 2, at: t0.addingTimeInterval(Double(i) * 2)) }
+        XCTAssertTrue(w.swappingOut(now: t0.addingTimeInterval(10)))
+    }
+
+    func testABurstFadesAfterTheTimeWindowWhateverTheRefreshSetting() {
+        var w = SwapWindow()
+        w.push(SwapFlow(inPerSecond: 0, outPerSecond: 20 * 1_048_576), seconds: 5, at: t0)
+        XCTAssertTrue(w.swappingOut(now: t0.addingTimeInterval(5)))
+        w.push(SwapFlow(inPerSecond: 0, outPerSecond: 0), seconds: 5, at: t0.addingTimeInterval(5))
+        w.push(SwapFlow(inPerSecond: 0, outPerSecond: 0), seconds: 5, at: t0.addingTimeInterval(10))
+        XCTAssertFalse(w.swappingOut(now: t0.addingTimeInterval(10.5)), "a 5 s refresh keeps nothing older than 10 s")
+        XCTAssertEqual(w.entries.count, 2)
+    }
+
+    func testClearingTheWindowDropsStaleSwapping() {
+        var w = SwapWindow()
+        w.push(SwapFlow(inPerSecond: 0, outPerSecond: 8 * 1_048_576), seconds: 2, at: t0)
+        XCTAssertTrue(w.swappingOut(now: t0))
+        w.clear()
+        XCTAssertFalse(w.swappingOut(now: t0))
     }
 
     func testStillSwapIsGreyActiveSwapIsWarnCriticalIsAlarm() {

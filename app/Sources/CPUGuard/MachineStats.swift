@@ -39,8 +39,6 @@ struct VMCounts: Equatable {
 }
 
 struct SwapFlow: Equatable {
-    static let windowSamples = 3
-
     var inPerSecond: Double
     var outPerSecond: Double
 
@@ -50,9 +48,32 @@ struct SwapFlow: Equatable {
         return SwapFlow(inPerSecond: Double(b.swapins - a.swapins) * page / seconds,
                         outPerSecond: Double(b.swapouts - a.swapouts) * page / seconds)
     }
+}
 
-    static func swappingOut(_ recent: [SwapFlow]) -> Bool {
-        recent.suffix(windowSamples).contains { $0.outPerSecond > 0 }
+struct SwapWindow: Equatable {
+    static let seconds: TimeInterval = 10
+    static let minOutBytesPerSecond: Double = 1_048_576
+
+    struct Entry: Equatable {
+        var at: Date
+        var seconds: Double
+        var outBytes: Double
+    }
+
+    private(set) var entries: [Entry] = []
+
+    mutating func push(_ flow: SwapFlow, seconds: Double, at: Date) {
+        entries.append(Entry(at: at, seconds: seconds, outBytes: flow.outPerSecond * seconds))
+        entries.removeAll { at.timeIntervalSince($0.at) >= Self.seconds }
+    }
+
+    mutating func clear() { entries = [] }
+
+    func swappingOut(now: Date) -> Bool {
+        let live = entries.filter { now.timeIntervalSince($0.at) < Self.seconds }
+        let span = live.reduce(0) { $0 + $1.seconds }
+        guard span > 0 else { return false }
+        return live.reduce(0) { $0 + $1.outBytes } / span >= Self.minOutBytesPerSecond
     }
 }
 
