@@ -2,7 +2,7 @@ import XCTest
 @testable import CPUGuard
 
 final class HouseRulesTests: XCTestCase {
-    static let appOwned = ["AgentsModel", "AgentsView", "CPUGuardApp", "Connect", "CustomizePanes", "CustomizeTable", "GuardCLI",
+    static let appOwned = ["ActivityRing", "AgentsModel", "AgentsView", "CPUGuardApp", "Connect", "CustomizePanes", "CustomizeTable", "GuardCLI",
                            "GuardModel", "GuardStatus", "HouseConfig", "LoginItem", "Look", "MachineModel", "MachineStats",
                            "PopoverView", "Presets", "Prefs", "Procs", "QuickKeyTable", "Rings", "Smoke", "TipTable", "WorkRowView",
                            "WorkRows"]

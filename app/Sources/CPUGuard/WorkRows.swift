@@ -15,6 +15,7 @@ struct WorkRow: Identifiable, Equatable {
     var rssMB: Double { agents.reduce(0) { $0 + $1.rssMB } }
     var procs: Int { agents.reduce(0) { $0 + $1.procs } }
     var hasControls: Bool { !lane.isEmpty }
+    var activity: ActivityState { running != nil ? .working : head != nil ? .needsYou : .idle }
 }
 
 enum WorkRows {
@@ -39,8 +40,57 @@ enum WorkRows {
         for a in agents {
             if a.lane.isEmpty { rows.append(WorkRow(lane: "", agents: [a])) } else { rows[row(a.lane)].agents.append(a) }
         }
+        for i in rows.indices { rows[i].agents.sort { $0.claudePid < $1.claudePid } }
         let shown = Set(rows.map(\.lane))
-        return (rows, (status?.lanes ?? []).filter { !shown.contains($0.name) })
+        let hidden = (status?.lanes ?? []).filter { !shown.contains($0.name) }.sorted { byName($0.name, $0.id, $1.name, $1.id) }
+        return (rows.sorted(by: inLineOrder), hidden)
+    }
+
+    private static let reportLock = NSLock()
+    private static var reportedStarts = Set<String>()
+
+    private static func startDate(_ job: GuardStatus.RunningJob) -> Date? {
+        if let d = Elapsed.date(job.since) { return d }
+        reportLock.lock(); defer { reportLock.unlock() }
+        if reportedStarts.insert(job.ticket).inserted {
+            AppLog.shared.error("rows", "running job \(job.ticket) on \(job.lane) has an unreadable start time (\(job.since)): it is listed after the running jobs that have one")
+        }
+        return nil
+    }
+
+    private static func byName(_ a: String, _ aid: String, _ b: String, _ bid: String) -> Bool {
+        let c = a.localizedCaseInsensitiveCompare(b)
+        return c == .orderedSame ? aid < bid : c == .orderedAscending
+    }
+
+    private static func ticketBefore(_ a: String, _ b: String) -> Bool { a.compare(b, options: .numeric) == .orderedAscending }
+
+    static func inLineOrder(_ a: WorkRow, _ b: WorkRow) -> Bool {
+        let (ra, rb) = (rank(a.activity), rank(b.activity))
+        if ra != rb { return ra < rb }
+        switch a.activity {
+        case .working:
+            guard let ja = a.running, let jb = b.running else { return a.id < b.id }
+            switch (startDate(ja), startDate(jb)) {
+            case let (x?, y?) where x != y: return x < y
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return ja.ticket != jb.ticket ? ticketBefore(ja.ticket, jb.ticket) : a.id < b.id
+            }
+        case .needsYou:
+            guard let ha = a.head, let hb = b.head else { return a.id < b.id }
+            return ha.position != hb.position ? ha.position < hb.position : ha.ticket != hb.ticket ? ticketBefore(ha.ticket, hb.ticket) : a.id < b.id
+        case .idle:
+            return byName(a.name, a.id, b.name, b.id)
+        }
+    }
+
+    private static func rank(_ s: ActivityState) -> Int {
+        switch s {
+        case .working: return 0
+        case .needsYou: return 1
+        case .idle: return 2
+        }
     }
 
     static func admittedCores(laneCores: Int, pool: Int) -> Int { max(1, pool > 0 ? min(laneCores, pool) : laneCores) }

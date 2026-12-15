@@ -86,6 +86,16 @@ final class SnapshotTests: XCTestCase {
         try shoot("10-customize-colors", CustomizeAreaPane(store: colors, preview: CustomizePanes.preview(for: colors, model: model),
                                                            extra: CustomizePanes.extra(for: colors, model: model))
             .background(Accent.base.color), size: CGSize(width: 470, height: 560), to: dir)
+
+        try shoot("11-activity-rings-4x", HStack(spacing: 14) {
+            ForEach([("working 0", ActivityState.working, 0.0), ("working .3s", .working, 0.3), ("working .8s", .working, 0.8),
+                     ("waiting .1s", .needsYou, 0.1), ("waiting .6s", .needsYou, 0.6), ("idle", .idle, 0.0)], id: \.0) { item in
+                VStack(spacing: 6) {
+                    ActivityRing(state: item.1, frozenAt: item.2)
+                    Text(item.0).font(Look.font(9)).foregroundColor(Look.dim).fixedSize()
+                }
+            }
+        }.padding(14).background(Look.bg), size: CGSize(width: 420, height: 60), scale: 4, to: dir)
     }
 }
 

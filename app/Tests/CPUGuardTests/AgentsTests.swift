@@ -69,11 +69,6 @@ final class AgentsTests: XCTestCase {
         XCTAssertThrowsError(try ProcsSnapshot.decode(Data("usage: cpu-guard".utf8)))
     }
 
-    func testSortedByCPU() throws {
-        let p = ProcsSnapshot(agents: [.init(claudePid: 3, cpu: 10), .init(claudePid: 1, cpu: 500), .init(claudePid: 2, cpu: 10)])
-        XCTAssertEqual(p.sortedAgents.map(\.claudePid), [1, 2, 3])
-    }
-
     func testTexts() {
         XCTAssertEqual(ProcText.cores(380), "3.8 cores")
         XCTAssertEqual(ProcText.cores(-5), "0.0 cores")

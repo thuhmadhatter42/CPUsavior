@@ -135,6 +135,7 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         model.refresh()
         ConnectModel.shared.refresh()
         NSApp.activate(ignoringOtherApps: true)
+        RingClock.shared.live = true
         popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
@@ -376,7 +377,9 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
     }
 
 
-    nonisolated func popoverDidClose(_ notification: Notification) {}
+    nonisolated func popoverDidClose(_ notification: Notification) {
+        Task { @MainActor in RingClock.shared.live = false }
+    }
 
 
     static func doctorChecks() -> [DoctorCheck] {

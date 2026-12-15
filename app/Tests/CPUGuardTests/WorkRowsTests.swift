@@ -44,7 +44,7 @@ final class WorkRowsTests: XCTestCase {
     }
 
     func testTheProcsSampleMergesIntoTheStatusSample() throws {
-        let (rows, _) = WorkRows.build(status: try status(), agents: try procs().sortedAgents)
+        let (rows, _) = WorkRows.build(status: try status(), agents: try procs().agents)
         XCTAssertEqual(rows.filter { $0.lane == "Jtools" }.count, 1)
         XCTAssertEqual(rows.map(\.lane), ["Jtools", "cpu-guard", "beat-key", "CPUsavior"])
         XCTAssertEqual(rows.first { $0.lane == "Jtools" }?.cpu, 396)
@@ -74,5 +74,84 @@ final class WorkRowsTests: XCTestCase {
         XCTAssertEqual(Elapsed.short(seconds: 252), "4m")
         XCTAssertEqual(Elapsed.short(seconds: 3 * 3600 + 5), "3h")
         XCTAssertEqual(Elapsed.short(seconds: 2 * 86400), "2d")
+    }
+
+    private func status(running: [(lane: String, ticket: String, since: String)] = [], queue: [(lane: String, ticket: String, position: Int)] = [],
+                        lanes: [String] = []) throws -> GuardStatus {
+        func lane(_ n: String) -> String { #"{"name":"\#(n)","cores":2,"priority":"normal","door":"open","running":0,"waiting":0}"# }
+        let names = Set(lanes + running.map(\.lane) + queue.map(\.lane)).sorted()
+        let run = running.map { #"{"ticket":"\#($0.ticket)","lane":"\#($0.lane)","who":"","label":"","cores":2,"pids":[1],"since":"\#($0.since)"}"# }
+        let wait = queue.map { #"{"ticket":"\#($0.ticket)","lane":"\#($0.lane)","who":"","label":"","position":\#($0.position),"blocked_by":"door closed","since":"2026-12-12T10:00:00-08:00"}"# }
+        let json = #"{"version":"0.1.9","host":"h","pool":8,"cores_in_use":0,"load":[1,1,1],"lanes":[\#(names.map(lane).joined(separator: ","))],"running":[\#(run.joined(separator: ","))],"queue":[\#(wait.joined(separator: ","))]}"#
+        return try GuardStatus.decode(Data(json.utf8))
+    }
+
+    private let early = "2026-12-12T10:00:00-08:00"
+    private let late = "2026-12-12T10:30:00-08:00"
+
+    func testOrderIsRunningByStartThenWaitingByLinePositionThenIdleByName() throws {
+        let s = try status(running: [("later", "t-2", late), ("first", "t-1", early)],
+                           queue: [("third", "t-9", 7), ("next", "t-5", 2), ("later", "t-6", 3)])
+        let agents = [ProcsSnapshot.Agent(claudePid: 5, lane: "zeta"), ProcsSnapshot.Agent(claudePid: 6, lane: "Alpha"),
+                      ProcsSnapshot.Agent(claudePid: 4, folder: "~/x/mid")]
+        let (rows, _) = WorkRows.build(status: s, agents: agents)
+        XCTAssertEqual(rows.map(\.id), ["first", "later", "next", "third", "Alpha", "claude-4", "zeta"])
+        XCTAssertEqual(rows.map(\.activity), [.working, .working, .needsYou, .needsYou, .idle, .idle, .idle])
+    }
+
+    func testChangingCPUNumbersNeverReordersRows() throws {
+        let s = try status(running: [("b", "t-2", late), ("a", "t-1", early)], queue: [("d", "t-4", 4), ("c", "t-3", 3)])
+        let pids = [("a", 10), ("b", 11), ("c", 12), ("d", 13), ("e", 14), ("f", 15)]
+        var seen = Set<[String]>()
+        var generator = SystemRandomNumberGenerator()
+        for _ in 0..<200 {
+            let cpus = (0..<pids.count).map { _ in Double.random(in: 0...1200, using: &generator) }
+            var agents = zip(pids, cpus).map { ProcsSnapshot.Agent(claudePid: $0.0.1, lane: $0.0.0, cpu: $0.1) }
+            agents.shuffle(using: &generator)
+            seen.insert(WorkRows.build(status: s, agents: agents).rows.map(\.id))
+        }
+        XCTAssertEqual(seen, [["a", "b", "c", "d", "e", "f"]], "CPU numbers and input order never move a row")
+    }
+
+    func testARowMovesOnlyWhenItsStateChanges() throws {
+        let before = try status(running: [("a", "t-1", early)], queue: [("b", "t-2", 1)])
+        XCTAssertEqual(WorkRows.build(status: before, agents: []).rows.map(\.id), ["a", "b"])
+        let aDone = try status(running: [], queue: [("b", "t-2", 1), ("a", "t-3", 2)])
+        XCTAssertEqual(WorkRows.build(status: aDone, agents: []).rows.map(\.id), ["b", "a"], "a finished and re-joined the line behind b")
+        let bStarts = try status(running: [("b", "t-2", late)], queue: [("a", "t-3", 1)])
+        XCTAssertEqual(WorkRows.build(status: bStarts, agents: []).rows.map(\.activity), [.working, .needsYou])
+    }
+
+    func testARunningLanesWaitingJobsDoNotMoveItAmongTheWaiting() throws {
+        let s = try status(running: [("a", "t-1", early)], queue: [("a", "t-2", 1), ("z", "t-3", 2)])
+        let rows = WorkRows.build(status: s, agents: []).rows
+        XCTAssertEqual(rows.map(\.id), ["a", "z"])
+        XCTAssertEqual(rows[0].extraJobs.map(\.ticket), ["t-2"])
+    }
+
+    func testStartTimeTiesBreakByTicketNumberAndAgentsInARowByPid() throws {
+        let s = try status(running: [("x", "t-10", early), ("y", "t-9", early)])
+        let agents = [ProcsSnapshot.Agent(claudePid: 30, lane: "x", cpu: 900), ProcsSnapshot.Agent(claudePid: 20, lane: "x", cpu: 1)]
+        let rows = WorkRows.build(status: s, agents: agents).rows
+        XCTAssertEqual(rows.map(\.id), ["y", "x"], "t-9 before t-10, numerically")
+        XCTAssertEqual(rows[1].agents.map(\.claudePid), [20, 30])
+    }
+
+    func testAnUnreadableStartTimeListsLastAmongRunningAndIsLogged() throws {
+        let s = try status(running: [("broken", "t-1", "not a time"), ("fine", "t-2", late)])
+        XCTAssertEqual(WorkRows.build(status: s, agents: []).rows.map(\.id), ["fine", "broken"])
+        let log = try String(contentsOf: AppLog.shared.fileURL)
+        XCTAssertTrue(log.contains("running job t-1 on broken has an unreadable start time"))
+    }
+
+    func testIdleLanesAreInFixedNameOrder() throws {
+        let s = try status(lanes: ["zed", "Beta", "alpha"])
+        XCTAssertEqual(WorkRows.build(status: s, agents: []).hiddenLanes.map(\.name), ["alpha", "Beta", "zed"])
+    }
+
+    func testAHeldJobBlockedByMemoryReadsMemoryPressure() throws {
+        let json = #"{"version":"0.1.9","host":"h","pool":8,"cores_in_use":0,"load":[1,1,1],"lanes":[],"running":[],"queue":[{"ticket":"t-1","lane":"a","who":"","label":"","position":1,"blocked_by":"memory","since":"2026-12-12T10:00:00-08:00"}]}"#
+        let s = try GuardStatus.decode(Data(json.utf8))
+        XCTAssertEqual(try XCTUnwrap(s.queue.first).why, "memory pressure")
     }
 }

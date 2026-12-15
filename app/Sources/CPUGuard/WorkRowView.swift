@@ -44,7 +44,7 @@ struct WorkRowView: View {
         HStack(spacing: 8) {
             Button(action: toggle) {
                 HStack(spacing: 8) {
-                    StateDot(running: row.running != nil, waiting: row.head != nil)
+                    ActivityRing(state: row.activity)
                     Text(row.name).font(Look.font(12, .medium)).foregroundColor(Look.text)
                         .lineLimit(1).truncationMode(.middle)
                         .layoutPriority(1)
@@ -66,7 +66,8 @@ struct WorkRowView: View {
 
     private var spoken: String {
         var s = row.name
-        if row.running != nil { s += ", running" } else if let h = row.head { s += ", waiting, number \(h.position)" }
+        s += ", \(row.activity.words)"
+        if let h = row.head, row.running == nil { s += ", number \(h.position)" }
         if hot { s += ", hot" }
         if changed { s += ", settings changed since it started" }
         return s
@@ -118,26 +119,6 @@ struct WorkRowView: View {
     }
 }
 
-struct StateDot: View {
-    let running: Bool
-    let waiting: Bool
-    @Environment(\.accent) private var theme
-
-    var body: some View {
-        Group {
-            if running {
-                Circle().fill(theme.color).accentGlow(HouseGlow.Full.led, active: true)
-            } else if waiting {
-                Circle().strokeBorder(Look.dim, lineWidth: 1.5)
-            } else {
-                Circle().fill(Look.faint)
-            }
-        }
-        .frame(width: 7, height: 7)
-        .accessibilityHidden(true)
-    }
-}
-
 struct ChangedBadge: View {
     static let words = "Changes applied to a worker that is already running will take effect on their next run."
 
@@ -179,7 +160,7 @@ struct WaitingSubRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Rectangle().fill(Look.strokeStrong).frame(width: 1, height: 14).padding(.leading, 3)
+            ActivityRing(state: .needsYou).frame(width: 12).padding(.leading, -4)
             WhyLabel(job: job, reason: reason)
             if showsLabel && !job.label.isEmpty { Fact(text: job.label, mono: false) }
             Spacer(minLength: 4)
@@ -331,7 +312,7 @@ struct LanesPanel: View {
             } else {
                 ForEach(lanes) { l in
                     HStack(spacing: 8) {
-                        StateDot(running: false, waiting: false)
+                        ActivityRing(state: .idle)
                         Text(l.name).font(Look.font(12, .medium)).foregroundColor(Look.label).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 4)
                         LaneControls(lane: l.name, model: model, store: store)
