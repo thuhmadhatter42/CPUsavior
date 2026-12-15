@@ -107,7 +107,7 @@ class CrashReclaim(KeeperCase):
         self.assertNotEqual(new, old)
         self.keepers.add(new)
         self.assertEqual(self.running()[0]["ticket"], ticket)
-        self.assertIn("keeper lost for %s, respawned" % ticket, self.log_text())
+        self.assertRegex(self.log_text(), r"WARNING.*keeper lost for %s, respawned" % ticket)
         t0 = self.kill(h.pid)
         self.wait_until(lambda: not self.running(), timeout=1.0, step=0.01)
 
@@ -147,6 +147,7 @@ class CrashReclaim(KeeperCase):
         row = self.status()["running"][0]
         self.assertEqual(row["keeper"], "polling")
         self.assertIn("CPU_GUARD_NO_KQUEUE", row["keeper_why"])
+        self.assertRegex(self.log_text(), r"WARNING.*keeper %s .*mode=polling.*kqueue unavailable" % ticket)
         t0 = self.kill(h.pid)
         self.wait_until(lambda: not self.running(), timeout=2.0, step=0.01)
 

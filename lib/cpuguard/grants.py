@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import subprocess
 
 from cpuguard import log
@@ -21,18 +22,30 @@ def grant_flags(tool, version, n):
     return ()
 
 
-def version_of(tool, program):
+def resolve(program, cwd):
+    if os.sep in program:
+        full = program if os.path.isabs(program) else os.path.join(cwd or os.getcwd(), program)
+        return os.path.realpath(full) if os.path.exists(full) else None
+    found = shutil.which(program)
+    return os.path.realpath(found) if found else None
+
+
+def version_of(tool, program, cwd=None):
     if tool != "ninja":
         return None
-    if program not in _VERSIONS:
+    real = resolve(program, cwd)
+    if real is None:
+        log.error("grants: %s not found (cwd %s), version unknown" % (program, cwd or os.getcwd()))
+        return None
+    if real not in _VERSIONS:
         try:
-            out = subprocess.run([program, "--version"], capture_output=True, text=True, timeout=1).stdout
+            out = subprocess.run([real, "--version"], capture_output=True, text=True, timeout=1).stdout
         except (OSError, subprocess.TimeoutExpired) as e:
-            log.error("grants: %s --version failed: %s: %s" % (program, type(e).__name__, e))
+            log.error("grants: %s --version failed: %s: %s" % (real, type(e).__name__, e))
             out = ""
         m = re.match(r"^\s*(\d+)\.(\d+)", out)
-        _VERSIONS[program] = (int(m.group(1)), int(m.group(2))) if m else None
-    return _VERSIONS[program]
+        _VERSIONS[real] = (int(m.group(1)), int(m.group(2))) if m else None
+    return _VERSIONS[real]
 
 
 def locate(argv):

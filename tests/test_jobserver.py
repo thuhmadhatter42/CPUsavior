@@ -75,12 +75,22 @@ class NestedRun(KeeperCase):
         self.assertNotIn("slot leak", self.log_text())
         self.assertEqual(self.status()["slot_leaks"], 0)
 
-    def test_a_respawned_keeper_refills_only_what_is_not_out(self):
+    def test_a_respawned_keeper_reuses_the_fifo_untouched_while_run_and_make_style_clients_hold_slots(self):
         body = ('"$JS_PY" "$JS_CLI" run --cores 2 -- sh -c \'touch "$0"; sleep 30\' "$JS_WORK/inside" &\n'
+                'fifo=$(cat "$JS_WORK/fifo")\n'
+                '( exec 3<>"$fifo"; dd bs=1 count=1 <&3 >/dev/null 2>&1; touch "$JS_WORK/took"; while [ -e "$JS_WORK/hold" ]; do sleep 0.05; done; printf + >&3 ) &\n'
                 'while [ -e "$JS_WORK/hold" ]; do sleep 0.05; done\nkill %1 2>/dev/null; wait\n')
-        p, hold, fifo = self.outer(body)
-        self.wait_until(lambda: os.path.exists(os.path.join(self.work, "inside")) and fifo_bytes(fifo) == 1)
+        hold = os.path.join(self.work, "hold")
+        open(hold, "w").close()
+        self.env.update({"JS_PY": PY, "JS_CLI": CLI, "JS_WORK": self.work})
+        script = self.write("outer.sh", body, 0o755)
+        p = self.popen_cli("run", "--lane", "K", "--cores", "5", "--", "sh", "-c", 'echo "${MAKEFLAGS##*fifo:}" > "$JS_WORK/fifo"; exec sh "$0"', script)
+        self.wait_until(lambda: self.running() and self.running()[0].get("keeper"))
         ticket = self.running()[0]["ticket"]
+        fifo = self.keeper_of(ticket)["fifo"]
+        self.wait_until(lambda: os.path.exists(os.path.join(self.work, "inside")) and os.path.exists(os.path.join(self.work, "took")))
+        self.assertEqual(fifo_bytes(fifo), 1, "grant 5 is 4 tokens: the run borrower holds 2, the make-style client 1")
+        before = fifo_bytes(fifo)
         old = self.keeper_of(ticket)["pid"]
         self.kill(old)
         self.wait_until(lambda: not alive(old))
@@ -88,10 +98,11 @@ class NestedRun(KeeperCase):
         self.wait_until(lambda: (self.running() and self.running()[0].get("keeper") or {}).get("pid") not in (None, old))
         self.keepers.add(self.running()[0]["keeper"]["pid"])
         self.assertEqual(self.running()[0]["keeper"]["fifo"], fifo)
-        self.assertEqual(fifo_bytes(fifo), 1, "grant 4, two slots out: three would be five slots against a grant of four")
+        self.assertEqual(fifo_bytes(fifo), before, "a respawn must not refill: available plus held would pass the grant")
         os.remove(hold)
         self.assertEqual(p.wait(timeout=15), 0)
         self.assertNotIn("slot leak", self.log_text())
+        self.assertEqual(self.slot_files(), [])
 
     def test_nested_runs_without_cores_take_no_slot_and_do_not_serialize(self):
         body = ('for i in 1 2 3; do "$JS_PY" "$JS_CLI" run -- sh -c \'echo s >> "$0"; sleep 0.6; echo e >> "$0"\' "$JS_WORK/log" & done\n'
@@ -186,7 +197,81 @@ class GatherLock(unittest.TestCase):
         os.close(fd)
 
 
+class FifoLifecycle(GatherLock):
+    def test_a_fifo_that_exists_is_reused_with_no_drain_and_no_refill(self):
+        fd, fifo = cg.jobserver.create("t-1", 4)
+        os.read(fd, 2)
+        fd2, again = cg.jobserver.create("t-1", 4)
+        self.assertEqual((again, fifo_bytes(fifo)), (fifo, 1))
+        os.close(fd)
+        os.close(fd2)
+
+    def test_a_gone_fifo_is_made_afresh_with_cores_minus_one_and_a_holder_still_writes_back(self):
+        fd, fifo = cg.jobserver.create("t-1", 4)
+        with cg.jobserver.borrow(fifo, 2):
+            os.unlink(fifo)
+            fd2, fresh = cg.jobserver.create("t-1", 4)
+            self.assertEqual(fifo_bytes(fresh), 3)
+            os.close(fd2)
+        os.close(fd)
+
+    def test_a_borrower_that_crashes_inside_still_returns_its_slots(self):
+        fd, fifo = cg.jobserver.create("t-1", 4)
+        with self.assertRaises(RuntimeError):
+            with cg.jobserver.borrow(fifo, 3):
+                self.assertEqual(fifo_bytes(fifo), 0)
+                raise RuntimeError("holder crashed")
+        self.assertEqual(fifo_bytes(fifo), 3)
+        os.close(fd)
+
+    def test_no_ledger_file_exists_and_the_per_ticket_files_all_go(self):
+        fd, fifo = cg.jobserver.create("t-1", 4)
+        with cg.jobserver.borrow(fifo, 2):
+            pass
+        self.assertEqual(sorted(os.listdir(cg.slotfiles.directory())), ["t-1.fifo", "t-1.gather"])
+        cg.slotfiles.remove("t-1")
+        self.assertEqual(os.listdir(cg.slotfiles.directory()), [])
+        os.close(fd)
+
+
+class SpawnFailureIsLogged(GatherLock):
+    def log_text(self):
+        with open(os.path.join(self.home, "logs", "cpu-guard.log")) as f:
+            return f.read()
+
+    def test_a_keeper_that_cannot_start_is_logged(self):
+        with mock.patch.object(cg.keeper.subprocess, "Popen", side_effect=OSError("no exec")):
+            self.assertFalse(cg.keeper.spawn("t-1"))
+        self.assertIn("keeper for t-1 did not spawn: OSError: no exec", self.log_text())
+
+    def test_a_keeper_that_exits_before_forking_is_logged(self):
+        child = mock.Mock()
+        child.wait.return_value = 3
+        with mock.patch.object(cg.keeper.subprocess, "Popen", return_value=child):
+            self.assertFalse(cg.keeper.spawn("t-1"))
+        self.assertIn("keeper for t-1 exited 3 before it forked", self.log_text())
+
+
 class TheTableOfGrants(unittest.TestCase):
+    def test_the_version_is_cached_by_real_path_and_a_missing_program_is_logged(self):
+        d = helpers.tempfile.mkdtemp(prefix="ver-", dir=helpers.TMPROOT)
+        home = helpers.tempfile.mkdtemp(prefix="home-", dir=helpers.TMPROOT)
+        os.environ["CPU_GUARD_HOME"] = home
+        try:
+            p = os.path.join(d, "ninja")
+            with open(p, "w") as f:
+                f.write("#!/bin/sh\necho 1.13.2\n")
+            os.chmod(p, 0o755)
+            os.symlink(p, os.path.join(d, "link"))
+            self.assertEqual(cg.grants.version_of("ninja", "./ninja", d), (1, 13))
+            with mock.patch.object(cg.grants.subprocess, "run", side_effect=AssertionError("probed twice")):
+                self.assertEqual(cg.grants.version_of("ninja", "./link", d), (1, 13))
+            self.assertIsNone(cg.grants.version_of("ninja", "./nope", d))
+        finally:
+            del os.environ["CPU_GUARD_HOME"]
+            helpers.shutil.rmtree(d, ignore_errors=True)
+            helpers.shutil.rmtree(home, ignore_errors=True)
+
     def test_what_each_tool_is_given(self):
         g = cg.grants.grant_flags
         self.assertEqual(g("ninja", (1, 12), 4), ("-j", "4"))
@@ -286,6 +371,21 @@ class TheDoorEdits(DoorCase):
             f.write('#!/bin/sh\necho %s\n' % version)
         os.chmod(p, 0o755)
         return d + os.pathsep + self.env["PATH"]
+
+    def test_a_relative_program_is_probed_from_the_commands_cwd(self):
+        for name, version in (("a", "1.12.1"), ("b", "1.13.0")):
+            d = os.path.join(self.work, name)
+            os.makedirs(d, exist_ok=True)
+            p = os.path.join(d, "ninja")
+            with open(p, "w") as f:
+                f.write("#!/bin/sh\necho %s\n" % version)
+            os.chmod(p, 0o755)
+        line, _ = self.gated("cd a && ./ninja all")
+        self.assertTrue(line.endswith('./ninja -j "$CPU_GUARD_JOBS" all'), line)
+        line, _ = self.gated("cd b && ./ninja all")
+        self.assertTrue(line.endswith("./ninja all"), line)
+        line, _ = self.gated("./ninja all", cwd=os.path.join(self.work, "b"))
+        self.assertTrue(line.endswith("./ninja all"), line)
 
     def test_the_door_reads_the_same_table(self):
         line, _ = self.gated("ninja all", path=self.fake_ninja("1.12.1"))

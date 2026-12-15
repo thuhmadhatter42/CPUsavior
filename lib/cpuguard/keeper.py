@@ -115,6 +115,6 @@ def settle(state, run, quiet):
         log.info("cleanup running %s lane=%s: keeper lost and holder gone (pids %s)" % (ticket, run["lane"], run["pids"]))
         return "drop"
     run.pop("keeper", None)
-    log.info("keeper lost for %s, respawned" % ticket)
+    log.warn("keeper lost for %s, respawned" % ticket)
     spawn(ticket)
     return "respawned"
