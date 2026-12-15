@@ -5,6 +5,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 import unittest
 
@@ -135,10 +136,14 @@ class Surface(GuardCase):
             self.assertIn(line, self.log_text())
 
     def test_nothing_touches_the_live_home(self):
-        before = os.path.exists(helpers.LIVE_HOME) and os.path.getmtime(os.path.join(helpers.LIVE_HOME))
-        self.cli("status")
-        after = os.path.exists(helpers.LIVE_HOME) and os.path.getmtime(os.path.join(helpers.LIVE_HOME))
-        self.assertEqual(before, after)
+        fake_home = os.path.realpath(tempfile.mkdtemp(prefix="cghome-"))
+        self.addCleanup(shutil.rmtree, fake_home, True)
+        env = {"HOME": fake_home}
+        for args in (["status"], ["status", "--json"], ["lane", "set", "X", "--cores", "2"], ["lane", "rm", "X"]):
+            self.assertEqual(self.cli(*args, env=env).returncode, 0, args)
+        self.assertFalse(os.path.exists(os.path.join(fake_home, ".cpu-guard")))
+        self.assertEqual([n for n in os.listdir(fake_home) if n != "Library"], [])
+        self.assertIn("lane set X", self.log_text())
 
 
 class EnterLeave(GuardCase):
@@ -401,8 +406,7 @@ class Run(GuardCase):
         s = self.wait_until(lambda: self.status()["running"] and self.status())
         self.assertEqual(len(s["running"][0]["label"]), helpers.load_cli_module().lanes.LABEL_MAX)
         p.communicate(timeout=10)
-        h = subprocess.Popen(["sleep", "30"])
-        self.procs.append(h)
+        h = self.spawn(["sleep", "30"])
         r = self.cli("enter", "--lane", "E", "--holder", str(h.pid), "--label", long)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.status()["running"][0]["label"], shaped)
@@ -417,7 +421,7 @@ class Run(GuardCase):
         self.assertEqual(self.status()["running"], [])
 
     def test_sigterm_goes_to_the_child_only_and_its_exit_code_comes_back(self):
-        script = 'trap "echo child-got-TERM; exit 42" TERM; echo ready; while :; do sleep 0.1; done'
+        script = 'trap "echo child-got-TERM; exit 42" TERM; echo ready; n=0; while [ $n -lt 600 ]; do n=$((n+1)); sleep 0.1; done'
         p = self.popen_cli("run", "--lane", "R", "--", "sh", "-c", script)
         self.assertEqual(p.stdout.readline().strip(), "ready")
         p.send_signal(signal.SIGTERM)

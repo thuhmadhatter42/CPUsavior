@@ -554,8 +554,7 @@ class EndToEnd(DoorCase):
         self.assertIn("you'll be #1 in line for 4 cores (nobody ahead); 0.0 free now; 1 running.", h["additionalContext"])
         env = dict(self.env)
         env["PATH"] = self.fake_tools() + os.pathsep + env["PATH"]
-        p = subprocess.Popen(["bash", "-c", line], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=self.work)
-        self.procs.append(p)
+        p = self.spawn(["bash", "-c", line], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=self.work)
         self.wait_until(lambda: self.status()["queue"])
         time.sleep(0.5)
         self.assertIsNone(p.poll(), "must still be waiting")

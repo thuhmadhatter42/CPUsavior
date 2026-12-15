@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,43 @@ with open(os.path.join(ROOT, "VERSION")) as _f:
 LIVE_HOME = os.path.expanduser("~/.cpu-guard")
 
 os.makedirs(TMPROOT, exist_ok=True)
+
+BUSY_SECONDS = 30
+BUSY_CODE = "import time\nt=time.time()\nwhile time.time()-t<%d: pass" % BUSY_SECONDS
+SLEEP_CODE = "import time; time.sleep(%d)" % BUSY_SECONDS
+
+_GROUPS = set()
+
+
+def _kill_groups():
+    for pgid in list(_GROUPS):
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+atexit.register(_kill_groups)
+
+
+def spawn(argv, **kw):
+    kw["start_new_session"] = True
+    p = subprocess.Popen(argv, **kw)
+    _GROUPS.add(p.pid)
+    return p
+
+
+def reap(p):
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        if p.poll() is None:
+            p.kill()
+    try:
+        p.wait(timeout=5)
+    except Exception:
+        pass
+    _GROUPS.discard(p.pid)
 
 
 _PYBIN = []
@@ -123,17 +161,18 @@ class GuardCase(unittest.TestCase):
 
     def tearDown(self):
         for p in self.procs:
-            if p.poll() is None:
-                p.kill()
-            try:
-                p.wait(timeout=5)
-            except Exception:
-                pass
+            reap(p)
             for f in (p.stdout, p.stderr, p.stdin):
                 if f:
                     f.close()
         shutil.rmtree(self.home, ignore_errors=True)
         shutil.rmtree(self.work, ignore_errors=True)
+
+    def spawn(self, argv, **kw):
+        p = spawn(argv, **kw)
+        self.procs.append(p)
+        self.addCleanup(reap, p)
+        return p
 
     def cli(self, *args, **kw):
         env = dict(self.env)
@@ -143,10 +182,8 @@ class GuardCase(unittest.TestCase):
     def popen_cli(self, *args, **kw):
         env = dict(self.env)
         env.update(kw.pop("env", {}))
-        p = subprocess.Popen([PY, CLI] + list(args), stdout=kw.pop("stdout", subprocess.PIPE), stderr=kw.pop("stderr", subprocess.PIPE),
-                             text=True, env=env, **kw)
-        self.procs.append(p)
-        return p
+        return self.spawn([PY, CLI] + list(args), stdout=kw.pop("stdout", subprocess.PIPE), stderr=kw.pop("stderr", subprocess.PIPE),
+                          text=True, env=env, **kw)
 
     def status(self):
         r = self.cli("status", "--json")
@@ -154,9 +191,7 @@ class GuardCase(unittest.TestCase):
         return json.loads(r.stdout)
 
     def holder(self, secs=30):
-        p = subprocess.Popen(["sleep", str(secs)])
-        self.procs.append(p)
-        return p
+        return self.spawn(["sleep", str(secs)])
 
     def log_text(self, name="cpu-guard.log"):
         try:

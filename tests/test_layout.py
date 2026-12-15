@@ -5,6 +5,7 @@ import subprocess
 import time
 import unittest
 
+import helpers
 from helpers import GuardCase, ROOT, PY, VERSION
 
 OLD_SINGLE_FILE_COMMIT = "1b291ef"
@@ -72,9 +73,8 @@ class Layout(GuardCase):
         self.assertIn("CPU_GUARD_TICKET=t-1", r.stdout, r.stderr)
 
     def waiter(self, entry):
-        w = subprocess.Popen([PY, entry, "enter", "--lane", "L", "--holder", str(self.holder().pid)],
+        w = self.spawn([PY, entry, "enter", "--lane", "L", "--holder", str(self.holder().pid)],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
-        self.procs.append(w)
         self.wait_until(lambda: [q["ticket"] for q in self.status_of(entry)["queue"]] == ["t-2"])
         return w
 
@@ -266,6 +266,41 @@ class Layout(GuardCase):
             f.write("cpuguard-9.9.9-0000000\n")
         r = self.run_version(self.entry)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, VERSION), r.stderr)
+
+    def peer_with(self, releases):
+        peer = os.path.join(self.work, "peer-scripts")
+        os.makedirs(os.path.join(peer, "cpu-guard-lib"))
+        shutil.copy(self.entry, peer)
+        for name in releases:
+            shutil.copytree(os.path.join(self.lib, name), os.path.join(peer, "cpu-guard-lib", name))
+        return peer
+
+    def point(self, peer, current, previous):
+        for name, value in (("current", current), ("previous", previous)):
+            with open(os.path.join(peer, "cpu-guard-lib", name), "w") as f:
+                f.write(value + "\n")
+
+    def release_picked(self, peer):
+        entry = helpers.load_module(os.path.join(peer, "cpu-guard"), "entry_under_test_%d" % time.time_ns())
+        return entry.locate()[1]
+
+    def test_with_current_missing_and_previous_incomplete_the_newest_complete_release_runs(self):
+        first, second = self.two_releases()
+        peer = self.peer_with([first, second])
+        os.remove(os.path.join(peer, "cpu-guard-lib", first, "main.py"))
+        self.point(peer, "cpuguard-9.9.9-0000000", first)
+        self.assertEqual(self.release_picked(peer), second)
+        r = self.run_version(os.path.join(peer, "cpu-guard"))
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, VERSION), r.stderr)
+
+    def test_with_current_missing_a_previous_older_than_another_complete_release_loses_to_it(self):
+        first, second = self.two_releases()
+        peer = self.peer_with([first, second])
+        base = os.stat(os.path.join(peer, "cpu-guard-lib", first)).st_mtime_ns
+        os.utime(os.path.join(peer, "cpu-guard-lib", first), ns=(base, base))
+        os.utime(os.path.join(peer, "cpu-guard-lib", second), ns=(base + 10 ** 9, base + 10 ** 9))
+        self.point(peer, "cpuguard-9.9.9-0000000", first)
+        self.assertEqual(self.release_picked(peer), second)
 
     def test_with_no_release_at_all_it_says_so_in_one_line(self):
         self.install()
