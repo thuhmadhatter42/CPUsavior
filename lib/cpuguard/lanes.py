@@ -30,6 +30,10 @@ def lane_need(config, lane, pool):
     return max(1, min(lane_cfg(config, lane)["cores"], pool))
 
 
+def lane_mem(config, name):
+    return config.get("lanes", {}).get(name, {}).get("mem_gb")
+
+
 def git_common_dir(cwd):
     if not os.path.isdir(cwd):
         return None

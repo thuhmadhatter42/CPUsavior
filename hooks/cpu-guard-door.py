@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""CPU Savior door: PreToolUse Bash hook (PLAN-cpu-guard.md section 2).
-
-Reads the hook JSON on stdin. A heavy command (make, waf, xcodebuild, swift build, npm run build,
-build*.sh, headless-browser jobs: real-search render.py, playwright, puppeteer ..., and any command
-matching a custom rule in config.json "rules", kind custom) is denied with the exact gated command to send instead:
-
-    eval "$(cpu-guard enter --holder $$ --lane L --who S --label D)" && <original, -j capped>
-
-Never blocks a session on its own failure: any error is logged to $CPU_GUARD_HOME/logs/door-errors.log
-and the hook exits 0 with no output, so the command goes through ungated. Python 3.9+, stdlib only.
-"""
 import collections
 import fnmatch
 import importlib.machinery
@@ -644,6 +633,22 @@ def _rules_log(msg):
         pass
 
 
+def gated_command(cli_file, lane, sizes, who, label, rewritten):
+    enter = "%s enter --holder $$ --lane %s %s--who %s --label %s" % (display_path(cli_file), shlex.quote(lane), sizes, shlex.quote(who), shlex.quote(label))
+    return '__cg=$(%s); __cgrc=$?; if [ "$__cgrc" -ge 128 ]; then (exit "$__cgrc"); else eval "$__cg"; fi && %s' % (enter, rewritten)
+
+
+def size_flags(line, kind):
+    out = ""
+    if line:
+        out += "--cores %d " % line["place"]["needs"]
+        if line["place"]["mem_needs"] is not None:
+            out += "--mem %g " % round(line["place"]["mem_needs"], 1)
+    if kind:
+        out += "--kind %s " % shlex.quote(kind)
+    return out
+
+
 def display_path(p):
     home = os.path.expanduser("~")
     if p.startswith(home + os.sep):
@@ -692,16 +697,14 @@ def run():
         rewritten = apply_edits(cmd, edits)
 
         try:
-            line = cli.admission.preview(lane)
+            line = cli.admission.preview(lane, hit.kind)
         except Exception as e:
             door_error("door: could not read the line (%s: %s); gated anyway (enter, the one writer, sorts the files out)" % (type(e).__name__, e))
             line = None
 
-        cores = "--cores %d " % line["place"]["needs"] if line else ""
-        gated = 'eval "$(%s enter --holder $$ --lane %s %s--who %s --label %s)" && %s' % (
-            display_path(cli_path()), shlex.quote(lane), cores, shlex.quote(who), shlex.quote(label), rewritten)
+        gated = gated_command(cli_path(), lane, size_flags(line, hit.kind), who, label, rewritten)
         reason = ("CPU Savior: heavy command, so it waits its turn in line (lane %s). It goes in when the Mac has its cores free. "
-                  "Send exactly this instead%s:\n%s" % (lane, " (change --cores N if the job needs another size)" if line else "", gated))
+                  "Send exactly this instead%s:\n%s" % (lane, " (change --cores N or --mem GB if the job needs another size)" if line else "", gated))
         if line is None:
             ctx = ("The line could not be read just now (logged). You are not in line until you send the gated command. "
                    "Use run_in_background: true; do not retry it once sent.")
@@ -709,6 +712,8 @@ def run():
             place = line["place"]
             ctx = "%s; %d running. You are not in line until you send the gated command; once sent, do not retry it." % (
                 cli.say.place_text(place, "you'll be"), line["running"])
+            if line["beside"]:
+                ctx += " You may start sooner beside the line (backfill) when your turn is checked."
             if place["ahead"] or place["wait"]["blocked_by"] != "ready":
                 ctx += " Use run_in_background: true; it prints \"you're in\" when your turn comes."
             else:

@@ -11,11 +11,17 @@ def n_cores(n):
     return "%d core%s" % (n, "" if n == 1 else "s")
 
 
-def wait_text(why, need, free, busy, limit, level, fraction):
+def n_gb(gb):
+    return "%g GB" % round(gb, 1)
+
+
+def wait_text(why, need, free, busy, limit, level, fraction, mem_need=None, mem_free=None):
     if why == "ceiling":
         return "ceiling reached, needs %s" % n_cores(need)
     if why == "cores":
         return "%.1f free, needs %g to start (%s)" % (max(0.0, free), round(need * fraction, 1), n_cores(need))
+    if why == "ram":
+        return "RAM: %.1f GB free for jobs, needs %s" % (max(0.0, mem_free), n_gb(mem_need))
     if why == "load":
         return "CPU %.0f%% busy, the load gate waits at %g%%" % (busy, limit)
     if why == "memory":
@@ -36,6 +42,11 @@ def place_text(place, lead):
     if w["behind"] is None and w["blocked_by"] in ("load", "memory", "door closed"):
         text += "; waiting: %s" % w["reason"]
     return text
+
+
+def admit_text(ticket, lane, cores, how, waited_s):
+    lead = "you're in beside the line (backfill), %s" if how == "backfill" else "you're in — %s"
+    return ("CPU Savior: " + lead + ", lane %s, %s, waited %s.\n") % (ticket, lane, n_cores(cores), fmt_dur(waited_s))
 
 
 def now_iso():

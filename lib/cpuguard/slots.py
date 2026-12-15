@@ -2,21 +2,32 @@ import os
 import signal
 import time
 
-from cpuguard import admission, errors, home, knobs, lanes, log, machine, proctable, reload, say, store, sweep
+from cpuguard import admission, errors, history, home, knobs, lanes, log, machine, proctable, reload, say, store, sweep, usage
 
 
 reap = sweep.reap
 
 
-def running_entry(ticket, seq, lane, who, label, cores, pids, waited, adopted=False, asked=None):
+def running_entry(ticket, seq, lane, who, label, cores, pids, waited, adopted=False, asked=None, kind=None, mem=None, how=None, rule=None, est_end=None, delayed_s=0.0):
     run = {"ticket": ticket, "seq": seq, "lane": lane, "who": who or "", "label": label or "", "cores": cores, "pids": pids,
            "since": say.now_iso(), "since_ts": time.time(), "waited": waited, "adopted": adopted}
     if asked:
         run["asked"] = asked
+    if kind:
+        run["kind"] = kind
+    if mem is not None:
+        run["mem_need"], run["mem_source"] = round(mem[0], 3), mem[1]
+    if how:
+        run["how"] = how
+    if rule:
+        run["rule"] = rule
+        run["est_end"] = est_end
+    if delayed_s:
+        run["delayed_s"] = round(delayed_s, 1)
     return run
 
 
-def acquire(lane, who, label, holder, asked=None, resume=None):
+def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, kind=None):
     label = lanes.clean_label(label)
     poll = float(os.environ.get("CPU_GUARD_POLL", "2"))
     t0 = time.time()
@@ -33,6 +44,7 @@ def acquire(lane, who, label, holder, asked=None, resume=None):
                 raise errors.GuardError("resume: %s is not in the line under waiter %d" % (resume, me))
             ticket, t0 = resume, mine[0]["since_ts"]
             lane, who, label, holder, asked = mine[0]["lane"], mine[0]["who"], mine[0]["label"], mine[0]["holder"], mine[0].get("asked")
+            mem_asked, kind = mine[0].get("mem_asked"), mine[0].get("kind")
             log.info("resumed %s lane=%s waiter=%d on the new code" % (ticket, lane, me))
         else:
             if lanes.ensure_lane(config, lane):
@@ -43,8 +55,12 @@ def acquire(lane, who, label, holder, asked=None, resume=None):
                      "holder": holder, "waiter": me, "since": say.now_iso(), "since_ts": t0}
             if asked:
                 entry["asked"] = asked
+            if mem_asked:
+                entry["mem_asked"] = mem_asked
+            if kind:
+                entry["kind"] = kind
             state["queue"].append(entry)
-            log.info("queued %s lane=%s who=%s label=%r holder=%s asked=%s" % (ticket, lane, who, label, holder, asked or "lane"))
+            log.info("queued %s lane=%s who=%s label=%r holder=%s asked=%s mem=%s kind=%s" % (ticket, lane, who, label, holder, asked or "lane", mem_asked or "auto", kind or "-"))
         store.atomic_write(home.path_of("state.json"), state)
     last = None
     try:
@@ -56,6 +72,8 @@ def acquire(lane, who, label, holder, asked=None, resume=None):
                 seen = now_stamp
             reading = machine.cpu_reading()
             level = knobs.gate_memory(config)
+            avail = machine.mem_avail_gb()
+            rows = history.load()
             with store.locked():
                 config = store.load_config()
                 state = store.load_state()
@@ -64,19 +82,26 @@ def acquire(lane, who, label, holder, asked=None, resume=None):
                 if not mine:
                     raise errors.GuardError("ticket %s vanished from the line" % ticket)
                 now = time.time()
-                decision = admission.decide(config, state, {"cpu": reading, "level": level, "now": now, "tick": poll}, ticket)
+                usage.measure(state, now)
+                decision = admission.decide(config, state, {"cpu": reading, "level": level, "now": now, "tick": poll, "avail_gb": avail, "history": rows}, ticket)
                 view = decision.view
                 state["cpu_idle"] = {"idle": round(view.idle, 2), "at": now}
+                state["mem_avail"] = {"gb": round(view.mem_avail_gb, 3), "at": now}
+                for note in admission.settle(state, decision, now):
+                    log.info(note)
                 if decision.admit == ticket:
                     need = admission.need(config, mine[0], view.pool)
+                    mem = admission.mem_need(config, mine[0], need, view.mem)
                     state["queue"] = [q for q in state["queue"] if q["ticket"] != ticket]
-                    run = running_entry(ticket, mine[0]["seq"], lane, who, label, need, [holder], round(time.time() - t0, 2), asked=asked)
+                    run = running_entry(ticket, mine[0]["seq"], lane, who, label, need, [holder], round(time.time() - t0, 2), asked=asked, kind=kind, mem=mem,
+                                        how=decision.how, rule=decision.rule, est_end=decision.est_end, delayed_s=decision.delayed_s)
                     state["running"].append(run)
                     state["last_admit_ts"] = now
                     store.atomic_write(home.path_of("state.json"), state)
-                    log.info("admit %s lane=%s cores=%d waited=%.1fs free=%.1f idle=%.1f%% raw=%.1f%% booked=%d/%d running=%d" % (
-                        ticket, lane, need, now - t0, view.cores_free, view.idle, reading["idle"], admission.booked(state), admission.ceiling(config, view.pool), len(state["running"])))
-                    say.tell("CPU Savior: you're in — %s, lane %s, %s, waited %s.\n" % (ticket, lane, say.n_cores(need), say.fmt_dur(time.time() - t0)))
+                    log.info("admit %s lane=%s cores=%d mem=%.1fGB(%s) how=%s%s waited=%.1fs free=%.1f ramfree=%.1f idle=%.1f%% raw=%.1f%% booked=%d/%d running=%d" % (
+                        ticket, lane, need, mem[0], mem[1], decision.how, "/" + decision.rule if decision.rule else "", now - t0, view.cores_free, view.mem_free_gb, view.idle, reading["idle"],
+                        admission.booked(state), admission.ceiling(config, view.pool), len(state["running"])))
+                    say.tell(say.admit_text(ticket, lane, need, decision.how, time.time() - t0))
                     return run
                 place = decision.places[ticket]
                 store.atomic_write(home.path_of("state.json"), state)
@@ -103,6 +128,8 @@ def drop_ticket(ticket):
             store.atomic_write(home.path_of("state.json"), state)
             for r in was_running:
                 log.info("release %s lane=%s held=%.1fs" % (ticket, r["lane"], time.time() - r["since_ts"]))
+                if not r.get("adopted"):
+                    history.record(r, time.time(), "exited", machine.host_name())
             for q in was_waiting:
                 log.info("left line %s lane=%s (never ran)" % (ticket, q["lane"]))
             return True

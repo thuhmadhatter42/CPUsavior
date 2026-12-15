@@ -1,7 +1,7 @@
 import datetime
 import time
 
-from cpuguard import admission, home, knobs, lanes, log, machine, say, slots, store, usage
+from cpuguard import admission, history, home, knobs, lanes, log, machine, say, slots, store, usage
 
 
 def inputs():
@@ -12,14 +12,46 @@ def inputs():
         state = store.load_state()
         slots.reap(state)
         now = time.time()
-        idle = admission.smooth_idle(state, cpu, now)
+        rows = history.load()
+        usage.measure(state, now)
+        v = admission.view(config, state, {"cpu": cpu, "level": memory["level"], "avail_gb": machine.mem_avail_gb(), "history": rows}, now)
+        idle = v.idle
         state["cpu_idle"] = {"idle": round(idle, 2), "at": now}
+        state["mem_avail"] = {"gb": round(v.mem_avail_gb, 3), "at": now}
         store.atomic_write(home.path_of("state.json"), state)
     pool = knobs.pool_size(config)
-    return {"cpu": cpu, "memory": memory, "config": config, "state": state, "now": now, "idle": idle, "pool": pool,
+    return {"cpu": cpu, "memory": memory, "config": config, "state": state, "now": now, "idle": idle, "pool": pool, "view": v, "history": rows,
             "load": machine.load_avg(), "used": usage.job_cores_used(state["running"]),
             "free": admission.free_cores(config, state, idle, now),
             "starting": [r["ticket"] for r in admission.ramping(state, now)]}
+
+
+def iso_at(ts):
+    return datetime.datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
+
+
+def running_mem(ctx, r):
+    return {"kind": r.get("kind"), "mem_need_gb": r.get("mem_need", knobs.MEM_PER_CORE_DEFAULT * r["cores"]),
+            "mem_source": r.get("mem_source", "default"), "mem_now_gb": r.get("mem_now"), "mem_peak_gb": r.get("mem_peak"),
+            "how": r.get("how", "head"), "est_end": None if r.get("est_end") is None else iso_at(r["est_end"])}
+
+
+def queue_mem(ctx, q):
+    return {"mem_needs_gb": ctx["mem_needs"][q["ticket"]]}
+
+
+def refine_reasons(ctx):
+    config, state, v, now = ctx["config"], ctx["state"], ctx["view"], ctx["now"]
+    head, head_why, _ = admission.line_head(config, state, ctx["pool"], v.busy, v.level, v.cores_free, v.mem)
+    ctx["eta"] = None
+    if head_why not in admission.BACKFILL_WHY:
+        return
+    eta = admission.head_eta(config, state, v, head, ctx["history"], now)
+    ctx["eta"] = eta
+    if eta is not None:
+        ctx["why"][head["ticket"]]["reason"] += ", starts ~%s" % say.fmt_dur(eta - now)
+    for ticket, note in admission.beside_notes(config, state, v, head, ctx["history"], now).items():
+        ctx["why"][ticket]["reason"] += "; may start beside the line" if note == "beside" else "; " + note
 
 
 def running_core(ctx, r):
@@ -38,8 +70,8 @@ def queue_core(ctx, q):
             "needs": w["needs"], "asked": q.get("asked"), "reason": w["reason"], "behind": w["behind"]}
 
 
-RUNNING_FIELDS = [running_core]
-QUEUE_FIELDS = [queue_core]
+RUNNING_FIELDS = [running_core, running_mem]
+QUEUE_FIELDS = [queue_core, queue_mem]
 
 
 def machine_part(ctx):
@@ -59,6 +91,14 @@ def pool_part(ctx):
             "cores_starting": sum(r["cores"] for r in running if r["starting"]), "ramp_s": admission.RAMP_S}
 
 
+def ram_part(ctx):
+    v, config, state = ctx["view"], ctx["config"], ctx["state"]
+    delay = state.get("backfill_delay")
+    return {"mem_total_gb": round(v.mem_total_gb, 1), "mem_avail_gb": round(v.mem_avail_gb, 1), "mem_reserve_gb": round(v.mem_reserve_gb, 1), "mem_free_gb": round(v.mem_free_gb, 1),
+            "backfill": knobs.backfill_mode(config), "head_eta": None if ctx["eta"] is None else iso_at(ctx["eta"]),
+            "backfill_delay": None if not delay else {"head": delay["head"], "seconds": round(max(0.0, ctx["now"] - delay["since"]), 1)}}
+
+
 def lanes_part(ctx):
     config, state = ctx["config"], ctx["state"]
     names = []
@@ -68,7 +108,7 @@ def lanes_part(ctx):
     rows = []
     for n in sorted(names, key=lambda x: x.lower()):
         lc = lanes.lane_cfg(config, n)
-        rows.append({"name": n, "cores": lc["cores"], "priority": lc["priority"], "door": lc["door"],
+        rows.append({"name": n, "cores": lc["cores"], "priority": lc["priority"], "door": lc["door"], "mem_gb": lanes.lane_mem(config, n),
                      "running": len([r for r in state["running"] if r["lane"] == n]),
                      "waiting": len([q for q in state["queue"] if q["lane"] == n])})
     return {"lanes": rows}
@@ -82,14 +122,17 @@ def queue_part(ctx):
     return {"queue": ctx["queue"]}
 
 
-STATUS_PARTS = [machine_part, pool_part, lanes_part, running_part, queue_part]
+STATUS_PARTS = [machine_part, pool_part, ram_part, lanes_part, running_part, queue_part]
 
 
 def snapshot():
     ctx = inputs()
     config, state = ctx["config"], ctx["state"]
     ctx["running"] = [dict((k, v) for f in RUNNING_FIELDS for k, v in f(ctx, r).items()) for r in sorted(state["running"], key=lambda r: r["seq"])]
-    ctx["why"] = admission.wait_reasons(config, state, ctx["pool"], machine.cpu_busy(ctx["cpu"]), ctx["memory"]["level"], ctx["free"])
+    v = ctx["view"]
+    ctx["why"] = admission.wait_reasons(config, state, ctx["pool"], v.busy, v.level, v.cores_free, v.mem)
+    refine_reasons(ctx)
+    ctx["mem_needs"] = admission.mem_needs(config, state, ctx["pool"], v.mem)
     order = admission.service_order(config, state["queue"])
     ctx["position"] = dict((q["ticket"], pos) for pos, q in enumerate(order, 1))
     ctx["queue"] = [dict((k, v) for f in QUEUE_FIELDS for k, v in f(ctx, q).items()) for q in order]

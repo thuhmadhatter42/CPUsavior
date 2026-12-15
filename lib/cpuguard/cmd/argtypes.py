@@ -61,6 +61,28 @@ def reserve_arg(s):
     return v
 
 
+def gb_arg(s):
+    try:
+        v = float(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError("RAM in GB, more than 0")
+    if v <= 0:
+        raise argparse.ArgumentTypeError("RAM in GB, more than 0")
+    return v
+
+
+def reserve_gb_arg(s):
+    if s == "auto":
+        return s
+    try:
+        v = float(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError("RAM in GB, 0 or more, or auto")
+    if v < 0:
+        raise argparse.ArgumentTypeError("RAM in GB, 0 or more, or auto")
+    return v
+
+
 def mem_arg(s):
     if s == "auto":
         return s

@@ -71,7 +71,7 @@ class Surface(GuardCase):
         self.assertEqual((s["running"][0]["starting"], s["cores_starting"], s["ramp_s"], s["ceiling"]), (True, 3, 30, int(2.0 * s["pool"])))
         self.assertEqual((s["cores_busy"], s["cpu_idle_smoothed"]), (9.5, 5.0))
         self.assertIsInstance(s["running"][0]["cores_used"], float)
-        self.assertEqual(s["lanes"][0], {"name": "Jtools", "cores": 3, "priority": "high", "door": "open", "running": 1, "waiting": 1})
+        self.assertEqual(s["lanes"][0], {"name": "Jtools", "cores": 3, "priority": "high", "door": "open", "mem_gb": None, "running": 1, "waiting": 1})
         w.terminate()
         w.wait()
 
@@ -325,7 +325,7 @@ class FailOpen(GuardCase):
                 os.rename(os.path.join(self.home, n), os.path.join(self.work, n + str(time.time())))
         with open(os.path.join(self.home, "config.json"), "w") as f:
             json.dump({"lanes": {"X": {"cores": 2}}}, f)
-        self.assertEqual(self.status()["lanes"][0], {"name": "X", "cores": 2, "priority": "normal", "door": "open", "running": 0, "waiting": 0})
+        self.assertEqual(self.status()["lanes"][0], {"name": "X", "cores": 2, "priority": "normal", "door": "open", "mem_gb": None, "running": 0, "waiting": 0})
 
     def test_a_state_entry_missing_a_field_is_corrupt_never_counted_as_zero(self):
         live = self.holder().pid

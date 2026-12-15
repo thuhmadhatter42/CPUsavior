@@ -1,5 +1,6 @@
 import ctypes
 import os
+import resource
 import socket
 import subprocess
 import time
@@ -122,6 +123,43 @@ def memory_reading():
     if level not in MEMORY_LEVELS:
         raise errors.GuardError("%s read %d, not one of %s" % (MEMORY_SYSCTL, level, sorted(MEMORY_LEVELS)))
     return {"pressure": MEMORY_LEVELS[level], "level": level}
+
+
+HOST_VM_INFO64 = 4
+VM_INFO64_WORDS = 38
+VM_FREE, VM_INACTIVE, VM_PURGEABLE, VM_SPECULATIVE = 0, 2, 22, 23
+_VM = []
+
+
+def vm_pages():
+    if not _VM:
+        lib = libsystem()
+        lib.mach_host_self.restype = ctypes.c_uint
+        lib.host_statistics64.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)]
+        lib.host_statistics64.restype = ctypes.c_int
+        _VM.extend([lib, lib.mach_host_self()])
+    lib, host = _VM
+    words = (ctypes.c_uint * VM_INFO64_WORDS)()
+    count = ctypes.c_uint(VM_INFO64_WORDS)
+    kr = lib.host_statistics64(host, HOST_VM_INFO64, words, ctypes.byref(count))
+    if kr != 0:
+        raise errors.GuardError("host_statistics64(HOST_VM_INFO64) failed: kern_return %d" % kr)
+    return words
+
+
+def mem_avail_gb():
+    fake = os.environ.get("CPU_GUARD_FAKE_MEM_AVAIL")
+    if fake is not None:
+        if fake.startswith("@"):
+            with open(fake[1:]) as f:
+                fake = f.read().strip()
+        try:
+            return float(fake)
+        except ValueError:
+            raise errors.GuardError("CPU_GUARD_FAKE_MEM_AVAIL read %r, not a number of GB" % fake)
+    w = vm_pages()
+    pages = (w[VM_FREE] - w[VM_SPECULATIVE]) + w[VM_INACTIVE] + w[VM_SPECULATIVE] + w[VM_PURGEABLE]
+    return pages * resource.getpagesize() / float(1 << 30)
 
 
 def host_name():

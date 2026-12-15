@@ -175,6 +175,26 @@ class Reload(GuardCase):
         admits = [l.split()[3] for l in self.log_text().splitlines() if " admit " in l]
         self.assertEqual(admits, ["t-1", "t-2", "t-3"])
 
+    def test_an_old_code_head_is_passed_over_after_ten_seconds_and_the_next_job_goes(self):
+        with open(self.copy, "w") as f:
+            f.write(self.old_cli())
+        self.env["CPU_GUARD_FAKE_CPU"] = "0,0,100"
+        self.env["CPU_GUARD_FAKE_SYSCTL"] = "hw.logicalcpu=10,hw.memsize=34359738368"
+        self.first_job()
+        old = subprocess.Popen([PY, self.copy, "enter", "--lane", "L", "--holder", str(self.holder().pid)],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+        self.procs.append(old)
+        self.wait_until(lambda: self.queued() == [("t-2", 1)])
+        new = self.popen_cli("enter", "--lane", "K", "--holder", str(self.holder().pid), "--cores", "1")
+        out, err = new.communicate(timeout=40)
+        self.assertIn("CPU_GUARD_TICKET=t-3", out, err)
+        self.assertIsNone(old.poll())
+        self.assertEqual(self.queued(), [("t-2", 1)])
+        self.assertEqual(self.log_text().count("passed over t-2"), 1)
+        self.cli("leave", "--ticket", "t-1")
+        o_out, _ = old.communicate(timeout=15)
+        self.assertIn("CPU_GUARD_TICKET=t-2", o_out)
+
     def test_state_from_before_this_version_reads_and_releases(self):
         h = self.holder()
         state = {"version": 1, "seq": 2, "queue": [],

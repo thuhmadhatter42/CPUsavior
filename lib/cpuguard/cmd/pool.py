@@ -22,6 +22,10 @@ def add(subparsers):
     pf.add_argument("f", type=argtypes.range_arg(knobs.START_FRACTION_RANGE, "a fraction"), metavar="F", help="0.5 to 1.0")
     pc = psub.add_parser("set-ceiling", help="Most cores running jobs book together", description="Default 2.0. With a job running, the head of the line waits while the cores booked by running jobs plus its own would pass this many times the pool. A bound on how many jobs start at once; real use is the free-cores check.")
     pc.add_argument("f", type=argtypes.range_arg(knobs.CEILING_FACTOR_RANGE, "a factor"), metavar="F", help="1.0 to 3.0")
+    pr = psub.add_parser("set-mem-reserve", help="RAM kept for J", description="RAM in GB that jobs never plan into (default auto = a quarter of the Mac's RAM). A job waits at the door when its RAM would not fit above this.")
+    pr.add_argument("gb", type=argtypes.reserve_gb_arg, metavar="GB", help="GB, or auto")
+    pb = psub.add_parser("set-backfill", help="Let small jobs start beside a waiting head", description="safe (default): a job behind a waiting head starts only when the head would still fit after it. easy: also when it should end before the head could start, judged from past runs. off: strict line. The head is never delayed; if backfilled jobs ever hold it, no more start until it is in.")
+    pb.add_argument("mode", choices=knobs.BACKFILL_MODES, metavar="MODE", help="off, safe or easy")
     pv = psub.add_parser("reserve", help="Cores held back for J", description="Cores the auto pool keeps free for J (default 2). The auto pool is the calculated pool minus this. A pool set by hand is taken as given.")
     pv.add_argument("n", type=argtypes.reserve_arg, metavar="N", help="Cores, 0 or more")
 
@@ -43,6 +47,16 @@ def run(args, tail):
             config["start_fraction"] = args.f
             store.atomic_write(home.path_of("config.json"), config)
             log.info("start fraction set %g" % knobs.start_fraction(config))
+            return 0
+        if args.pool_cmd == "set-mem-reserve":
+            config["mem_reserve_gb"] = None if args.gb == "auto" else args.gb
+            store.atomic_write(home.path_of("config.json"), config)
+            log.info("RAM reserve set %.1f GB (%s)" % (knobs.mem_reserve_gb(config), "auto" if args.gb == "auto" else "set"))
+            return 0
+        if args.pool_cmd == "set-backfill":
+            config["backfill"] = args.mode
+            store.atomic_write(home.path_of("config.json"), config)
+            log.info("backfill set %s" % knobs.backfill_mode(config))
             return 0
         if args.pool_cmd == "set-memory":
             config["memory_gate"] = args.mode

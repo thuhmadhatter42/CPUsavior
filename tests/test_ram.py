@@ -1,0 +1,310 @@
+import json
+import os
+import subprocess
+import sys
+import time
+import unittest
+
+import helpers
+from helpers import GuardCase, validate
+
+cg = helpers.load_cli_module()
+
+FAKE_SYSCTL = "hw.logicalcpu=10,hw.memsize=34359738368,hw.pagesize=16384"
+
+
+def run_entry(**extra):
+    base = {"ticket": "t-1", "seq": 1, "lane": "L", "who": "", "label": "", "cores": 2, "pids": [4242],
+            "since": "2026-12-14T17:00:00-08:00", "since_ts": 1.0}
+    base.update(extra)
+    return base
+
+
+def queue_entry(**extra):
+    base = {"ticket": "t-2", "seq": 2, "lane": "L", "who": "", "label": "", "holder": 4242, "waiter": 4243,
+            "since": "2026-12-14T17:00:00-08:00", "since_ts": 1.0}
+    base.update(extra)
+    return base
+
+
+def hist_rows(lane, kind, peaks):
+    return [{"lane": lane, "kind": kind, "host": "h", "cores": 2, "mem_need": 4.0, "mem_peak": p, "wall_s": 30.0, "waited_s": 0.0, "how": "head",
+             "cause": "exited", "end_ts": 100.0 + i, "delayed_head_s": 0} for i, p in enumerate(peaks)]
+
+
+class Env(unittest.TestCase):
+    def setUp(self):
+        self.old = os.environ.get("CPU_GUARD_FAKE_SYSCTL")
+        os.environ["CPU_GUARD_FAKE_SYSCTL"] = FAKE_SYSCTL
+
+    def tearDown(self):
+        if self.old is None:
+            os.environ.pop("CPU_GUARD_FAKE_SYSCTL", None)
+        else:
+            os.environ["CPU_GUARD_FAKE_SYSCTL"] = self.old
+
+    def readings(self, avail=None, idle=100.0, now=None, rows=()):
+        r = {"cpu": {"user": 100 - idle, "system": 0.0, "idle": idle, "window_s": 0.0}, "level": 1, "now": now or time.time(), "tick": 2.0, "history": list(rows)}
+        if avail is not None:
+            r["avail_gb"] = avail
+        return r
+
+    def state(self, running=(), queue=()):
+        return {"version": 1, "seq": 9, "running": list(running), "queue": list(queue), "cpu_idle": None, "last_admit_ts": 0}
+
+
+class NeedSource(Env):
+    def mem(self, learned=None):
+        return cg.admission.Mem(100.0, learned or {}, 24.0)
+
+    def test_asked_beats_lane_beats_learned_beats_default(self):
+        c = {"pool": 8, "lanes": {"L": {"cores": 4, "mem_gb": 6.0}}}
+        e = queue_entry(mem_asked=3.0, kind="make")
+        learned = {"L|make": 9.0}
+        self.assertEqual(cg.admission.mem_need(c, e, 4, self.mem(learned)), (3.0, "asked"))
+        e = queue_entry(kind="make")
+        self.assertEqual(cg.admission.mem_need(c, e, 4, self.mem(learned)), (6.0, "lane"))
+        c["lanes"]["L"].pop("mem_gb")
+        self.assertEqual(cg.admission.mem_need(c, e, 4, self.mem(learned)), (9.0, "learned"))
+        self.assertEqual(cg.admission.mem_need(c, e, 4, self.mem({})), (8.0, "default"))
+        self.assertEqual(cg.admission.mem_need(c, queue_entry(), 3, self.mem({})), (6.0, "default"))
+
+    def test_a_job_bigger_than_all_ram_is_capped_at_total_minus_reserve(self):
+        c = {"pool": 8, "lanes": {}}
+        self.assertEqual(cg.admission.mem_need(c, queue_entry(mem_asked=500.0), 4, self.mem()), (24.0, "asked"))
+
+    def test_learned_needs_three_finished_runs_and_is_p90_times_1_2(self):
+        two = cg.history.learned_mem(hist_rows("L", "make", [5.0, 5.0]))
+        self.assertEqual(two, {})
+        three = cg.history.learned_mem(hist_rows("L", "make", [5.0, 5.0, 5.0]))
+        self.assertEqual(three, {"L|make": 6.0})
+        mixed = cg.history.learned_mem(hist_rows("L", "make", [1.0, 2.0, 3.0, 4.0, 10.0]))
+        self.assertAlmostEqual(mixed["L|make"], round(cg.history.percentile([1.0, 2.0, 3.0, 4.0, 10.0], 0.9) * 1.2, 3))
+        self.assertEqual(cg.history.learned_mem(hist_rows("L", "make", [0.0, 0.0, 0.0])), {})
+
+
+class Headroom(Env):
+    def test_headroom_and_charge(self):
+        r = run_entry(cores=4, mem_need=8.0, mem_now=3.0, mem_peak=3.0)
+        self.assertEqual((cg.admission.charge(r), cg.admission.headroom(r), cg.admission.returned(r)), (8.0, 5.0, 8.0))
+        grown = run_entry(cores=4, mem_need=8.0, mem_now=9.0, mem_peak=9.0)
+        self.assertAlmostEqual(cg.admission.charge(grown), 10.8)
+        self.assertAlmostEqual(cg.admission.headroom(grown), 1.8)
+        self.assertAlmostEqual(cg.admission.returned(grown), 10.8)
+        old = run_entry(cores=3)
+        self.assertEqual((cg.admission.charge(old), cg.admission.headroom(old)), (6.0, 6.0))
+
+    def test_free_for_jobs_is_avail_minus_reserve_minus_growth_room(self):
+        c = cg.store.default_config()
+        now = time.time()
+        r = run_entry(cores=4, mem_need=8.0, mem_now=3.0, mem_peak=3.0, since_ts=now - 100)
+        v = cg.admission.view(c, self.state([r]), self.readings(20.0, now=now), now)
+        self.assertEqual((v.mem_total_gb, v.mem_reserve_gb, v.mem_avail_gb), (32.0, 8.0, 20.0))
+        self.assertAlmostEqual(v.mem_free_gb, 20.0 - 8.0 - 5.0)
+        t = v.take(2, 4.0)
+        self.assertAlmostEqual(t.mem_free_gb, v.mem_free_gb - 4.0)
+        self.assertAlmostEqual(t.give(r).mem_free_gb, v.mem_free_gb - 4.0 + 8.0)
+
+    def test_the_reserve_is_a_quarter_of_ram_unless_set(self):
+        self.assertEqual(cg.knobs.mem_reserve_gb({}), 8.0)
+        self.assertEqual(cg.knobs.mem_reserve_gb({"mem_reserve_gb": 12.0}), 12.0)
+        self.assertEqual(cg.knobs.mem_reserve_gb({"mem_reserve_gb": None}), 8.0)
+
+    def test_available_memory_is_smoothed_like_idle(self):
+        now = time.time()
+        st = self.state()
+        st["mem_avail"] = {"gb": 10.0, "at": now - 6.0}
+        got = cg.admission.smooth_mem(st, 20.0, now)
+        self.assertAlmostEqual(got, 10.0 + (1 - 2.718281828 ** -1) * 10.0, places=2)
+        self.assertEqual(cg.admission.smooth_mem(self.state(), 20.0, now), 20.0)
+
+
+class Gate(Env):
+    def setUp(self):
+        Env.setUp(self)
+        self.c = {"pool": 8, "reserve": 2, "lanes": {"A": {"cores": 2}, "B": {"cores": 2}}}
+
+    def mem(self, free):
+        return cg.admission.Mem(free, {}, 24.0)
+
+    def test_blocked_by_ram_when_the_need_does_not_fit(self):
+        st = self.state([run_entry(lane="A", cores=2)], [queue_entry(lane="B")])
+        self.assertEqual(cg.admission.blocked_by(self.c, st, st["queue"][0], 8, free=6.0, mem=self.mem(3.9)), "ram")
+        self.assertIsNone(cg.admission.blocked_by(self.c, st, st["queue"][0], 8, free=6.0, mem=self.mem(4.0)))
+        self.assertIsNone(cg.admission.blocked_by(self.c, st, st["queue"][0], 8, free=6.0, mem=None))
+
+    def test_ram_comes_after_cores_and_before_load(self):
+        c = dict(self.c, load_gate=50)
+        st = self.state([run_entry(lane="A", cores=2)], [queue_entry(lane="B")])
+        self.assertEqual(cg.admission.blocked_by(c, st, st["queue"][0], 8, busy=99.0, free=6.0, mem=self.mem(1.0)), "ram")
+        self.assertEqual(cg.admission.blocked_by(c, st, st["queue"][0], 8, busy=99.0, free=0.5, mem=self.mem(1.0)), "cores")
+
+    def test_nothing_running_the_head_goes_in_whatever_the_ram(self):
+        st = self.state([], [queue_entry(lane="B")])
+        self.assertIsNone(cg.admission.blocked_by(self.c, st, st["queue"][0], 8, free=0.0, mem=self.mem(-5.0)))
+
+    def test_the_strict_line_holds_behind_a_head_blocked_on_ram(self):
+        c = dict(self.c, lanes={"A": {"cores": 2}, "B": {"cores": 2}, "S": {"cores": 1, "mem_gb": 1.0}})
+        st = self.state([run_entry(lane="A", cores=2)], [queue_entry(ticket="t-2", seq=2, lane="B", mem_asked=10.0), queue_entry(ticket="t-3", seq=3, lane="S")])
+        mem = self.mem(3.0)
+        self.assertIsNone(helpers.pick_head(cg, c, st, 8, free=6.0, mem=mem))
+        self.assertIsNone(cg.admission.blocked_by(c, st, st["queue"][1], 8, free=6.0, mem=mem))
+        w = cg.admission.wait_reasons(c, st, 8, free=6.0, mem=mem)
+        self.assertEqual((w["t-2"]["blocked_by"], w["t-2"]["reason"]), ("ram", "RAM: 3.0 GB free for jobs, needs 10 GB"))
+        self.assertEqual(w["t-3"]["blocked_by"], "ram")
+        self.assertEqual(w["t-3"]["behind"], "t-2")
+
+    def test_decide_waits_on_ram_and_goes_when_it_frees(self):
+        now = time.time()
+        st = self.state([run_entry(lane="A", cores=2, mem_need=4.0, mem_now=4.0, mem_peak=4.0, since_ts=now - 100)], [queue_entry(lane="B", mem_asked=6.0)])
+        d = cg.admission.decide(self.c, st, self.readings(14.0, now=now), "t-2")
+        self.assertEqual((d.admit, d.head_why), (None, "ram"))
+        d = cg.admission.decide(self.c, st, self.readings(20.0, now=now), "t-2")
+        self.assertEqual((d.admit, d.head_why, d.how), ("t-2", None, "head"))
+
+
+class Measured(Env):
+    def table(self):
+        return {4242: {"ppid": 1, "uid": 501}}
+
+    def patched(self, fn):
+        real = cg.proctable.rusage
+        cg.proctable.rusage = fn
+        return real
+
+    def test_an_unreadable_footprint_counts_zero_and_says_so(self):
+        real = self.patched(lambda pid: None)
+        try:
+            got = cg.usage.mem_update(run_entry(), cg.usage.sample_job(run_entry(), self.table(), now=5.0), 5.0)
+        finally:
+            cg.proctable.rusage = real
+        self.assertEqual(got["mem_unread"], 1)
+        self.assertNotIn("mem_now", got)
+        self.assertEqual(cg.admission.charge(run_entry(cores=3)), 6.0)
+
+    def test_a_sample_writes_now_and_peak_and_only_moves_past_five_percent(self):
+        gb = 1 << 30
+        try:
+            real = self.patched(lambda pid: {"cpu_ns": 0, "footprint": 2 * gb})
+            first = cg.usage.mem_update(run_entry(), cg.usage.sample_job(run_entry(), self.table(), now=5.0), 5.0)
+            self.assertEqual((first["mem_now"], first["mem_peak"]), (2.0, 2.0))
+            cg.proctable.rusage = lambda pid: {"cpu_ns": 0, "footprint": int(2.05 * gb)}
+            near = cg.usage.mem_update(run_entry(mem_now=2.0, mem_peak=2.0), cg.usage.sample_job(run_entry(), self.table(), now=10.0), 10.0)
+            self.assertNotIn("mem_now", near)
+            self.assertEqual(near["mem_peak"], 2.05)
+            cg.proctable.rusage = lambda pid: {"cpu_ns": 0, "footprint": 1 * gb}
+            down = cg.usage.mem_update(run_entry(mem_now=2.0, mem_peak=2.0), cg.usage.sample_job(run_entry(), self.table(), now=10.0), 10.0)
+            self.assertEqual(down["mem_now"], 1.0)
+            self.assertNotIn("mem_peak", down)
+        finally:
+            cg.proctable.rusage = real
+
+    def test_available_memory_reads_the_host_and_is_plausible(self):
+        os.environ.pop("CPU_GUARD_FAKE_MEM_AVAIL", None)
+        got = cg.machine.mem_avail_gb()
+        self.assertGreater(got, 0.1)
+        self.assertLess(got, cg.machine.ram_gb())
+
+
+CHILD = """
+import ctypes, sys, time
+lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+buf = bytearray(300 * 1024 * 1024)
+for i in range(0, len(buf), 4096):
+    buf[i] = 1
+out = (ctypes.c_uint64 * 64)()
+import os
+lib.proc_pid_rusage(os.getpid(), 0, out)
+sys.stdout.write("%d\\n" % out[9])
+sys.stdout.flush()
+time.sleep(60)
+"""
+
+
+class Cli(GuardCase):
+    def setUp(self):
+        GuardCase.setUp(self)
+        self.env["CPU_GUARD_FAKE_SYSCTL"] = FAKE_SYSCTL
+        self.env["CPU_GUARD_FAKE_MEM_AVAIL"] = "20"
+        self.cli("pool", "set", "8")
+
+    def test_status_sends_the_ram_fields_and_validates(self):
+        s = self.status()
+        for k, v in (("mem_total_gb", 32.0), ("mem_avail_gb", 20.0), ("mem_reserve_gb", 8.0), ("mem_free_gb", 12.0)):
+            self.assertEqual(s[k], v, k)
+        with open(os.path.join(helpers.ROOT, "docs", "status-schema.json")) as f:
+            self.assertEqual(validate(s, json.load(f)), [])
+
+    def test_a_job_declares_its_ram_and_the_next_one_waits_on_it(self):
+        h = self.holder()
+        r = self.cli("enter", "--lane", "A", "--holder", str(h.pid), "--cores", "2", "--mem", "10", "--kind", "make")
+        self.assertIn("CPU_GUARD_TICKET=t-1", r.stdout, r.stderr)
+        s = self.status()
+        run = s["running"][0]
+        self.assertEqual((run["mem_need_gb"], run["mem_source"], run["kind"], run["how"]), (10.0, "asked", "make", "head"))
+        self.assertEqual(s["mem_free_gb"], 2.0)
+        h2 = self.holder()
+        w = self.popen_cli("enter", "--lane", "B", "--holder", str(h2.pid), "--cores", "2", "--mem", "6")
+        self.wait_until(lambda: self.status()["queue"])
+        q = self.status()["queue"][0]
+        self.assertEqual((q["blocked_by"], q["mem_needs_gb"]), ("ram", 6.0))
+        self.assertEqual(q["reason"], "RAM: 2.0 GB free for jobs, needs 6 GB")
+        with open(os.path.join(self.work, "avail"), "w") as f:
+            f.write("30")
+        self.env["CPU_GUARD_FAKE_MEM_AVAIL"] = "@" + os.path.join(self.work, "avail")
+        w.terminate()
+        w2 = self.popen_cli("enter", "--lane", "B", "--holder", str(h2.pid), "--cores", "2", "--mem", "6")
+        out, err = w2.communicate(timeout=20)
+        self.assertIn("CPU_GUARD_TICKET=t-3", out, err)
+
+    def test_lane_mem_and_reserve_commands(self):
+        self.assertEqual(self.cli("lane", "set", "A", "--mem", "5").returncode, 0)
+        h = self.holder()
+        self.cli("enter", "--lane", "A", "--holder", str(h.pid))
+        run = self.status()["running"][0]
+        self.assertEqual((run["mem_need_gb"], run["mem_source"]), (5.0, "lane"))
+        self.assertEqual(self.status()["lanes"][0]["mem_gb"], 5.0)
+        self.assertEqual(self.cli("pool", "set-mem-reserve", "4").returncode, 0)
+        self.assertEqual(self.status()["mem_reserve_gb"], 4.0)
+        self.assertEqual(self.cli("pool", "set-mem-reserve", "auto").returncode, 0)
+        self.assertEqual(self.status()["mem_reserve_gb"], 8.0)
+        for bad in (["pool", "set-mem-reserve", "-1"], ["pool", "set-mem-reserve", "x"], ["lane", "set", "A", "--mem", "0"]):
+            self.assertNotEqual(self.cli(*bad).returncode, 0, bad)
+
+    def test_a_job_with_no_declaration_is_charged_two_gb_a_core(self):
+        h = self.holder()
+        self.cli("enter", "--lane", "A", "--holder", str(h.pid), "--cores", "3")
+        run = self.status()["running"][0]
+        self.assertEqual((run["mem_need_gb"], run["mem_source"]), (6.0, "default"))
+
+    def test_a_finished_run_teaches_the_next_one(self):
+        for _ in range(3):
+            h = self.holder()
+            r = self.cli("enter", "--lane", "A", "--holder", str(h.pid), "--kind", "make", "--cores", "2")
+            ticket = r.stdout.split("CPU_GUARD_TICKET=")[1].split()[0]
+            with open(os.path.join(self.home, "state.json")) as f:
+                st = json.load(f)
+            st["running"][0]["mem_peak"] = 5.0
+            st["running"][0]["mem_now"] = 5.0
+            with open(os.path.join(self.home, "state.json"), "w") as f:
+                json.dump(st, f)
+            self.assertEqual(self.cli("leave", "--ticket", ticket).returncode, 0)
+        h = self.holder()
+        self.cli("enter", "--lane", "A", "--holder", str(h.pid), "--kind", "make", "--cores", "2")
+        run = self.status()["running"][0]
+        self.assertEqual((run["mem_source"], run["mem_need_gb"]), ("learned", 6.0))
+
+    @unittest.skipUnless(sys.platform == "darwin", "libproc")
+    def test_the_measured_footprint_is_within_15_percent_of_the_childs_own(self):
+        child = subprocess.Popen([helpers.PY, "-c", CHILD], stdout=subprocess.PIPE, text=True)
+        self.procs.append(child)
+        own = int(child.stdout.readline()) / float(1 << 30)
+        self.cli("enter", "--lane", "A", "--holder", str(child.pid), "--cores", "1")
+        got = self.wait_until(lambda: self.status()["running"][0]["mem_now_gb"])
+        self.assertLess(abs(got - own) / own, 0.15, (got, own))
+        self.assertGreaterEqual(self.status()["running"][0]["mem_peak_gb"], got)
+
+
+if __name__ == "__main__":
+    unittest.main()

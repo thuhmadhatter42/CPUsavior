@@ -42,7 +42,7 @@ The hook does not rewrite the command (a rewrite needs an auto-approve, which is
 bypass). It denies it and hands the agent the exact command to send instead:
 
 ```
-eval "$(~/.claude/scripts/cpu-guard enter --holder $$ --lane Jtools --cores 4 --who 54a32719 --label 'waf build')" && ./waf build -j"$CPU_GUARD_JOBS"
+__cg=$(~/.claude/scripts/cpu-guard enter --holder $$ --lane Jtools --cores 4 --mem 8 --kind waf --who 54a32719 --label 'waf build'); __cgrc=$?; if [ "$__cgrc" -ge 128 ]; then (exit "$__cgrc"); else eval "$__cg"; fi && ./waf build -j"$CPU_GUARD_JOBS"
 ```
 
 `enter` waits in line, then prints `export` lines and an `EXIT` trap that gives the slot back when
@@ -144,7 +144,9 @@ must not retry.
   only gains fields (`cpu_idle`, `last_admit_ts`, `asked`); the code before 0.1.9 reads and writes them through
   untouched, and this code reads a state file without them. Waiters started by code older than this cannot
   re-exec: they finish under their own rules.
-- **Adopt**: `cpu-guard adopt PID --lane L [--label T]` puts an already-running process (an agent build the
+- **Adopt**: `cpu-guard pool set-mem-reserve GB|auto                            RAM jobs never plan into (default auto = a quarter of the Mac's RAM)
+cpu-guard pool set-backfill off|safe|easy                         let small jobs start beside a waiting head (default safe)
+cpu-guard adopt PID --lane L [--label T]` puts an already-running process (an agent build the
   door missed) under lane L: it holds the lane's cores against the pool until it ends (reaped like any
   holder) or `leave --ticket`. It is never paused, stopped or killed. Refused: a process that is not running,
   one already held. `status` marks it `adopted`.
@@ -161,9 +163,12 @@ below is `lib/cpuguard/<file>`; modules call each other as `module.fn()`, never 
 
 Signal path: Bash call -> door `analyze` (tokenize -> `classify`, `shell_c_text` for `sh -c`) -> deny with `enter` (the door reads the
 line through `admission.preview`) -> `cmd/enter` or `cmd/run` -> `slots.acquire` (queue -> each poll: one `machine.cpu_reading`,
-`knobs.gate_memory` only when the memory gate is on -> under the lock `admission.decide` = `view` (`smooth_idle`, `free_cores`, `ceiling`,
-`booked`) -> `line_head` / `blocked_by` (ceiling, free, load, memory) -> `paced` -> admit, `running_entry`; else `line_place` ->
-`say.place_text` to stderr) -> exports + trap (`cmd/run`: `execute_local`) -> build -> `leave` / `reap` (`proctable.live_pids`).
+`knobs.gate_memory` only when the memory gate is on, `machine.mem_avail_gb`, `history.load` -> under the lock `usage.measure` (each running
+job's `phys_footprint`, every 5 s) -> `admission.decide` = `view` (`smooth_idle`, `smooth_mem`, `free_cores`, `ceiling`, `booked`, RAM free for
+jobs) -> `line_head` / `blocked_by` (ceiling, cores, ram, load, memory) -> head ready? admit it; head ready for 10 s without taking its slot ->
+`first_fit_after` passes it over; head blocked on ceiling, cores or ram -> `backfill_pick` (`holds_head` delay check, `shadow`, `fits_beside` rule b,
+rule a in `easy`) -> `paced` -> `admission.settle`, admit, `running_entry`; else `line_place` ->
+`say.place_text` to stderr) -> exports + trap (`cmd/run`: `execute_local`) -> build -> `leave` / `drop_ticket` (`history.record`) / `reap` (`proctable.live_pids`).
 By hand: `cmd/adopt` -> `slots.running_entry` (adopted). Views: `cmd/status` -> `status.snapshot` (`STATUS_PARTS` over one `inputs`:
 `machine.cpu_reading`, `memory_reading`, `slots.reap`, `smooth_idle`, `free_cores`, `wait_reasons`; `usage.job_cores_used` reads `ps` once
 for each running job's real use) -> JSON / `status.render`. `status`, `procs`, `store` and the schemas in `docs/` are frozen first
@@ -176,13 +181,14 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | paths | home.py | `guard_home`, `path_of`, `set_entry`, `entry_path`, `version`, `locate` | the data folder; where the entry is and which package it loaded |
 | log | log.py | `get_log`, `info`, `error`, `log_paths` | the house log (houselog beside the package), or stderr with the cause |
 | files | store.py | `locked`, `atomic_write`, `default_config`, `default_state`, `_check_config`, `_check_state`, `load_config`, `load_state` | lock, atomic write, check, self-heal; every 0.2.0 field is checked when present and defaulted when absent |
-| machine | machine.py | `sysctl_int`, `logical_cpus`, `ram_gb`, `cpu_ticks`, `cpu_reading`, `cpu_busy`, `memory_reading`, `load_avg`, `host_name` | the one CPU reading (host_statistics, 0.25 s window), the one memory reading, the one libSystem handle |
-| knobs | knobs.py | `pool_size`, `auto_pool`, `busy_limit`, `memory_holds`, `gate_memory`, `start_fraction`, `ceiling_factor` | pool, reserve, load gate, memory gate, start fraction, ceiling: the settings admission reads |
-| lanes | lanes.py | `lane_cfg`, `ensure_lane`, `lane_need`, `derive_lane`, `resolve_lane`, `clean_label` | a lane's settings and optional fields; the lane of a folder; a job's size from its lane |
-| admission | admission.py | `need`, `view`, `View`, `decide`, `preview`, `blocked_by`, `line_head`, `wait_reasons`, `line_place`, `smooth_idle`, `free_cores`, `ceiling`, `booked`, `paced` | who goes in next, why the rest wait, where a job stands |
-| words | say.py | `n_cores`, `wait_text`, `place_text`, `fmt_dur`, `now_iso`, `tell` | every sentence people read: the one message, durations, stderr that cannot end the wait |
-| processes | proctable.py | `libproc`, `live_pids`, `default_holder`, `parse_ps`, `read_ps`, `read_cwds`, `held_tree` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers |
-| use | usage.py | `job_cores_used` | the cores each running job really uses |
+| machine | machine.py | `sysctl_int`, `logical_cpus`, `ram_gb`, `cpu_ticks`, `cpu_reading`, `cpu_busy`, `memory_reading`, `mem_avail_gb`, `vm_pages`, `load_avg`, `host_name` | the one CPU reading (host_statistics, 0.25 s window), the one pressure reading, the one available-RAM reading (host_statistics64: free + inactive + purgeable pages), the one libSystem handle |
+| knobs | knobs.py | `pool_size`, `auto_pool`, `busy_limit`, `memory_holds`, `gate_memory`, `start_fraction`, `ceiling_factor`, `mem_reserve_gb`, `backfill_mode` | pool, reserve, load gate, memory gate, start fraction, ceiling, RAM kept for J, backfill mode: the settings admission reads |
+| lanes | lanes.py | `lane_cfg`, `ensure_lane`, `lane_need`, `lane_mem`, `derive_lane`, `resolve_lane`, `clean_label` | a lane's settings and optional fields; the lane of a folder; a job's size from its lane |
+| admission | admission.py | `need`, `mem_need`, `charge`, `headroom`, `view`, `View`, `decide`, `settle`, `preview`, `blocked_by`, `line_head`, `wait_reasons`, `mem_needs`, `line_place`, `shadow`, `fits_beside`, `holds_head`, `backfill_pick`, `beside_notes`, `head_eta`, `first_fit_after`, `smooth_idle`, `smooth_mem`, `free_cores`, `ceiling`, `booked`, `paced` | who goes in next (the head, a job passed over a stalled head, or a backfill that cannot delay the head), why the rest wait, where a job stands |
+| history | history.py | `record`, `load`, `estimates`, `learned_mem`, `trim` | one line per finished job in `history.jsonl`; what a lane and kind usually take in time and RAM |
+| words | say.py | `n_cores`, `n_gb`, `wait_text`, `place_text`, `admit_text`, `fmt_dur`, `now_iso`, `tell` | every sentence people read: the one message, durations, stderr that cannot end the wait |
+| processes | proctable.py | `libproc`, `live_pids`, `table`, `rusage`, `default_holder`, `parse_ps`, `read_ps`, `read_cwds`, `held_tree` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers |
+| use | usage.py | `job_cores_used`, `sample_job`, `measure` | the cores each running job really uses; its RAM footprint now and at peak |
 | reload | reload.py | `code_stamp`, `module_files`, `reexec`, `resume_argv`, `remember_argv` | a waiter moves onto newly installed code (entry, release pointer or any module file) with its ticket and place |
 | slots | slots.py | `acquire`, `running_entry`, `drop_ticket`, `reap`, `caps_env`, `install_signal_raiser` | wait in line, admit, release, clear dead holders |
 | view | status.py | `snapshot`, `STATUS_PARTS`, `RUNNING_FIELDS`, `QUEUE_FIELDS`, `render` | status JSON (cpu, reserve, real use per job and for the Mac) and text |
@@ -190,16 +196,16 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | rules | rules.py | `load_door`, `config_rules`, `door_path` | the door's classifier, loaded once; the custom rules |
 | commands | cmd/*.py | `add`, `run` in `enter`, `leave`, `run`, `status`, `lane`, `pool`, `adopt`, `procs`, `rule` | one command each: its parser and its run; `cmd/jobargs`, `cmd/argtypes` hold the shared flags and types |
 | routing | main.py | `COMMANDS`, `build_parser`, `main` | args -> command; imports every module so one process never mixes two versions |
-| door | hooks/cpu-guard-door.py | `classify`, `shell_c_text`, `build_edits` | gate heavy commands (also inside `sh -c`); the deny text |
+| door | hooks/cpu-guard-door.py | `classify`, `shell_c_text`, `build_edits`, `gated_command`, `size_flags` | gate heavy commands (also inside `sh -c`); the deny text and the gated command it hands back |
 
 ## CLI
 
 ```
-cpu-guard enter [--lane L] [--cores N] [--who S] [--label T] [--holder PID]   wait, then print exports + trap
+cpu-guard enter [--lane L] [--cores N] [--mem GB] [--kind K] [--who S] [--label T] [--holder PID]   wait, then print exports + trap
 cpu-guard leave [--ticket T]                                      give the slot back
-cpu-guard run [--lane L] [--cores N] -- CMD ...                   wait, run, give back, pass the exit code on
+cpu-guard run [--lane L] [--cores N] [--mem GB] [--kind K] -- CMD ...                   wait, run, give back, pass the exit code on
 cpu-guard status [--json]                                         pool, lanes, running, line, log paths
-cpu-guard lane set L [--cores N] [--priority high|normal|low] [--door open|closed]
+cpu-guard lane set L [--cores N] [--mem GB|auto] [--priority high|normal|low] [--door open|closed]
 cpu-guard lane rm L
 cpu-guard pool set N|auto                                         cores the guard hands out (auto = calculated - reserve)
 cpu-guard pool auto                                               back to calculated - reserve
@@ -406,3 +412,24 @@ from its own stderr file.
 The app's own tests: `cd app && swift test` (or `app/build-app.sh --test`); they run the real `install.sh` / `uninstall.sh` against a temp folder.
 
 Python 3.9+, stdlib only. Version: `VERSION`; tag `cpu-guard-<version>`.
+
+
+## RAM per job, backfill, the stalled head, the wrapper (0.2.0, lane A)
+
+- **RAM** is charged at the door like cores. A job's need, first that applies: `--mem GB` (asked), `lane set L --mem GB` (lane), what past runs of
+  the lane and kind peaked at (learned: p90 of `mem_peak` x 1.2, three finished runs), 2 GB a core (default). Capped at total minus the reserve.
+  `usage.measure` writes `mem_now` and `mem_peak` (summed `phys_footprint` of the job's tree) from every waiter pass and every `status`.
+  RAM free for jobs = smoothed available RAM - `mem_reserve_gb` (auto: a quarter of RAM) - what each running job may still grow to.
+  A head that does not fit waits as `ram`; with nothing running the head always goes in. Memory is in GB everywhere.
+- **Backfill** (`pool set-backfill`, default `safe`): while the head waits on ceiling, cores or RAM, a later job starts only when the head would still
+  fit at the moment the running jobs could free it (rule b, no estimate needed). `easy` also starts a job whose lane and kind have at least five
+  past runs and should end before that moment (rule a). `off` is the strict line. Each pass checks whether backfilled jobs are what holds the head;
+  if so it records `backfill_delay`, logs once, and starts no more backfill until the head is in. A rule-a job that outlives its estimate while the
+  head waits strikes its lane and kind: rule b only for the next 10 runs. Load and memory-pressure holds block everyone, as before.
+- **A stalled head**: a head that is ready but has not taken its slot within 10 s (a waiter from before an install, running the old rule) is passed
+  over; the next ready job may go until the head takes it. Logged once as `passed over`.
+- **The wrapper** the door hands back is `__cg=$(cpu-guard enter ...); __cgrc=$?; if [ "$__cgrc" -ge 128 ]; then (exit "$__cgrc"); else eval "$__cg"; fi && CMD`.
+  The old `eval "$(...)" && CMD` ran the command when the waiter was killed (SIGKILL leaves the substitution empty and `eval ""` returns 0).
+  Now the exit code of `enter` is read first: 128 or more means the waiter was killed or interrupted, so the command does not run and the code is
+  passed on. Any other code (a Python traceback is 1, a missing CLI is 127) and an empty answer let the command through, so a broken or missing
+  guard never blocks work. `enter` itself still fails open on its own errors by exiting 0. Tested in `sh`, `bash` and `zsh` (`tests/test_wrapper.py`).

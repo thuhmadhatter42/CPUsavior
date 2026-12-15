@@ -45,7 +45,7 @@ def default_config():
 
 def default_state():
     return {"version": 1, "seq": 0, "running": [], "queue": [], "cpu_idle": None, "last_admit_ts": 0,
-            "mem_avail": None, "backfill_delay": None, "meter": {"streaks": {}, "reniced": []}}
+            "mem_avail": None, "backfill_delay": None, "head_ready": None, "backfill_strikes": {}, "meter": {"streaks": {}, "reniced": []}}
 
 
 def _is_count(v):
@@ -168,6 +168,8 @@ _FIELDS = {"running": dict(_ENTRY, cores=int, pids=list), "queue": dict(_ENTRY, 
 _STATE_OPTIONAL = {
     "mem_avail": _nullable(_object_of(gb=_is_gb, at=_is_number)),
     "backfill_delay": _nullable(_object_of(head=_is_text, since=_is_number)),
+    "head_ready": _nullable(_object_of(ticket=_is_text, since=_is_number, told=lambda v: isinstance(v, bool))),
+    "backfill_strikes": _map_of(lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0),
     "meter": _object_of(streaks=_map_of(_is_number), reniced=_list_of(lambda v: isinstance(v, dict))),
 }
 
@@ -184,6 +186,11 @@ _ENTRY_OPTIONAL = {
         "host": _is_text,
         "remote": _object_of(transfer_s=_is_gb, run_s=_is_gb, peer=_is_text, cores=lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0, phase=_one_of(*REMOTE_PHASES), tmp=_nullable(_is_text), rc=_nullable(lambda v: isinstance(v, int) and not isinstance(v, bool))),
         "est_end": _nullable(_is_number),
+        "mem_at": _is_number,
+        "mem_unread": lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0,
+        "rule": _one_of("a", "b"),
+        "struck": lambda v: isinstance(v, bool),
+        "delayed_s": _is_gb,
     },
     "queue": {
         "kind": _nullable(_is_text),
