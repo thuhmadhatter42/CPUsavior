@@ -55,6 +55,7 @@ class Journey:
         self.phase = None
         self.run_done = threading.Event()
         self.abandon = threading.Event()
+        self.not_started = False
         self.remote_pid = None
         self.pidfile = home_path(self.tmp + "/" + PIDFILE)
         self.transfer_s = 0.0
@@ -119,12 +120,20 @@ class Journey:
             self.run_done.set()
             return 0
         try:
-            rc = transport.ssh_stream(self.host, self.script(argv, self.granted["remote"]["cores"]), home_path(self.tmp), abandon=self.abandon)
+            rc = self.stream(argv)
         finally:
             self.phase = "returning"
             self.run_done.set()
         self.run_s = time.time() - started
         return rc
+
+    def stream(self, argv):
+        try:
+            return transport.ssh_stream(self.host, self.script(argv, self.granted["remote"]["cores"]), home_path(self.tmp), abandon=self.abandon)
+        except transport.SetupFailed as e:
+            self.not_started = True
+            sys.stderr.write("CPU Savior: %s; %s is not rerun\n" % (e, self.ticket))
+            return 126
 
     def copy_back(self, patterns):
         if not patterns:
@@ -148,6 +157,12 @@ class Journey:
             cleanup.clean(self.name, self.host, self.tmp, grace, "mbp-" + self.ticket)
         except Exception as e:
             log.error("remote: cleanup of %s on %s failed, the job's exit code stands: %s: %s" % (self.tmp, self.name, type(e).__name__, e))
+
+    def queue_folder(self):
+        try:
+            cleanup.add(self.name, self.tmp, time.time(), None)
+        except Exception as e:
+            log.error("remote: could not queue the cleanup of %s on %s: %s: %s" % (self.tmp, self.name, type(e).__name__, e))
 
     def keep_folder(self, grace):
         sys.stderr.write("CPU Savior: the folder of %s on %s stays until %s shows the job gone; cleanup is queued\n" % (self.ticket, self.name, self.name))
@@ -184,6 +199,10 @@ def drive(j, argv, patterns):
     j.mark("running")
     say.tell("CPU Savior: %s running on %s.\n" % (j.ticket, j.name))
     rc = j.run_command(argv)
+    if j.not_started:
+        j.mark("cleaning", rc=rc)
+        j.queue_folder()
+        return rc
     if j.signum:
         code = 128 + j.signum
         if rc is None:

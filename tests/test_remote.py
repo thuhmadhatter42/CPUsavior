@@ -683,6 +683,51 @@ class OrphanedChild(StreamCase):
         self.assertNotIn(b"err", out.text())
 
 
+class SlowReader(StreamCase):
+    def gated(self):
+        gate = threading.Event()
+
+        class Gated(Recorder):
+            def write(inner, data):
+                gate.wait(60)
+                Recorder.write(inner, data)
+        return gate, Gated()
+
+    def test_a_drop_lands_at_the_gap_as_its_own_line_and_every_line_is_whole(self):
+        flag = os.path.join(self.rhome, "numbered-done")
+        gate, out = self.gated()
+        script = "awk 'BEGIN{for(i=1;i<=300000;i++) printf \"line %%06d\\n\", i}'; echo done > %s" % shlex.quote(flag)
+        result = []
+        t = threading.Thread(target=lambda: result.append(self.stream(script, out)))
+        t.start()
+        self.wait_until(lambda: os.path.exists(flag))
+        gate.set()
+        t.join(30)
+        self.assertEqual(result, [0])
+        lines = [l for l in out.text().split(b"\n") if l]
+        numbers = []
+        notes = 0
+        for l in lines:
+            if l.startswith(b"[cpu-guard: "):
+                self.assertRegex(l, rb"^\[cpu-guard: \d+ bytes of output dropped while the link was slow\]$")
+                notes += 1
+            else:
+                self.assertRegex(l, rb"^line \d{6}$")
+                numbers.append(int(l[5:]))
+        self.assertGreaterEqual(notes, 1)
+        self.assertEqual(numbers, sorted(numbers))
+        self.assertEqual(numbers[-1], 300000)
+
+    def test_the_relay_keeps_flushing_after_the_job_closed_its_pipes_and_is_still_running(self):
+        gate, out = self.gated()
+        threading.Timer(1.5, gate.set).start()
+        started = time.time()
+        rc = self.stream("head -c 3000000 /dev/zero | tr '\\0' x; exec >&- 2>&-; sleep 6; exit 3", out)
+        self.assertEqual(rc, 3)
+        self.assertLess(out.chunks[-1][0] - started, 5.0)
+        self.assertGreater(out.text().count(b"x"), 900000)
+
+
 class AbandonedStream(StreamCase):
     def test_a_job_printing_more_than_the_pipe_holds_after_abandon_still_finishes_with_its_own_code(self):
         flag = os.path.join(self.rhome, "finished")
@@ -706,6 +751,13 @@ class AbandonedStream(StreamCase):
             self.assertEqual(f.read().strip(), "0")
         with open(flag + ".exit") as f:
             self.assertEqual(f.read().strip(), "7")
+
+    def test_bytes_held_back_as_a_possible_marker_are_flushed_when_the_wait_ends(self):
+        event = threading.Event()
+        out = Recorder()
+        threading.Timer(1.5, event.set).start()
+        self.assertIsNone(self.stream("printf 'x__CPU_SAV'; sleep 4", out, event))
+        self.assertEqual(out.text(), b"x__CPU_SAV")
 
     def test_the_abandoned_ssh_is_reaped_without_a_signal(self):
         event = threading.Event()
@@ -746,13 +798,27 @@ class SlowLink(StreamCase):
         self.assertLess(out.chunks[0][0] - started, 1.0)
         self.assertEqual(out.text(), b"abcd\n")
 
-    def test_a_relay_that_cannot_set_up_never_starts_the_job(self):
-        os.makedirs(os.path.join(self.folder, cg.transport.ALIVE))
+    def test_every_kind_of_setup_failure_is_a_refusal_with_its_reason_and_the_job_never_starts(self):
         started = os.path.join(self.rhome, "started")
-        out = Recorder()
-        rc = self.stream("touch %s" % shlex.quote(started), out)
-        self.assertEqual(rc, 126)
+        script = "touch %s" % shlex.quote(started)
+        os.makedirs(os.path.join(self.folder, cg.transport.ALIVE))
+        with self.assertRaises(cg.transport.SetupFailed) as caught:
+            self.stream(script, Recorder())
+        self.assertIn("cannot write", str(caught.exception))
+        os.rmdir(os.path.join(self.folder, cg.transport.ALIVE))
+        self.folder = os.path.join(self.rhome, "no such folder")
+        with self.assertRaises(cg.transport.SetupFailed) as caught:
+            self.stream(script, Recorder())
+        self.assertIn("No such file", str(caught.exception))
+        self.folder = os.path.join(self.rhome, "job folder")
+        real = cg.transport.stream_command
+        cg.transport.stream_command = lambda *a: real(*a).replace("/usr/bin/perl", "/nonexistent/perl")
+        self.addCleanup(setattr, cg.transport, "stream_command", real)
+        with self.assertRaises(cg.transport.SetupFailed) as caught:
+            self.stream(script, Recorder())
+        self.assertIn("could not start the job on fakehost", str(caught.exception))
         self.assertFalse(os.path.exists(started))
+        self.assertIn("could not start the job on fakehost", self.log_text())
 
     def test_the_relay_source_is_not_on_the_command_line(self):
         out = Recorder()
@@ -763,9 +829,50 @@ class SlowLink(StreamCase):
                 Recorder.write(inner, data)
                 if not seen:
                     seen.append(subprocess.run(["/bin/ps", "-ax", "-o", "command="], capture_output=True, text=True).stdout)
+        nonce = "0123456789abcdef01234567"
+        real = cg.transport.new_nonce
+        cg.transport.new_nonce = lambda: nonce
+        self.addCleanup(setattr, cg.transport, "new_nonce", real)
         self.stream("echo up; sleep 1", Watch())
         self.assertNotIn("use strict", seen[0])
+        self.assertNotIn(nonce, seen[0])
         self.assertIn(cg.transport.RELAY_FILE, seen[0])
+
+    def test_the_relay_ignores_every_catchable_signal_and_the_job_finishes_with_its_own_code(self):
+        flag = os.path.join(self.rhome, "go")
+        result = []
+        t = threading.Thread(target=lambda: result.append(self.stream("while [ ! -e %s ]; do sleep 0.1; done; exit 7" % shlex.quote(flag), Recorder())))
+        t.start()
+        alive = os.path.join(self.folder, cg.transport.ALIVE)
+        self.wait_until(lambda: os.path.exists(alive) and open(alive).read().count("\n") >= 2)
+        relay = int(open(alive).read().split()[0])
+        for name in ("TERM", "HUP", "INT", "QUIT", "USR1", "USR2", "ALRM", "TSTP", "TTIN", "TTOU"):
+            os.kill(relay, getattr(signal, "SIG" + name))
+            time.sleep(0.1)
+        self.assertTrue(self.alive(relay))
+        self.assertTrue(t.is_alive())
+        open(flag, "w").close()
+        t.join(20)
+        self.assertEqual(result, [7])
+
+    def test_interrupted_reads_and_writes_lose_no_bytes(self):
+        out = Recorder()
+        result = []
+        script = "i=0; while [ $i -lt 40 ]; do head -c 20000 /dev/zero | tr '\\0' x; sleep 0.05; i=$((i+1)); done"
+        t = threading.Thread(target=lambda: result.append(self.stream(script, out)))
+        t.start()
+        alive = os.path.join(self.folder, cg.transport.ALIVE)
+        self.wait_until(lambda: os.path.exists(alive) and open(alive).read().count("\n") >= 2)
+        relay = int(open(alive).read().split()[0])
+        while t.is_alive():
+            try:
+                os.kill(relay, signal.SIGCONT)
+            except ProcessLookupError:
+                break
+            time.sleep(0.003)
+        t.join(20)
+        self.assertEqual(result, [0])
+        self.assertEqual(out.text().count(b"x"), 800000)
 
 
 class OutputNeverHoldsTheFolder(StreamCase):
@@ -791,15 +898,22 @@ class OutputNeverHoldsTheFolder(StreamCase):
 
 
 class LeftoverProcess(StreamCase):
-    def test_a_leftover_process_gets_its_own_reason_logged_once_and_shown_in_status(self):
-        tmp = "Downloads/repo temp/t-9-mbp"
+    def start_leftover(self, tmp):
         self.folder = os.path.join(self.rhome, tmp)
         os.makedirs(self.folder)
-        t = threading.Thread(target=lambda: self.stream("echo $$ > %s; sleep 8" % shlex.quote(os.path.join(self.rhome, "job.pid")), Recorder()))
-        t.start()
-        self.wait_until(lambda: os.path.exists(os.path.join(self.rhome, "job.pid")))
+        script = "sleep 40 & echo $! > %s; echo gone" % shlex.quote(os.path.join(self.rhome, "child.pid"))
+        self.stream(script, Recorder())
+        child = self.pid_in("child.pid")
+        self.addCleanup(self.reap, child)
+        return child
+
+    def test_a_leftover_process_waits_out_the_settle_time_then_gets_its_own_reason_logged_once_and_shown_in_status(self):
+        tmp = "Downloads/repo temp/t-9-mbp"
+        child = self.start_leftover(tmp)
         self.ok("link", "refresh", "sofia")
         self.assertFalse(cg.cleanup.clean("sofia", "fakehost", tmp, 0.0, "mbp-t-9"))
+        self.assertNotIn("folder kept: leftover", self.log_text())
+        time.sleep(cg.cleanup.SETTLE_S + 1.5)
         cg.cleanup.retry("sofia", "fakehost")
         cg.cleanup.retry("sofia", "fakehost")
         self.assertTrue(os.path.isdir(self.folder))
@@ -809,9 +923,38 @@ class LeftoverProcess(StreamCase):
         row = json.loads(self.cli("status", "--json").stdout)["cleanup_aged"][0]
         self.assertEqual(row["tmp"], tmp)
         self.assertIn("leftover process", row["note"])
-        t.join()
+        self.assertTrue(self.alive(child))
+        self.reap(child)
         self.wait_until(lambda: cg.cleanup.retry("sofia", "fakehost") == 1)
         self.assertFalse(os.path.exists(self.folder))
+
+    def test_the_last_known_reason_stays_while_the_peer_cannot_be_asked(self):
+        tmp = "Downloads/repo temp/t-7-mbp"
+        self.ok("link", "refresh", "sofia")
+        cg.cleanup.write("sofia", [{"tmp": tmp, "since_ts": time.time(), "not_before": 0, "leftover": "4242"}])
+        open(os.path.join(self.rhome, "unreachable"), "w").close()
+        cg.cleanup.retry("sofia", "fakehost")
+        self.assertEqual(cg.cleanup.read("sofia")[0]["leftover"], "4242")
+        os.unlink(os.path.join(self.rhome, "unreachable"))
+        os.makedirs(os.path.join(self.rhome, tmp))
+        cg.cleanup.write("sofia", [{"tmp": tmp, "since_ts": time.time(), "not_before": 0, "leftover": "4242"}])
+        cg.peers.write("sofia", dict(cg.peers.read("sofia"), trash="/nonexistent/trash"))
+        cg.cleanup.retry("sofia", "fakehost")
+        self.assertNotIn("leftover", cg.cleanup.read("sofia")[0])
+
+    def test_a_relay_still_alive_within_the_settle_time_is_running_not_a_leftover(self):
+        tmp = "Downloads/repo temp/t-6-mbp"
+        folder = os.path.join(self.rhome, tmp)
+        os.makedirs(folder)
+        peer = {"trash": os.path.join(self.rhome, "fakebin", "trash")}
+        started = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(os.getpid())], capture_output=True, text=True).stdout.strip()
+        alive = os.path.join(folder, cg.transport.ALIVE)
+        for ago, leftover in ((1, False), (60, True)):
+            with open(alive, "w") as f:
+                f.write("%d\n%s\ndone %d\n" % (os.getpid(), started, time.time() - ago))
+            with self.assertRaises(cg.cleanup.Held) as held:
+                cg.cleanup.trash_folder("fakehost", peer, tmp)
+            self.assertEqual(held.exception.leftover, leftover)
 
     def test_a_reused_pid_with_another_start_time_does_not_hold_a_folder(self):
         tmp = "Downloads/repo temp/t-8-mbp"
@@ -829,6 +972,19 @@ class LeftoverProcess(StreamCase):
             f.write("%d\n%s\n" % (os.getpid(), started))
         with self.assertRaises(cg.cleanup.Held):
             cg.cleanup.trash_folder("fakehost", peer, tmp)
+
+
+class NeverStarted(PeerCase):
+    def test_a_job_whose_relay_cannot_start_ends_126_with_the_reason_and_its_folder_is_queued(self):
+        open(os.path.join(self.rhome, "no-perl"), "w").close()
+        self.hog()
+        r = self.job()
+        self.assertEqual(r.returncode, 126, (r.stdout, r.stderr))
+        self.assertIn("could not start the job on fakehost", r.stderr)
+        self.assertIn("could not start the job on fakehost", self.log_text())
+        self.assertEqual(self.status()["cleanup_pending"], 1)
+        self.assertEqual(len(self.remote_temp()), 1)
+        self.assertNotIn("lost the connection", r.stderr)
 
 
 class PerlMissing(PeerCase):

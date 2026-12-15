@@ -12,10 +12,18 @@ AGED_S = 24 * 3600.0
 ITEM_KEYS = ("tmp", "since_ts", "not_before")
 
 
+SETTLE_S = 5
+
+
 class Held(errors.GuardError):
-    def __init__(self, pid):
-        errors.GuardError.__init__(self, "a leftover process %s of the job is still running" % pid)
+    def __init__(self, pid, leftover):
+        errors.GuardError.__init__(self, "process %s of the job is still running" % pid)
         self.pid = pid
+        self.leftover = leftover
+
+
+class Unknown(errors.GuardError):
+    pass
 
 
 def path_of(name):
@@ -146,13 +154,19 @@ def trash_folder(host, peer, tmp):
     safe_folder(tmp)
     quoted = "\"$HOME\"/" + shlex.quote(tmp)
     alive = quoted + "/" + transport.ALIVE
-    script = ("[ ! -e %s ] || { a=%s; if [ -s \"$a\" ]; then p=$(sed -n 1p \"$a\"); s=$(sed -n 2p \"$a\"); "
-              "n=$(ps -o lstart= -p \"$p\" 2>/dev/null | sed 's/^ *//; s/ *$//'); "
-              "if [ -n \"$p\" ] && [ \"$n\" = \"$s\" ]; then echo \"leftover $p\"; exit 0; fi; fi; %s %s; }; [ ! -e %s ]"
-              % (quoted, alive, shlex.quote(peer["trash"]), quoted, quoted))
+    script = (
+        "[ ! -e %(q)s ] || { a=%(a)s; if [ -s \"$a\" ]; then p=$(sed -n 1p \"$a\"); s=$(sed -n 2p \"$a\"); "
+        "live() { [ -n \"$p\" ] && [ \"$(ps -o lstart= -p \"$p\" 2>/dev/null | sed 's/^ *//; s/ *$//')\" = \"$s\" ]; }; "
+        "i=0; while live && [ -n \"$(sed -n 3p \"$a\")\" ] && [ $i -lt 10 ]; do sleep 0.1; i=$((i+1)); done; "
+        "if live; then d=$(sed -n 3p \"$a\" | sed 's/^done //'); "
+        "if [ -n \"$d\" ] && [ $(( $(date +%%s) - d )) -ge %(settle)d ]; then echo \"leftover $p\"; else echo \"running $p\"; fi; exit 0; fi; fi; "
+        "%(trash)s %(q)s; }; [ ! -e %(q)s ]"
+        % {"q": quoted, "a": alive, "trash": shlex.quote(peer["trash"]), "settle": SETTLE_S})
     rc, text = transport.ssh_capture(host, script)
-    if rc == 0 and text.startswith("leftover "):
-        raise Held(text.split()[1])
+    if rc is None:
+        raise Unknown("could not ask %s about %s" % (host, tmp))
+    if rc == 0 and (text.startswith("leftover ") or text.startswith("running ")):
+        raise Held(text.split()[1], text.startswith("leftover "))
     return rc == 0
 
 
@@ -166,8 +180,10 @@ def clean(name, host, tmp, grace=0.0, who=None):
             log.info("cleanup done on %s: %s" % (name, tmp))
             return True
     except Held as held:
-        add(name, tmp, time.time() + grace, who, leftover=held.pid)
+        add(name, tmp, time.time() + grace, who, leftover=held.pid if held.leftover else None)
         return False
+    except Unknown:
+        pass
     add(name, tmp, time.time() + grace, who)
     return False
 
@@ -193,15 +209,18 @@ def retry(name, host):
         due = [i for i in due if i.get("who") not in running]
     gone = []
     held = {}
+    proven = set()
     for item in due:
         try:
             done = trash_folder(host, peer, item["tmp"])
         except Held as h:
-            held[item["tmp"]] = h.pid
+            if h.leftover:
+                held[item["tmp"]] = h.pid
             continue
         except errors.GuardError as e:
             log.error("cleanup retry on %s: %s" % (name, e))
             continue
+        proven.add(item["tmp"])
         if done:
             gone.append(item["tmp"])
             log.info("cleanup retry done on %s: %s" % (name, item["tmp"]))
@@ -211,7 +230,7 @@ def retry(name, host):
             for i in items:
                 if i["tmp"] in held:
                     set_leftover(i, held[i["tmp"]], name)
-                elif i.get("leftover") and i["tmp"] in [d["tmp"] for d in due]:
+                elif i.get("leftover") and i["tmp"] in proven:
                     set_leftover(i, None, name)
             write(name, items)
     return len(gone)

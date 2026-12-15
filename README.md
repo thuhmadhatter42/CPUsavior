@@ -176,6 +176,7 @@ has not admitted the job for 15 s, `offload.candidates` (`peers.refresh`, `quali
 (`admission.peer_blocked_by` = the peer's own gates through `blocked_by`, `cap.blocked_by` = the hard cap) -> a running entry with `host` and
 `remote` -> `remote.execute` (`transport.push` -> `transport.ssh_stream` -> `transport.pull` -> `cleanup.clean`; the sentinel is the only exit
 code believed) -> `slots.drop_ticket`. `link refresh` -> `peers.refresh` + `cleanup.retry`.
+The relay that runs a job on the peer ignores every catchable signal; only an outside SIGKILL can stop it, and then the job sees a closed pipe like any killed reader.
 By hand: `cmd/adopt` -> `slots.running_entry` (adopted). Views: `cmd/status` -> `status.snapshot` (`STATUS_PARTS` over one `inputs`:
 `machine.cpu_reading`, `memory_reading`, `slots.reap`, `smooth_idle`, `free_cores`, `wait_reasons`; `usage.job_cores_used` reads `ps` once
 for each running job's real use) -> JSON / `status.render`. `status`, `procs`, `store` and the schemas in `docs/` are frozen first

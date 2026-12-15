@@ -16,7 +16,11 @@ if os.path.exists(os.path.join(home, "unreachable")):
     sys.stderr.write("ssh: connect to host %s port 22: Operation timed out\n" % host)
     sys.exit(255)
 env = dict(os.environ, HOME=home, PATH=os.path.join(home, "fakebin") + os.pathsep + os.environ["PATH"])
-child = subprocess.Popen(["/bin/sh", "-c", cmd], env=env, stdin=sys.stdin.buffer, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL if os.path.exists(os.path.join(home, "cut-early")) else None, start_new_session=True)
+stdin_data = sys.stdin.buffer.read()
+running = "run --lane" in cmd
+if running and os.path.exists(os.path.join(home, "no-perl")):
+    cmd = cmd.replace("/usr/bin/perl", "/nonexistent/perl")
+child = subprocess.Popen(["/bin/sh", "-c", cmd], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL if os.path.exists(os.path.join(home, "cut-early")) else None, start_new_session=True)
 def forward(signum, frame):
     open(os.path.join(home, "ssh-signalled"), "w").close()
     try:
@@ -24,12 +28,13 @@ def forward(signum, frame):
     except Exception:
         pass
     os._exit(255)
+child.stdin.write(stdin_data)
+child.stdin.close()
 for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
     signal.signal(s, forward)
 import re
-found = re.search(r"__CPU_SAVIOR_RC_([0-9a-f]+)=", cmd) or re.search(r"\b([0-9a-f]{24})\b", cmd)
+found = re.search(r"__CPU_SAVIOR_RC_([0-9a-f]+)=", cmd) or re.search(r'my \$nonce = "([0-9a-f]+)"', stdin_data.decode("utf-8", "replace"))
 real = ("__CPU_SAVIOR_RC_" + found.group(1)).encode() if found else None
-running = "run --lane" in cmd
 drop = os.path.exists(os.path.join(home, "drop-sentinel")) and running
 cut = os.path.exists(os.path.join(home, "drop-connection")) and running
 dies = os.path.exists(os.path.join(home, "ssh-dies")) and running
