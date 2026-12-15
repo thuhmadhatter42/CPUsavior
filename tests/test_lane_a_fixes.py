@@ -1,7 +1,6 @@
 import fcntl
 import json
 import os
-import shlex
 import signal
 import subprocess
 import time
@@ -204,16 +203,32 @@ class Cause(GuardCase):
                 self.assertEqual(rows[-1]["cause"], want, (shell, sig))
                 self.assertEqual(self.status()["running"], [], (shell, sig))
 
-    def test_every_trap_disarms_all_the_traps_before_it_leaves(self):
-        h = self.holder()
-        r = self.cli("enter", "--lane", "A", "--holder", str(h.pid), "--cores", "1")
-        traps = [line for line in r.stdout.splitlines() if line.startswith("trap ")]
-        self.assertEqual(len(traps), 4, r.stdout)
-        for line in traps:
-            body = shlex.split(line)[1]
-            self.assertIn("trap - EXIT TERM INT HUP;", body, line)
-            self.assertLess(body.index("trap - EXIT TERM INT HUP;"), body.index(" leave "), line)
-            self.assertEqual(body.count(" leave "), 1, line)
+    def test_a_signal_after_exit_calls_leave_exactly_once(self):
+        counter = os.path.join(self.home, "leave-calls")
+        wrapper = os.path.join(self.home, "slow-leave")
+        with open(wrapper, "w") as f:
+            f.write('#!/bin/sh\necho call >> "%s"\nsleep 1\nexec "%s" "%s" "$@"\n' % (counter, helpers.PY, helpers.CLI))
+        os.chmod(wrapper, 0o755)
+        for shell in ("/bin/sh", "/bin/bash", "/bin/zsh"):
+            if os.path.exists(counter):
+                os.remove(counter)
+            enter = '%s %s enter --holder $$ --lane A --cores 1 | sed "s|%s|%s|g"' % (helpers.PY, helpers.CLI, helpers.CLI, wrapper)
+            p = subprocess.Popen([shell, "-c", 'eval "$(%s)"; echo ready; read x; exit 3' % enter], env=self.env, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.procs.append(p)
+            self.assertEqual(p.stdout.readline().strip(), "ready")
+            p.stdin.write("\n")
+            p.stdin.flush()
+            time.sleep(0.5)
+            try:
+                os.kill(p.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            p.wait(timeout=15)
+            time.sleep(4.0)
+            with open(counter) as f:
+                self.assertEqual(f.read().split(), ["call"], shell)
+            self.assertEqual(self.status()["running"], [], shell)
 
     def shell_in_line(self, shell, after):
         enter = "%s enter --holder $$ --lane A --cores 1" % os.path.join(ROOT, "bin", "cpu-guard")
