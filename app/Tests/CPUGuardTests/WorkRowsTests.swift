@@ -154,4 +154,14 @@ final class WorkRowsTests: XCTestCase {
         let s = try GuardStatus.decode(Data(json.utf8))
         XCTAssertEqual(try XCTUnwrap(s.queue.first).why, "memory pressure")
     }
+
+    func testStepperClampsAnEngineValueAboveItsRange() {
+        let range = 25...75
+        XCTAssertEqual(CoreStepper.shown(100, in: range), 75)
+        XCTAssertEqual(CoreStepper.stepped(100, in: range, by: -5), 70)
+        XCTAssertEqual(CoreStepper.stepped(100, in: range, by: 5), 75)
+        XCTAssertEqual(CoreStepper.shown(10, in: range), 25)
+        XCTAssertEqual(CoreStepper.stepped(10, in: range, by: 5), 30)
+        XCTAssertEqual(CoreStepper.stepped(50, in: range, by: -5), 45)
+    }
 }
