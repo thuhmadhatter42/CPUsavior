@@ -110,4 +110,96 @@ final class MachineStatsTests: XCTestCase {
         XCTAssertGreaterThan(mem.used, 0)
         XCTAssertFalse(m.summary.contains { $0.contains("failing") }, m.summary.joined(separator: "\n"))
     }
+
+    private func mem(pressure: MemoryPressure = .normal, swapUsed: UInt64, swapping: Bool) -> MemoryStats {
+        MemoryStats.make(vm: VMCounts(wired: 10, internalPages: 10), pageSize: 4096, total: 100 * 4096, swapUsed: swapUsed,
+                         swapTotal: swapUsed == 0 ? 0 : 4 << 30, pressure: pressure, flow: nil, swappingNow: swapping)
+    }
+
+    func testSwapFlowIsPagesMovedPerSecondInBytes() throws {
+        let a = VMCounts(swapins: 100, swapouts: 50)
+        let b = VMCounts(swapins: 112, swapouts: 50)
+        let f = try XCTUnwrap(SwapFlow.between(a, b, seconds: 2, pageSize: 16384))
+        XCTAssertEqual(f.inPerSecond, 12.0 * 16384 / 2, accuracy: 1e-9)
+        XCTAssertEqual(f.outPerSecond, 0)
+    }
+
+    func testSwapFlowRefusesBackwardsCountersAndNoElapsedTime() {
+        let a = VMCounts(swapins: 100, swapouts: 50)
+        XCTAssertNil(SwapFlow.between(a, VMCounts(swapins: 99, swapouts: 50), seconds: 1, pageSize: 4096))
+        XCTAssertNil(SwapFlow.between(a, VMCounts(swapins: 100, swapouts: 49), seconds: 1, pageSize: 4096))
+        XCTAssertNil(SwapFlow.between(a, a, seconds: 0, pageSize: 4096))
+    }
+
+    private let t0 = Date(timeIntervalSince1970: 1_000_000)
+    private let page = SwapFlow(inPerSecond: 0, outPerSecond: 16384.0 / 2)
+
+    func testOneStrayPageIsNotSwapping() {
+        var w = SwapWindow()
+        w.push(page, seconds: 2, at: t0)
+        XCTAssertFalse(w.swappingOut(now: t0))
+    }
+
+    func testSustainedOneMegabytePerSecondIsSwapping() {
+        var w = SwapWindow()
+        for i in 1...5 { w.push(SwapFlow(inPerSecond: 0, outPerSecond: 1_048_576), seconds: 2, at: t0.addingTimeInterval(Double(i) * 2)) }
+        XCTAssertTrue(w.swappingOut(now: t0.addingTimeInterval(10)))
+    }
+
+    func testABurstFadesAfterTheTimeWindowWhateverTheRefreshSetting() {
+        var w = SwapWindow()
+        w.push(SwapFlow(inPerSecond: 0, outPerSecond: 20 * 1_048_576), seconds: 5, at: t0)
+        XCTAssertTrue(w.swappingOut(now: t0.addingTimeInterval(5)))
+        w.push(SwapFlow(inPerSecond: 0, outPerSecond: 0), seconds: 5, at: t0.addingTimeInterval(5))
+        w.push(SwapFlow(inPerSecond: 0, outPerSecond: 0), seconds: 5, at: t0.addingTimeInterval(10))
+        XCTAssertFalse(w.swappingOut(now: t0.addingTimeInterval(10.5)), "a 5 s refresh keeps nothing older than 10 s")
+        XCTAssertEqual(w.entries.count, 2)
+    }
+
+    func testClearingTheWindowDropsStaleSwapping() {
+        var w = SwapWindow()
+        w.push(SwapFlow(inPerSecond: 0, outPerSecond: 8 * 1_048_576), seconds: 2, at: t0)
+        XCTAssertTrue(w.swappingOut(now: t0))
+        w.clear()
+        XCTAssertFalse(w.swappingOut(now: t0))
+    }
+
+    func testStillSwapIsGreyActiveSwapIsWarnCriticalIsAlarm() {
+        let still = mem(swapUsed: 2709 << 20, swapping: false)
+        XCTAssertEqual(still.state, .leftover)
+        XCTAssertEqual(RingTint.level(still.state), .calm)
+        XCTAssertEqual(MemoryNote.line(still), "swap 2.6G")
+        XCTAssertEqual(MemoryNote.color(still.state), Look.dim)
+
+        let live = mem(swapUsed: 2709 << 20, swapping: true)
+        XCTAssertEqual(live.state, .swapping)
+        XCTAssertEqual(RingTint.level(live.state), .busy)
+        XCTAssertEqual(MemoryNote.line(live), "swapping")
+        XCTAssertEqual(MemoryNote.color(live.state), Look.warn)
+
+        let crit = mem(pressure: .critical, swapUsed: 2709 << 20, swapping: true)
+        XCTAssertEqual(crit.state, .critical)
+        XCTAssertEqual(RingTint.level(crit.state), .high)
+        XCTAssertEqual(MemoryNote.color(crit.state), Look.alarm)
+    }
+
+    func testPressureWarnWithoutSwapAndNoSwapAtAll() {
+        XCTAssertEqual(mem(pressure: .warn, swapUsed: 0, swapping: false).state, .strained)
+        let none = mem(swapUsed: 0, swapping: false)
+        XCTAssertEqual(none.state, .calm)
+        XCTAssertNil(MemoryNote.line(none))
+    }
+
+    func testReadersReturnSwapAndPressureOnThisMac() throws {
+        _ = try MachineReader.vm().get()
+        let swap = try MachineReader.swap().get()
+        XCTAssertLessThanOrEqual(swap.used, swap.total)
+        _ = try MachineReader.pressure().get()
+    }
+
+    func testUnknownPressureIsNamedNotGuessed() {
+        XCTAssertNil(MemoryPressure(rawValue: 0))
+        XCTAssertNil(MemoryPressure(rawValue: 3))
+        XCTAssertEqual(MachineError.unknownPressure(0).description, "kern.memorystatus_vm_pressure_level is 0, not 1, 2 or 4")
+    }
 }
