@@ -66,7 +66,7 @@ def mem_update(entry, sample, now):
 
 
 def measure(state, now):
-    todo = [r for r in state["running"] if due(r, now)]
+    todo = [r for r in state["running"] if not r.get("remote") and due(r, now)]
     if not todo:
         return False
     try:

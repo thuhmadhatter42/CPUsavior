@@ -17,7 +17,8 @@ def add(subparsers):
     ls.add_argument("--priority", choices=lanes.PRIORITIES, help="high, normal or low")
     ls.add_argument("--door", choices=lanes.DOORS, help="closed = jobs wait")
     ls.add_argument("--mem", type=argtypes.mem_arg, metavar="GB", help="RAM per job in GB, or auto (takes effect with the RAM feature in 0.2.0)")
-    ls.add_argument("--sofia", choices=lanes.SOFIA_MODES, help="auto, yes or no: may this lane's jobs run on Sofia (takes effect with the Sofia feature in 0.2.0)")
+    ls.add_argument("--sofia", choices=lanes.SOFIA_MODES, help="auto, yes or no: may this lane's jobs run on Sofia")
+    ls.add_argument("--offload", choices=lanes.OFFLOAD_MODES, help="What may go to a linked Mac: off, tests (default) or all (tests and builds)")
     lr = lsub.add_parser("rm", help="Remove a lane", description="Remove a lane. It comes back with defaults on its next job.")
     lr.add_argument("name", help="Lane name")
 
@@ -44,6 +45,8 @@ def run(args, tail):
             lane["door"] = args.door
         if args.mem is not None:
             lane["mem_gb"] = None if args.mem == "auto" else args.mem
+        if args.offload is not None:
+            lane["offload"] = args.offload
         if args.sofia is not None:
             lane["sofia"] = args.sofia
         store.atomic_write(home.path_of("config.json"), config)

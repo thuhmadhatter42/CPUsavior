@@ -9,9 +9,9 @@ from cpuguard import errors, home, knobs, lanes, log
 
 
 @contextlib.contextmanager
-def locked(timeout=10.0):
-    os.makedirs(home.guard_home(), exist_ok=True)
-    fd = os.open(home.path_of("lock"), os.O_RDWR | os.O_CREAT, 0o644)
+def locked(timeout=10.0, name="lock"):
+    os.makedirs(os.path.dirname(home.path_of(name)), exist_ok=True)
+    fd = os.open(home.path_of(name), os.O_RDWR | os.O_CREAT, 0o644)
     try:
         deadline = time.time() + timeout
         while True:
@@ -22,7 +22,7 @@ def locked(timeout=10.0):
                 if e.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
                     raise
                 if time.time() > deadline:
-                    raise errors.GuardError("lock busy for %.0fs" % timeout)
+                    raise errors.GuardError("%s busy for %.0fs" % (name, timeout))
                 time.sleep(0.02)
         yield
     finally:
@@ -196,6 +196,7 @@ _ENTRY_OPTIONAL = {
         "delayed_s": _is_gb,
     },
     "queue": {
+        "offload": _is_text,
         "kind": _nullable(_is_text),
         "mem_asked": _nullable(lambda v: _is_number(v) and v > 0),
         "route": _one_of(*ROUTES),
@@ -233,7 +234,7 @@ def _check_state(s):
                 if key in e and not ok(e[key]):
                     raise ValueError("%s entry %s: %s %r" % (part, e["ticket"], key, e[key]))
             pids = e["pids"] if part == "running" else [e["holder"], e["waiter"]]
-            if not pids or not all(is_pid(p) for p in pids) or (part == "running" and e["cores"] < 1):
+            if not pids or not all(is_pid(p) for p in pids) or (part == "running" and e["cores"] < (0 if e.get("remote") else 1)):
                 raise ValueError("%s entry %s: pids/cores" % (part, e["ticket"]))
     return s
 

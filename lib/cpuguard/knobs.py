@@ -1,3 +1,5 @@
+import os
+
 from cpuguard import errors, machine
 
 
@@ -19,6 +21,34 @@ BACKFILL_DEFAULT = "safe"
 RENICE_DEFAULT = {"mode": "on", "cores": 0.8, "after_s": 60}
 LINK_CAP_MAX = 75
 LINK_DEFAULT = {"enabled": True, "default": True, "cap_pct": LINK_CAP_MAX}
+LINK_OFFERS = ("tests", "all")
+OFFLOAD_AFTER_S = 15.0
+OFFLOAD_MAX_MB = 500
+PEER_TTL_S = 15.0
+PEER_DISK_MARGIN_GB = 5.0
+CLEANUP_GRACE_S = 20.0
+
+
+def env_number(name, default):
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        raise errors.GuardError("%s=%r is not a number" % (name, raw))
+
+
+def offload_after_s():
+    return env_number("CPU_GUARD_OFFLOAD_AFTER", OFFLOAD_AFTER_S)
+
+
+def cleanup_grace_s():
+    return env_number("CPU_GUARD_CLEANUP_GRACE", CLEANUP_GRACE_S)
+
+
+def link_settings(config):
+    return dict(LINK_DEFAULT, **config.get("link", {}))
 
 
 def ceiling_factor(config):

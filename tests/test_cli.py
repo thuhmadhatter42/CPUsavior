@@ -37,8 +37,8 @@ class Surface(GuardCase):
         out = self.cli("--help").stdout
         for sub in ("enter", "leave", "run", "status", "lane", "pool", "procs", "rule", "adopt"):
             self.assertIn(sub, out)
-        sub_lines = [l for l in out.splitlines() if re.match(r"^    (enter|leave|run|status|lane|pool|procs|rule|adopt) ", l)]
-        self.assertEqual(len(sub_lines), 9)
+        sub_lines = [l for l in out.splitlines() if re.match(r"^    (enter|leave|run|status|lane|pool|procs|rule|adopt|link) ", l)]
+        self.assertEqual(len(sub_lines), 10)
         for l in sub_lines:
             self.assertLessEqual(len(l.split(None, 1)[1].strip()), 60, l)
 
@@ -71,7 +71,7 @@ class Surface(GuardCase):
         self.assertEqual((s["running"][0]["starting"], s["cores_starting"], s["ramp_s"], s["ceiling"]), (True, 3, 30, int(2.0 * s["pool"])))
         self.assertEqual((s["cores_busy"], s["cpu_idle_smoothed"]), (9.5, 5.0))
         self.assertIsInstance(s["running"][0]["cores_used"], float)
-        self.assertEqual(s["lanes"][0], {"name": "Jtools", "cores": 3, "priority": "high", "door": "open", "mem_gb": None, "running": 1, "waiting": 1})
+        self.assertEqual(s["lanes"][0], {"name": "Jtools", "cores": 3, "priority": "high", "door": "open", "mem_gb": None, "offload": "tests", "sofia": "auto", "running": 1, "waiting": 1})
         w.terminate()
         w.wait()
 

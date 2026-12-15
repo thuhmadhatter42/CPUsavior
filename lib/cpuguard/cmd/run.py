@@ -5,7 +5,7 @@ import signal
 import subprocess
 import sys
 
-from cpuguard import errors, grants, home, jobserver, keeper, lanes, log, slots, store
+from cpuguard import errors, grants, home, jobserver, keeper, lanes, log, offload, remote, slots, store
 from cpuguard.cmd import jobargs
 
 
@@ -18,6 +18,8 @@ def add(subparsers):
                               description="Wait for a slot, run the command, pass its exit code on. Usage: run [--lane L] -- CMD ...")
     jobargs.add_identity(r)
     jobargs.add_size(r)
+    jobargs.add_sofia(r)
+    r.add_argument("--return", dest="returns", action="append", default=[], metavar="PATH", help="With --sofia: a file or glob in the repo to copy back from Sofia (repeatable)")
 
 
 def rewrite_argv(argv, jobs):
@@ -47,12 +49,23 @@ def rewrite_argv(argv, jobs):
     return out
 
 
-def acquire_slot(args, argv):
+def assess_job(args, argv):
+    if os.environ.get("CPU_GUARD_HELD") == "1":
+        return None
+    remote.check_returns(args.returns)
+    try:
+        return offload.assess(store.load_config(), lanes.resolve_lane(args.lane), argv, os.getcwd(), args.sofia, args.returns)
+    except Exception as e:
+        log.error("run: Sofia check failed, staying local: %s: %s" % (type(e).__name__, e))
+        return None
+
+
+def acquire_slot(args, argv, assessment):
     if os.environ.get("CPU_GUARD_HELD") == "1":
         return None
     slots.install_signal_raiser()
     try:
-        return slots.acquire(lanes.resolve_lane(args.lane), args.who or "", args.label or " ".join(argv), os.getpid(), args.cores, args.resume_ticket, args.mem, args.kind)
+        return slots.acquire(lanes.resolve_lane(args.lane), args.who or "", args.label or " ".join(argv), os.getpid(), args.cores, args.resume_ticket, args.mem, args.kind, assessment)
     except errors.Interrupted:
         raise
     except BaseException as e:
@@ -61,6 +74,19 @@ def acquire_slot(args, argv):
 
 
 def spawn_and_wait(cmd, env, started=None):
+    early = []
+    child = None
+
+    def forward(signum, frame):
+        if child is None:
+            early.append(signum)
+            return
+        try:
+            child.send_signal(signum)
+        except Exception:
+            pass
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, forward)
     try:
         child = subprocess.Popen(cmd, env=env)
     except FileNotFoundError:
@@ -69,16 +95,10 @@ def spawn_and_wait(cmd, env, started=None):
     except PermissionError:
         sys.stderr.write("cpu-guard run: %s: permission denied\n" % cmd[0])
         return 126
+    for signum in early:
+        forward(signum, None)
     if started is not None:
         started(child.pid)
-
-    def forward(signum, frame):
-        try:
-            child.send_signal(signum)
-        except Exception:
-            pass
-    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(s, forward)
     rc = child.wait()
     return rc if rc >= 0 else 128 + (-rc)
 
@@ -134,6 +154,19 @@ def execute_nested(args, argv, fifo):
         return 128 + e.signum
 
 
+def execute_remote(granted, args, argv, assessment):
+    try:
+        return remote.execute(granted, argv, assessment, lanes.resolve_lane(args.lane), args.label or " ".join(argv), args.returns)
+    except remote.NotStarted as e:
+        sys.stderr.write("CPU Savior: %s; waiting for a slot on this Mac instead.\n" % e)
+        log.error("run: %s; running locally" % e)
+        slots.drop_ticket(granted["ticket"])
+        local = offload.stay("copy to %s failed" % granted["remote"]["peer"], "no")
+        return execute_local(acquire_slot(args, argv, local), argv)
+    finally:
+        slots.drop_ticket(granted["ticket"])
+
+
 def run(args, tail):
     if tail is None:
         sys.stderr.write("cpu-guard run: put the command after --\n")
@@ -144,7 +177,13 @@ def run(args, tail):
     if os.environ.get("CPU_GUARD_HELD") == "1" and os.environ.get("CPU_GUARD_JOBSERVER"):
         return execute_nested(args, tail, jobserver.parse_auth(os.environ["CPU_GUARD_JOBSERVER"]))
     try:
-        granted = acquire_slot(args, tail)
+        assessment = assess_job(args, tail)
+        granted = acquire_slot(args, tail, assessment)
     except errors.Interrupted as e:
         return 128 + e.signum
+    except errors.GuardError as e:
+        sys.stderr.write("cpu-guard run: %s\n" % e)
+        return 2
+    if granted is not None and granted.get("remote"):
+        return execute_remote(granted, args, tail, assessment)
     return execute_local(granted, tail)

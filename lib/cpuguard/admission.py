@@ -72,16 +72,16 @@ def view(config, state, readings, now):
         avail_now = smooth_mem(state, avail, now)
         reserve = knobs.mem_reserve_gb(config)
         total = machine.ram_gb()
-        free = avail_now - reserve - sum(headroom(r) for r in state["running"])
+        free = avail_now - reserve - sum(headroom(r) for r in local_running(state))
         learned = history.learned_mem(readings.get("history", []))
     return View(pool=pool, booked=booked(state), ceiling=ceiling(config, pool), cores_free=free_cores(config, state, idle, now), idle=idle,
-                running=len(state["running"]), busy=machine.cpu_busy(readings["cpu"]), level=readings["level"], mem_free_gb=free,
+                running=len(local_running(state)), busy=machine.cpu_busy(readings["cpu"]), level=readings["level"], mem_free_gb=free,
                 mem_avail_gb=avail_now, mem_reserve_gb=reserve, mem_total_gb=total, learned=learned)
 
 
 def mem_need(config, entry, cores, mem):
     asked = entry.get("mem_asked")
-    lane_gb = lanes.lane_mem(config, entry["lane"])
+    lane_gb = lanes.lane_option(config, entry["lane"], "mem_gb")
     learned = mem.learned.get(history.key_of(entry["lane"], entry.get("kind")))
     if asked:
         gb, source = asked, "asked"
@@ -320,6 +320,10 @@ def booked(state):
     return sum(r["cores"] for r in state["running"])
 
 
+def local_running(state):
+    return [r for r in state["running"] if not r.get("remote")]
+
+
 def paced(state, now, tick):
     return 0 <= now - state.get("last_admit_ts", 0) < tick
 
@@ -327,7 +331,7 @@ def paced(state, now, tick):
 def blocked_by(config, state, entry, pool, busy=None, level=None, free=None, mem=None):
     if lanes.lane_cfg(config, entry["lane"])["door"] == "closed":
         return "door closed"
-    if not state["running"]:
+    if not local_running(state):
         return None
     cores = need(config, entry, pool)
     if booked(state) + cores > ceiling(config, pool):
@@ -381,3 +385,12 @@ def line_place(config, state, entry, pool, busy=None, level=None, free=None, mem
     wait = wait_reasons(config, dict(state, queue=queue), pool, busy, level, free, mem)[entry["ticket"]]
     gb = None if mem is None else mem_need(config, entry, wait["needs"], mem)[0]
     return {"position": len(ahead) + 1, "ahead": ahead, "needs": wait["needs"], "free": free, "wait": wait, "mem_needs": gb}
+
+
+def peer_blocked_by(peer, cores):
+    gate = peer["gate"]
+    config = {"lanes": {}, "start_fraction": gate["start_fraction"], "ceiling_factor": gate["ceiling_factor"],
+              "load_gate": gate["load_limit"], "memory_gate": gate["memory_limit"]}
+    state = {"running": [{"cores": peer["cores_in_use"]}] if peer["running"] else []}
+    return blocked_by(config, state, {"lane": "-", "asked": cores}, peer["pool"],
+                      100.0 * peer["cores_busy"] / peer["logical_cpus"], gate["memory_level"], peer["cores_free"])

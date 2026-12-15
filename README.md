@@ -146,6 +146,12 @@ must not retry.
   re-exec: they finish under their own rules.
 - **Adopt**: `cpu-guard pool set-mem-reserve GB|auto                            RAM jobs never plan into (default auto = a quarter of the Mac's RAM)
 cpu-guard pool set-backfill off|safe|easy                         let small jobs start beside a waiting head (default safe)
+cpu-guard run --sofia yes|no|auto [--return PATH] -- CMD ...      per job: may it run on Sofia (auto = lane, then default); copy these results back
+cpu-guard lane set L [--sofia auto|yes|no] [--offload off|tests|all]
+cpu-guard link add NAME --host H | rm NAME | ls | check NAME | refresh [NAME]     linked Macs
+cpu-guard link sofia on|off                                       the global switch
+cpu-guard link set-default on|off                                 do eligible jobs go to Sofia unless told no (default on)
+cpu-guard link set-cap N                                          hard cap, 1-75 percent of her cores and RAM, her own work counted (default 75)
 cpu-guard adopt PID --lane L [--label T]` puts an already-running process (an agent build the
   door missed) under lane L: it holds the lane's cores against the pool until it ends (reaped like any
   holder) or `leave --ticket`. It is never paused, stopped or killed. Refused: a process that is not running,
@@ -166,6 +172,11 @@ line through `admission.preview`) -> `cmd/enter` or `cmd/run` -> `slots.acquire`
 `knobs.gate_memory` only when the memory gate is on -> under the lock `admission.decide` = `view` (`smooth_idle`, `free_cores`, `ceiling`,
 `booked`) -> `line_head` / `blocked_by` (ceiling, free, load, memory) -> `paced` -> admit, `running_entry`; else `line_place` ->
 `say.place_text` to stderr) -> `keeper.launch` (`keeper.spawn` double fork; the keeper takes `slots/T.lock`, `jobserver.create` makes `slots/T.fifo`, writes its `keeper` into the entry) -> exports + trap (`cmd/run`: `execute_local`, `keeper.record_pid`) -> build (nested `cmd/run` `execute_nested` -> `jobserver.borrow`; the door and `rewrite_argv` read `grants.grant_flags`) -> the keeper's `wake` kqueue sees every pid exit -> `slots.drop_ticket` (`keeper.finish`: audit the FIFO, remove the slot files) -> every waiter's `wake.DirWatch` on `slots/` wakes; `leave` / `reap` (`keeper.settle` probes the lock, `proctable.live_pids` for entries without a keeper).
+Linked Mac (lane C): `cmd/run` -> `offload.assess` (switches, `qualify.job_reason`) -> `slots.acquire` queues with `route`/`offload`; once this Mac
+has not admitted the job for 15 s, `offload.candidates` (`peers.refresh`, `qualify.peer_reason`) outside the lock, then `offload.route`
+(`admission.peer_blocked_by` = the peer's own gates through `blocked_by`, `cap.blocked_by` = the hard cap) -> a running entry with `host` and
+`remote` -> `remote.execute` (`transport.push` -> `transport.ssh_stream` -> `transport.pull` -> `cleanup.clean`; the sentinel is the only exit
+code believed) -> `slots.drop_ticket`. `link refresh` -> `peers.refresh` + `cleanup.retry`.
 By hand: `cmd/adopt` -> `slots.running_entry` (adopted). Views: `cmd/status` -> `status.snapshot` (`STATUS_PARTS` over one `inputs`:
 `machine.cpu_reading`, `memory_reading`, `slots.reap`, `smooth_idle`, `free_cores`, `wait_reasons`; `usage.job_cores_used` reads `ps` once
 for each running job's real use) -> JSON / `status.render`. `status`, `procs`, `store` and the schemas in `docs/` are frozen first
@@ -187,7 +198,7 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | processes | proctable.py | `libproc`, `live_pids`, `table`, `rusage`, `default_holder`, `parse_ps`, `read_ps`, `read_cwds`, `held_tree` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers |
 | use | usage.py | `job_cores_used`, `sample_job`, `measure` | the cores each running job really uses; its RAM footprint now and at peak |
 | reload | reload.py | `code_stamp`, `module_files`, `reexec`, `resume_argv`, `remember_argv` | a waiter moves onto newly installed code (entry, release pointer or any module file) with its ticket and place |
-| slots | slots.py | `acquire`, `running_entry`, `drop_ticket`, `reap`, `caps_env` (with the jobserver exports), `install_signal_raiser` | wait in line, admit, release, clear dead holders |
+| slots | slots.py | `acquire`, `running_entry`, `drop_ticket`, `patch_remote`, `reap`, `caps_env` (with the jobserver exports), `install_signal_raiser` | wait in line, admit or route, release, clear dead holders |
 | keeper | keeper.py | `launch`, `spawn`, `holds`, `settle`, `finish`, `sweep`, `record_pid`, `read_pids` | spawn a job's keeper, probe its lock, audit the FIFO at release, remove the slot files |
 | keeper process | keeper_loop.py | `serve`, `event_loop`, `poll_loop`, `sample` | the detached process: holds the lock, makes the FIFO, wakes on its pids' exit (kqueue) or polls, samples the job's memory, releases the ticket |
 | sweep | sweep.py | `reap` | the one clean-up of dead holders and waiters; asks each keeper's lock first, respawns a lost keeper, clears orphan slot files (a leaf module, `slots.reap` re-exports it) |
@@ -199,7 +210,15 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | view | status.py | `snapshot`, `STATUS_PARTS`, `RUNNING_FIELDS`, `QUEUE_FIELDS`, `render` | status JSON (cpu, reserve, real use per job and for the Mac) and text |
 | agents | procs.py | `build_procs`, `collect_procs`, `classify_proc`, `is_agent_row`, `is_runtime_row` | every process linked to the agent that started it |
 | rules | rules.py | `load_door`, `config_rules`, `door_path` | the door's classifier, loaded once; the custom rules |
-| commands | cmd/*.py | `add`, `run` in `enter`, `leave`, `run`, `status`, `lane`, `pool`, `adopt`, `procs`, `rule`, `keep` (hidden) | one command each: its parser and its run; `cmd/jobargs`, `cmd/argtypes` hold the shared flags and types |
+| link | peers.py | `refresh`, `read`, `parse`, `trash_megabytes` | read a linked Mac (probe + its `status --json`) into `peers/<name>.json`, single flight, 15 s TTL |
+| link | qualify.py | `job_reason`, `peer_reason`, `classify` | which jobs may go (tests by default; never Xcode, signing, arm64), and whether this peer can take this one |
+| link | cap.py | `cap_cores`, `cap_ram_gb`, `unseen`, `blocked_by`, `sent_cores` | the hard cap: never above `cap_pct` (75 at most) of the peer's cores or RAM, counting its own work and our jobs it has not shown yet |
+| link | offload.py | `wanted`, `assess`, `candidates`, `route`, `door_wants_run` | the switches (global, default, lane, job) and the route decision |
+| link | remote.py | `execute`, `Journey`, `check_returns` | copy in, run on the peer, copy back declared results, clean, with phases and times in status |
+| link | cleanup.py | `clean`, `retry`, `pending`, `add` | trash the remote temp folder and verify; a failed one is queued and retried by `link refresh` |
+| link | transport.py | `ssh_capture`, `ssh_stream`, `push`, `pull`, `interrupt` | the one place ssh and rsync run (env `CPU_GUARD_SSH`, `CPU_GUARD_RSYNC` for tests); the exit-code sentinel |
+| link | tree.py | `root_of`, `files`, `size_bytes` | the git tree a job copies |
+| commands | cmd/*.py | `add`, `run` in `enter`, `leave`, `run`, `status`, `lane`, `pool`, `adopt`, `procs`, `rule`, `keep` (hidden), `link` | one command each: its parser and its run; `cmd/jobargs`, `cmd/argtypes` hold the shared flags and types |
 | routing | main.py | `COMMANDS`, `build_parser`, `main` | args -> command; imports every module so one process never mixes two versions |
 | door | hooks/cpu-guard-door.py | `classify`, `shell_c_text`, `build_edits`, `gated_command`, `size_flags` | gate heavy commands (also inside `sh -c`); the deny text and the gated command it hands back |
 
@@ -219,6 +238,12 @@ cpu-guard pool set-load off|N|auto                                CPU busy % the
 cpu-guard pool set-memory off|warn|critical                       memory pressure the head waits under while a job runs (default warn)
 cpu-guard pool set-ceiling F                                      most cores running jobs book together, F x pool, 1.0-3.0 (default 2.0)
 cpu-guard pool set-start-fraction F                               share of a job's cores that must be free to start, 0.5-1.0 (default 0.5)
+cpu-guard run --sofia yes|no|auto [--return PATH] -- CMD ...      per job: may it run on Sofia (auto = lane, then default); copy these results back
+cpu-guard lane set L [--sofia auto|yes|no] [--offload off|tests|all]
+cpu-guard link add NAME --host H | rm NAME | ls | check NAME | refresh [NAME]     linked Macs
+cpu-guard link sofia on|off                                       the global switch
+cpu-guard link set-default on|off                                 do eligible jobs go to Sofia unless told no (default on)
+cpu-guard link set-cap N                                          hard cap, 1-75 percent of her cores and RAM, her own work counted (default 75)
 cpu-guard adopt PID --lane L [--label T]                          count a running process against the pool
 cpu-guard procs [--json]                                          every process linked to the agent that started it
 cpu-guard rule add --comm NAME | --match GLOB [--label T]         gate one more command
