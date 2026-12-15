@@ -68,7 +68,13 @@ def launch(run):
 
 def record_pid(run, pid):
     if run.get("keeper"):
-        with open(slotfiles.path(run["ticket"], "pids"), "a") as f:
+        join(run["ticket"], pid)
+
+
+def join(ticket, pid):
+    path = slotfiles.path(ticket, "pids")
+    if os.path.exists(path):
+        with open(path, "a") as f:
             f.write("%d\n" % pid)
 
 

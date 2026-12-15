@@ -1,6 +1,6 @@
 import os
 
-from cpuguard import slots
+from cpuguard import keeper, slots
 
 
 NAME = "leave"
@@ -24,5 +24,6 @@ def run(args, tail):
     ticket = args.ticket or os.environ.get("CPU_GUARD_TICKET")
     if not ticket:
         return 0
+    keeper.join(ticket, os.getpid())
     slots.drop_ticket(ticket, cause_of(args.rc))
     return 0
