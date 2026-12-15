@@ -16,6 +16,27 @@ def path_of(name):
     return peers.path_of(name, ".cleanup.json")
 
 
+def _first_report(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return True
+    key = "%d %d" % (st.st_size, st.st_mtime_ns)
+    seen = path + ".reported"
+    try:
+        with open(seen) as f:
+            if f.read() == key:
+                return False
+    except OSError:
+        pass
+    try:
+        with open(seen, "w") as f:
+            f.write(key)
+    except OSError as e:
+        log.error("cleanup queue %s: could not record that its corruption was reported: %s" % (path, e))
+    return True
+
+
 def read(name, repair=False):
     path = path_of(name)
     try:
@@ -28,9 +49,14 @@ def read(name, repair=False):
         return []
     except (ValueError, KeyError, TypeError) as e:
         if not repair:
-            log.warning("cleanup queue %s is corrupt (%s: %s); left in place until the next cleanup moves it aside" % (path, type(e).__name__, e))
+            if _first_report(path):
+                log.warning("cleanup queue %s is corrupt (%s: %s); left in place until the next cleanup moves it aside" % (path, type(e).__name__, e))
             return []
         aside = "%s.corrupt-%s" % (path, time.strftime("%Y%m%d-%H%M%S"))
+        try:
+            os.unlink(path + ".reported")
+        except OSError:
+            pass
         try:
             os.replace(path, aside)
         except OSError:
@@ -63,6 +89,8 @@ def add(name, tmp, not_before, who=None):
                 item["since_ts"] = old["since_ts"]
                 if old.get("warned"):
                     item["warned"] = True
+                if old.get("who") and not who:
+                    item["who"] = old["who"]
         items = [i for i in items if i["tmp"] != tmp]
         items.append(item)
         write(name, items)

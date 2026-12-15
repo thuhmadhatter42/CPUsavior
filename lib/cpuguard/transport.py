@@ -1,6 +1,7 @@
 import os
 import re
 import secrets
+import select
 import shlex
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ from cpuguard import errors, log
 
 
 SSH_FAILED = 255
+WAIT_S = 30.0
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"]
 _ACTIVE = []
 
@@ -46,7 +48,7 @@ STREAM_WRAPPER = (
     'cp_() { n=$(wc -c <"$1"); if [ "$n" -gt "$o" ]; then tail -c +$((o+1)) "$1" | head -c $((n-o)) >&"$2"; o=$n; fi; }; '
     'rd() { o=0; while [ ! -e "$d" ]; do cp_ "$1" "$2"; sleep 0.2; done; cp_ "$1" "$2"; }; '
     'rd "$f" 1 & r1=$!; rd "$e" 2 & r2=$!; '
-    '( %(script)s\n) >"$f" 2>"$e" </dev/null; rc=$?; : >"$d"; wait $r1 $r2; '
+    '( %(script)s\n) >>"$f" 2>>"$e" </dev/null; rc=$?; : >"$d"; wait $r1 $r2; : >"$f"; : >"$e"; '
     "printf '\\n__CPU_SAVIOR_RC_%(nonce)s=%%s\\n' $rc"
 )
 
@@ -113,36 +115,67 @@ def ssh_capture(host, script):
     return rc, text
 
 
-def ssh_stream(host, script, spool, out=None):
+def _lines(buf, final):
+    parts = buf.split(b"\n")
+    rest = parts.pop()
+    out = [p + b"\n" for p in parts]
+    if final and rest:
+        out.append(rest)
+        rest = b""
+    return out, rest
+
+
+def ssh_stream(host, script, spool, out=None, abandon=None):
     out = out or sys.stdout.buffer
     nonce = new_nonce()
     pattern = sentinel_pattern(nonce)
     argv = [ssh_bin()] + SSH_OPTIONS + [host, stream_command(script, nonce, spool)]
     child = _spawn(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    fd = child.stdout.fileno()
     held = None
     rc = None
+    buf = b""
+    left = False
     try:
-        for line in child.stdout:
-            m = pattern.match(line.rstrip(b"\n"))
-            if m:
-                rc = int(m.group(1))
-                held = None
+        eof = False
+        while not eof and rc is None:
+            if abandon is not None and abandon.is_set():
+                left = True
                 break
-            if held is not None:
-                out.write(held)
-                held = None
-            if line == b"\n":
-                held = line
+            if not select.select([fd], [], [], 0.5)[0]:
                 continue
-            out.write(line)
-            out.flush()
-        child.wait()
+            chunk = os.read(fd, 65536)
+            eof = not chunk
+            buf += chunk
+            lines, buf = _lines(buf, eof)
+            for line in lines:
+                m = pattern.match(line.rstrip(b"\n"))
+                if m:
+                    rc = int(m.group(1))
+                    held = None
+                    break
+                if held is not None:
+                    out.write(held)
+                    held = None
+                if line == b"\n":
+                    held = line
+                    continue
+                out.write(line)
+                out.flush()
+        if not left:
+            try:
+                child.wait(timeout=WAIT_S)
+            except subprocess.TimeoutExpired:
+                log.error("transport: ssh to %s did not end %gs after the job's end marker; left alone, not signalled" % (host, WAIT_S))
     finally:
         child.stdout.close()
         _release(child)
     if held is not None:
         out.write(held)
     out.flush()
+    if left:
+        log.warning("transport: stopped waiting on ssh to %s; it and the job are left alone" % host)
+        return None
     if child.returncode == SSH_FAILED:
         rc = None
     if rc is None:

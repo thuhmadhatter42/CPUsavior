@@ -298,6 +298,18 @@ class CleanupQueue(helpers.GuardCase):
         self.assertFalse(os.path.exists(bad))
         self.assertTrue([n for n in names if n.startswith("bad.cleanup.json.corrupt-")])
 
+    def test_a_corrupt_queue_file_is_reported_once_however_often_status_looks(self):
+        with open(os.path.join(self.home, "peers", "bad.cleanup.json"), "w") as f:
+            f.write("{nope")
+        for _ in range(3):
+            self.cli("status", "--json")
+        self.assertEqual(self.log_text().count("is corrupt"), 1, self.log_text())
+
+    def test_queuing_a_folder_again_without_a_who_keeps_the_old_who(self):
+        cg.cleanup.add("sofia", "Downloads/a temp/x", 0, "mbp-t-1")
+        cg.cleanup.add("sofia", "Downloads/a temp/x", 5)
+        self.assertEqual(cg.cleanup.read("sofia")[0]["who"], "mbp-t-1")
+
     def test_queuing_a_folder_again_keeps_its_first_time_and_its_warning(self):
         cg.cleanup.write("sofia", [{"tmp": "Downloads/a temp/x", "since_ts": 123.0, "not_before": 0, "warned": True}])
         cg.cleanup.add("sofia", "Downloads/a temp/x", 99.0, "mbp-t-1")
@@ -394,13 +406,16 @@ class Interrupt(RemoteJobCase):
         self.assertEqual(self.remote_temp(), [])
 
     def test_a_job_that_will_not_exit_keeps_its_folder_and_the_cleanup_is_queued(self):
-        self.remote_cargo("trap '' TERM\ntouch \"$HOME/job-running\"\nwhile [ ! -e \"$HOME/job-stop\" ]; do sleep 0.2; done\ntouch \"$HOME/job-exited\"\n")
+        self.remote_cargo("trap '' TERM INT\ntouch \"$HOME/job-running\"\nwhile [ ! -e \"$HOME/job-stop\" ]; do sleep 0.2; done\ntouch \"$HOME/job-exited\"\n")
         p = self.start("1")
-        p.send_signal(signal.SIGTERM)
-        self.assertEqual(p.wait(timeout=30), 143)
+        p.send_signal(signal.SIGINT)
+        self.assertEqual(p.wait(timeout=30), 130)
+        self.assertFalse(os.path.exists(os.path.join(self.rhome, "ssh-signalled")))
+        self.assertFalse(os.path.exists(os.path.join(self.rhome, "job-exited")))
         self.assertEqual(len(self.remote_temp()), 1)
         self.assertEqual(self.status()["cleanup_pending"], 1)
         self.assertIn("did not exit within 1s", self.log_text())
+        self.assertRegex(self.log_text(), r"job t-\d+ still running on sofia \(pid \d+\) after interrupt; left alone")
         self.assertFalse(os.path.exists(os.path.join(self.rhome, "trash-order")))
         time.sleep(1.2)
         self.ok("link", "refresh", "sofia")
@@ -616,6 +631,20 @@ class OrphanedChild(PeerCase):
         time.sleep(0.8)
         os.kill(orphan, 0)
         self.reap(orphan)
+
+    def test_the_spool_files_are_emptied_when_the_stream_is_done(self):
+        import io
+        spool = os.path.join(self.rhome, "spool dir")
+        os.makedirs(spool)
+        saved = dict(os.environ)
+        os.environ.update(self.env)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        out = io.BytesIO()
+        rc = cg.transport.ssh_stream("fakehost", "yes | head -n 20000; echo err >&2", shlex.quote(spool), out)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue().count(b"y\n"), 20000)
+        for name in (".cpu-savior.out", ".cpu-savior.err"):
+            self.assertEqual(os.path.getsize(os.path.join(spool, name)), 0)
 
     def reap(self, pid):
         try:

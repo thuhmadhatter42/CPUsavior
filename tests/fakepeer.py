@@ -18,6 +18,7 @@ if os.path.exists(os.path.join(home, "unreachable")):
 env = dict(os.environ, HOME=home, PATH=os.path.join(home, "fakebin") + os.pathsep + os.environ["PATH"])
 child = subprocess.Popen(["/bin/sh", "-c", cmd], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL if os.path.exists(os.path.join(home, "cut-early")) else None, start_new_session=True)
 def forward(signum, frame):
+    open(os.path.join(home, "ssh-signalled"), "w").close()
     try:
         os.killpg(child.pid, signal.SIGTERM)
     except Exception:

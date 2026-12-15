@@ -12,7 +12,7 @@ from cpuguard import cleanup, errors, knobs, lanes, log, peers, say, slots, stor
 GLOB = re.compile(r"^[A-Za-z0-9._/*?\[\]+@%=,:-]+$")
 PEER_PATH = "PATH=/usr/local/bin:/opt/homebrew/bin:$PATH"
 PIDFILE = ".cpu-savior.pid"
-PID_WRAPPER = 'echo $$ > "$1"; shift; exec "$@"'
+PID_WRAPPER = 'echo $$ > "$1"; shift; exec /usr/bin/perl -MPOSIX -e "POSIX::setsid(); exec @ARGV" "$@"'
 
 
 class NotStarted(errors.GuardError):
@@ -54,6 +54,8 @@ class Journey:
         self.signum = None
         self.phase = None
         self.run_done = threading.Event()
+        self.abandon = threading.Event()
+        self.remote_pid = None
         self.pidfile = home_path(self.tmp + "/" + PIDFILE)
         self.transfer_s = 0.0
         self.run_s = 0.0
@@ -75,15 +77,18 @@ class Journey:
     def stop_remote(self, signum, wait):
         pf = self.pidfile
         tries = max(10, int(knobs.cleanup_grace_s() * 2))
-        send = 'i=0; while [ ! -s %s ] && [ $i -lt %d ]; do sleep 0.5; i=$((i+1)); done; [ -s %s ] || exit 3; p=$(cat %s 2>/dev/null) && [ -n "$p" ] && kill -%d "$p"' % (pf, tries, pf, pf, signum)
-        rc, _ = transport.ssh_capture(self.host, send)
+        send = 'i=0; while [ ! -s %s ] && [ $i -lt %d ]; do sleep 0.5; i=$((i+1)); done; [ -s %s ] || exit 3; p=$(cat %s 2>/dev/null) && [ -n "$p" ] && kill -%d "$p" && echo "$p"' % (pf, tries, pf, pf, signum)
+        rc, text = transport.ssh_capture(self.host, send)
+        if rc == 0:
+            self.remote_pid = text.strip()
         if rc == 3:
             log.warning("remote: the pidfile of %s on %s did not appear within %gs; signal %d was not passed on" % (self.ticket, self.name, tries * 0.5, signum))
         elif rc != 0:
             log.error("remote: could not pass signal %d on to the job %s on %s" % (signum, self.ticket, self.name))
         if wait and not self.run_done.wait(knobs.cleanup_grace_s()):
             log.error("remote: %s on %s did not exit within %gs of signal %d; its folder is kept" % (self.ticket, self.name, knobs.cleanup_grace_s(), signum))
-            transport.interrupt(signal.SIGTERM)
+            log.warning("remote: job %s still running on %s (pid %s) after interrupt; left alone" % (self.ticket, self.name, self.remote_pid or "unknown"))
+            self.abandon.set()
 
     def copy_in(self):
         job = self.assessment["job"]
@@ -114,7 +119,7 @@ class Journey:
             self.run_done.set()
             return 0
         try:
-            rc = transport.ssh_stream(self.host, self.script(argv, self.granted["remote"]["cores"]), home_path(self.tmp))
+            rc = transport.ssh_stream(self.host, self.script(argv, self.granted["remote"]["cores"]), home_path(self.tmp), abandon=self.abandon)
         finally:
             self.phase = "returning"
             self.run_done.set()
