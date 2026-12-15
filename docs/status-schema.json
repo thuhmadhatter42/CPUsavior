@@ -404,21 +404,18 @@
               "event",
               "polling"
             ],
-            "description": "event = a keeper process holds the job's lock and wakes on exit; polling = fallback. Lane B. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-            "x-pending": true
+            "description": "event = a keeper process holds the job's lock and wakes on exit; polling = fallback. Lane B. Frozen by lane 0 of 0.2.0; sent once its lane merges."
           },
           "keeper_why": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Why keeper is polling, null when event. Lane B. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-            "x-pending": true
+            "description": "Why keeper is polling, null when event. Lane B. Frozen by lane 0 of 0.2.0; sent once its lane merges."
           },
           "jobserver": {
             "type": "boolean",
-            "description": "True when the job's jobserver FIFO exists. Lane B. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-            "x-pending": true
+            "description": "True when the job's jobserver FIFO exists. Lane B. Frozen by lane 0 of 0.2.0; sent once its lane merges."
           },
           "host": {
             "type": "string",
@@ -574,8 +571,7 @@
     "keepers_lost": {
       "type": "integer",
       "minimum": 0,
-      "description": "Keepers found dead by the reap audit today. Lane B. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-      "x-pending": true
+      "description": "Keepers found dead by the reap audit today. Lane B. Frozen by lane 0 of 0.2.0; sent once its lane merges."
     },
     "backfill": {
       "type": "string",
@@ -619,8 +615,7 @@
     "slot_leaks": {
       "type": "integer",
       "minimum": 0,
-      "description": "Jobserver slot leaks logged today. Lane B. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-      "x-pending": true
+      "description": "Jobserver slot leaks logged today. Lane B. Frozen by lane 0 of 0.2.0; sent once its lane merges."
     },
     "peers": {
       "type": "array",

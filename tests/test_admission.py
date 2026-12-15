@@ -315,7 +315,7 @@ class Cleanup(GuardCase):
         h2 = self.holder()
         r2 = self.cli("enter", "--lane", "L", "--holder", str(h2.pid))
         self.assertIn("export CPU_GUARD_TICKET=t-2", r2.stdout, r2.stderr)
-        self.assertIn("cleanup running t-1", self.log_text())
+        self.assertIn("release t-1", self.log_text())
         self.cli("leave", "--ticket", "t-2")
 
     def test_a_zombie_holder_is_dead(self):
@@ -351,7 +351,7 @@ class Cleanup(GuardCase):
         h.wait()
         s = self.status()
         self.assertEqual((s["running"], s["cores_in_use"]), ([], 0))
-        self.assertIn("cleanup running t-1", self.log_text())
+        self.assertIn("release t-1", self.log_text())
 
     def test_a_dead_holder_cannot_get_in(self):
         r = self.cli("enter", "--lane", "L", "--holder", str(self.dead_pid()))

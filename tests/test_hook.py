@@ -520,7 +520,7 @@ class EndToEnd(DoorCase):
         for shell in [s for s in ("bash", "zsh", "sh") if shutil.which(s)]:
             r = self.run_gated("make -j64 all", shell)
             self.assertEqual(r.returncode, 0, (shell, r.stderr))
-            self.assertIn("make args=[-j4 all] MAKEFLAGS=[-j4] JOBS=[4] HELD=[1]", r.stdout, shell)
+            self.assertRegex(r.stdout, r"make args=\[-j4 all\] MAKEFLAGS=\[-j4 --jobserver-auth=fifo:\S+t-\d+\.fifo\] JOBS=\[4\] HELD=\[1\]", shell)
             self.assertIn("CPU Savior: you're in — t-", r.stderr)
             self.assertEqual(self.status()["running"], [], "%s: slot not released at exit" % shell)
             self.assertIn("release t-", self.log_text())
@@ -534,7 +534,7 @@ class EndToEnd(DoorCase):
     def test_cores_follow_the_lane_setting(self):
         self.cli("lane", "set", os.path.basename(self.work), "--cores", "2")
         r = self.run_gated("make -j64")
-        self.assertIn("make args=[-j2] MAKEFLAGS=[-j2]", r.stdout)
+        self.assertRegex(r.stdout, r"make args=\[-j2\] MAKEFLAGS=\[-j2 --jobserver-auth=fifo:")
 
     def test_a_pipeline_and_chain_survive_the_gate(self):
         r = self.run_gated("make -j8 2>&1 | tail -n 1 && echo after")

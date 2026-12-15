@@ -1,4 +1,4 @@
-from cpuguard import log, proctable
+from cpuguard import keeper, log, proctable
 
 
 def reap(state, quiet=False):
@@ -7,12 +7,19 @@ def reap(state, quiet=False):
     keep = []
     for r in state["running"]:
         pids = r["pids"]
-        if any(p in alive for p in pids):
-            keep.append(r)
-        else:
+        verdict = keeper.settle(state, r, quiet) if r.get("keeper") else "unknown"
+        if verdict == "unknown":
+            verdict = "keep" if any(p in alive for p in pids) else "drop"
+            if verdict == "drop" and not quiet:
+                log.info("cleanup running %s lane=%s: holder gone (pids %s)" % (r["ticket"], r["lane"], pids))
+        if verdict == "respawned":
+            changed = True
+        if verdict == "drop":
             changed = True
             if not quiet:
-                log.info("cleanup running %s lane=%s: holder gone (pids %s)" % (r["ticket"], r["lane"], pids))
+                keeper.finish(state, r)
+        else:
+            keep.append(r)
     state["running"] = keep
     keep = []
     for q in state["queue"]:
@@ -23,4 +30,6 @@ def reap(state, quiet=False):
             if not quiet:
                 log.info("cleanup waiting %s lane=%s: holder %s or waiter %s gone" % (q["ticket"], q["lane"], q["holder"], q["waiter"]))
     state["queue"] = keep
+    if not quiet:
+        keeper.sweep(state)
     return changed

@@ -1,9 +1,10 @@
 import argparse
 import sys
 
-from cpuguard import admission, errors, home, knobs, lanes, log, machine, procs, proctable, reload, rules, say, slots, status, store, usage
+from cpuguard import admission, errors, grants, home, jobserver, keeper, keeper_loop, knobs, lanes, log, machine, procs, proctable, reload, rules, say, slotfiles, slots, status, store, sweep, tally, usage, wake
 from cpuguard.cmd import adopt as cmd_adopt
 from cpuguard.cmd import enter as cmd_enter
+from cpuguard.cmd import keep as cmd_keep
 from cpuguard.cmd import lane as cmd_lane
 from cpuguard.cmd import leave as cmd_leave
 from cpuguard.cmd import pool as cmd_pool
@@ -13,7 +14,7 @@ from cpuguard.cmd import run as cmd_run
 from cpuguard.cmd import status as cmd_status
 
 
-COMMANDS = [cmd_enter, cmd_leave, cmd_run, cmd_status, cmd_lane, cmd_pool, cmd_adopt, cmd_procs, cmd_rule]
+COMMANDS = [cmd_enter, cmd_leave, cmd_run, cmd_status, cmd_lane, cmd_pool, cmd_adopt, cmd_procs, cmd_rule, cmd_keep]
 
 
 def build_parser():

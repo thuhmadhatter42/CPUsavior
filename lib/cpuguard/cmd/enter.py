@@ -2,7 +2,7 @@ import os
 import shlex
 import sys
 
-from cpuguard import errors, home, lanes, log, proctable, slots
+from cpuguard import errors, home, keeper, lanes, log, proctable, slots
 from cpuguard.cmd import argtypes, jobargs
 
 
@@ -24,7 +24,7 @@ def run(args, tail):
         lane = lanes.resolve_lane(args.lane)
         holder = args.holder or (0 if args.resume_ticket else proctable.default_holder())
         granted = slots.acquire(lane, args.who or "", args.label or "", holder, args.cores, args.resume_ticket)
-        exports = "export CPU_GUARD_TICKET=%s " % granted["ticket"] + " ".join("%s=%s" % kv for kv in slots.caps_env(granted["cores"]))
+        exports = "export CPU_GUARD_TICKET=%s " % granted["ticket"] + " ".join("%s=%s" % (k, shlex.quote(v)) for k, v in slots.caps_env(granted["cores"], keeper.fifo_of(granted)))
         prefix = ""
         if os.environ.get("CPU_GUARD_HOME"):
             prefix = "CPU_GUARD_HOME=%s " % shlex.quote(os.environ["CPU_GUARD_HOME"])

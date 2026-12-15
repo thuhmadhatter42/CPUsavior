@@ -1,6 +1,6 @@
 import sys
 
-from cpuguard import home, knobs, lanes, log, proctable, slots, store
+from cpuguard import home, keeper, knobs, lanes, log, proctable, slots, store
 from cpuguard.cmd import argtypes
 
 
@@ -34,8 +34,10 @@ def run(args, tail):
         need = lanes.lane_need(config, args.lane, pool)
         state["seq"] += 1
         ticket = "t-%d" % state["seq"]
-        state["running"].append(slots.running_entry(ticket, state["seq"], args.lane, "", lanes.clean_label(args.label or "pid %d" % args.pid), need, [args.pid], 0.0, adopted=True))
+        adopted = slots.running_entry(ticket, state["seq"], args.lane, "", lanes.clean_label(args.label or "pid %d" % args.pid), need, [args.pid], 0.0, adopted=True)
+        state["running"].append(adopted)
         store.atomic_write(home.path_of("state.json"), state)
         log.info("adopt %s lane=%s pid=%d cores=%d running=%d" % (ticket, args.lane, args.pid, need, len(state["running"])))
+    keeper.launch(adopted)
     sys.stdout.write("%s\n" % ticket)
     return 0

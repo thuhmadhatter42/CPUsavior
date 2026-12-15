@@ -98,6 +98,7 @@ def _is_fraction(v):
 
 MEM_SOURCES = ("asked", "lane", "learned", "default")
 HOWS = ("head", "backfill", "peer")
+KEEPER_MODES = ("event", "polling")
 ROUTES = ("local", "auto")
 REMOTE_PHASES = ("copying", "running", "returning", "cleaning", "lost")
 _CONFIG_OPTIONAL = {
@@ -168,6 +169,8 @@ _FIELDS = {"running": dict(_ENTRY, cores=int, pids=list), "queue": dict(_ENTRY, 
 _STATE_OPTIONAL = {
     "mem_avail": _nullable(_object_of(gb=_is_gb, at=_is_number)),
     "backfill_delay": _nullable(_object_of(head=_is_text, since=_is_number)),
+    "keepers_lost": _object_of(day=_is_text, n=_is_count),
+    "slot_leaks": _object_of(day=_is_text, n=_is_count),
     "meter": _object_of(streaks=_map_of(_is_number), reniced=_list_of(lambda v: isinstance(v, dict))),
 }
 
@@ -180,7 +183,7 @@ _ENTRY_OPTIONAL = {
         "mem_now": _is_gb,
         "mem_peak": _is_gb,
         "how": _one_of(*HOWS),
-        "keeper": _object_of(pid=lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 1, lock=_is_text, fifo=_nullable(_is_text)),
+        "keeper": _object_of(pid=lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 1, lock=_is_text, fifo=_nullable(_is_text), mode=_one_of(*KEEPER_MODES), why=_nullable(_is_text)),
         "host": _is_text,
         "remote": _object_of(transfer_s=_is_gb, run_s=_is_gb, peer=_is_text, cores=lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0, phase=_one_of(*REMOTE_PHASES), tmp=_nullable(_is_text), rc=_nullable(lambda v: isinstance(v, int) and not isinstance(v, bool))),
         "est_end": _nullable(_is_number),

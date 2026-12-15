@@ -101,7 +101,7 @@ class Surface(GuardCase):
         r = subprocess.run(["/bin/sh", "-c", script], env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         first, last = r.stdout.splitlines()[0], r.stdout.splitlines()[-1]
-        exported = set(kv.split("=", 1)[0] for kv in first.split()[1:])
+        exported = set(kv.split("=", 1)[0] for kv in shlex.split(first)[1:])
         self.assertTrue({"CPU_GUARD_HELD", "CPU_GUARD_TICKET", "MAKEFLAGS"} <= exported, first)
         before, after = (set(x) for x in json.loads(last))
         self.assertEqual(exported - before, set())
@@ -151,7 +151,8 @@ class EnterLeave(GuardCase):
         r = self.cli("enter", "--lane", "L", "--holder", str(h.pid), "--who", "ab12cd34", "--label", "x")
         self.assertEqual(r.returncode, 0)
         lines = r.stdout.splitlines()
-        self.assertEqual(lines[0], "export CPU_GUARD_TICKET=t-1 CPU_GUARD_JOBS=4 MAKEFLAGS=-j4 JOBS=4 CMAKE_BUILD_PARALLEL_LEVEL=4 CARGO_BUILD_JOBS=4 CPU_GUARD_HELD=1")
+        fifo = os.path.join(self.home, "slots", "t-1.fifo")
+        self.assertEqual(lines[0], "export CPU_GUARD_TICKET=t-1 CPU_GUARD_JOBS=4 MAKEFLAGS='-j4 --jobserver-auth=fifo:%s' JOBS=4 CMAKE_BUILD_PARALLEL_LEVEL=4 CARGO_BUILD_JOBS=4 CPU_GUARD_HELD=1 CPU_GUARD_JOBSERVER=fifo:%s" % (fifo, fifo))
         self.assertTrue(lines[1].startswith("trap '") and lines[1].endswith(" leave --ticket t-1' EXIT"), lines[1])
         self.assertIn("waited", r.stderr)
         self.assertEqual(len(self.status()["running"]), 1)
@@ -179,12 +180,12 @@ class EnterLeave(GuardCase):
             self.assertEqual(inner["running"][0]["pids"], [shell_pid], "%s: holder should be the shell itself" % shell)
             env_ok = subprocess.run([shell, "-c", 'eval "$(%s %s enter --lane S)" && echo "$MAKEFLAGS $CPU_GUARD_JOBS $JOBS"' % (PY, CLI)],
                                     capture_output=True, text=True, env=self.env)
-            self.assertEqual(env_ok.stdout.strip(), "-j4 4 4", shell)
+            self.assertRegex(env_ok.stdout.strip(), r"^-j4 --jobserver-auth=fifo:\S+\.fifo 4 4$", shell)
             self.assertEqual(self.status()["running"], [], "%s: the EXIT trap should have released" % shell)
 
     def test_enter_takes_the_cores_the_job_asks_for(self):
         r = self.cli("enter", "--lane", "L", "--cores", "2", "--holder", str(self.holder().pid))
-        self.assertIn("CPU_GUARD_JOBS=2 MAKEFLAGS=-j2", r.stdout, r.stderr)
+        self.assertIn("CPU_GUARD_JOBS=2 MAKEFLAGS='-j2 --jobserver-auth=fifo:", r.stdout, r.stderr)
         s = self.status()
         self.assertEqual((s["running"][0]["cores"], s["running"][0]["asked"], s["running"][0]["cores_changed"]), (2, 2, False))
         self.assertIn("asked=2", self.log_text())
@@ -383,7 +384,7 @@ class Run(GuardCase):
     def test_caps_reach_the_child_and_numeric_j_is_rewritten(self):
         self.cli("lane", "set", "R", "--cores", "3")
         r = self.cli("run", "--lane", "R", "--", "sh", "-c", 'echo "$MAKEFLAGS $JOBS $CPU_GUARD_HELD $CARGO_BUILD_JOBS"')
-        self.assertEqual(r.stdout.strip(), "-j3 3 1 3")
+        self.assertRegex(r.stdout.strip(), r"^-j3 --jobserver-auth=fifo:\S+\.fifo 3 1 3$")
         r = self.cli("run", "--lane", "R", "--", "echo", "-j8", "--jobs", "12", "-j", "5", "--jobs=9", "-jobs", "7", "-jq", "x")
         self.assertEqual(r.stdout.strip(), "-j3 --jobs 3 -j 3 --jobs=3 -jobs 3 -jq x")
 
