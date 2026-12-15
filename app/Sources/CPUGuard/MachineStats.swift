@@ -34,6 +34,51 @@ struct VMCounts: Equatable {
     var purgeable: UInt64 = 0
     var external: UInt64 = 0
     var internalPages: UInt64 = 0
+    var swapins: UInt64 = 0
+    var swapouts: UInt64 = 0
+}
+
+struct SwapFlow: Equatable {
+    var inPerSecond: Double
+    var outPerSecond: Double
+
+    static func between(_ a: VMCounts, _ b: VMCounts, seconds: Double, pageSize: UInt64) -> SwapFlow? {
+        guard seconds > 0, b.swapins >= a.swapins, b.swapouts >= a.swapouts else { return nil }
+        let page = Double(pageSize)
+        return SwapFlow(inPerSecond: Double(b.swapins - a.swapins) * page / seconds,
+                        outPerSecond: Double(b.swapouts - a.swapouts) * page / seconds)
+    }
+}
+
+struct SwapWindow: Equatable {
+    static let seconds: TimeInterval = 10
+    static let minOutBytesPerSecond: Double = 1_048_576
+
+    struct Entry: Equatable {
+        var at: Date
+        var seconds: Double
+        var outBytes: Double
+    }
+
+    private(set) var entries: [Entry] = []
+
+    mutating func push(_ flow: SwapFlow, seconds: Double, at: Date) {
+        entries.append(Entry(at: at, seconds: seconds, outBytes: flow.outPerSecond * seconds))
+        entries.removeAll { at.timeIntervalSince($0.at) >= Self.seconds }
+    }
+
+    mutating func clear() { entries = [] }
+
+    func swappingOut(now: Date) -> Bool {
+        let live = entries.filter { now.timeIntervalSince($0.at) < Self.seconds }
+        let span = live.reduce(0) { $0 + $1.seconds }
+        guard span > 0 else { return false }
+        return live.reduce(0) { $0 + $1.outBytes } / span >= Self.minOutBytesPerSecond
+    }
+}
+
+enum MemoryState: Equatable {
+    case calm, leftover, swapping, strained, critical
 }
 
 enum MemoryPressure: Int32, Equatable {
@@ -57,16 +102,26 @@ struct MemoryStats: Equatable {
     var swapUsed: UInt64
     var swapTotal: UInt64
     var pressure: MemoryPressure
+    var flow: SwapFlow?
+    var swappingNow: Bool
+
+    var state: MemoryState {
+        if pressure == .critical { return .critical }
+        if swappingNow { return .swapping }
+        if pressure == .warn { return .strained }
+        return swapUsed > 0 ? .leftover : .calm
+    }
 
     var used: UInt64 { app + wired + compressed }
     var fill: Double { total == 0 ? 0 : min(1, Double(used) / Double(total)) }
 
     static func make(vm: VMCounts, pageSize: UInt64, total: UInt64, swapUsed: UInt64, swapTotal: UInt64,
-                     pressure: MemoryPressure) -> MemoryStats {
+                     pressure: MemoryPressure, flow: SwapFlow? = nil, swappingNow: Bool = false) -> MemoryStats {
         let appPages = vm.internalPages >= vm.purgeable ? vm.internalPages - vm.purgeable : 0
         return MemoryStats(total: total, app: appPages * pageSize, wired: vm.wired * pageSize,
                            compressed: vm.compressed * pageSize, cached: (vm.external + vm.purgeable) * pageSize,
-                           swapUsed: swapUsed, swapTotal: swapTotal, pressure: pressure)
+                           swapUsed: swapUsed, swapTotal: swapTotal, pressure: pressure,
+                           flow: flow, swappingNow: swappingNow)
     }
 }
 
@@ -153,7 +208,8 @@ enum MachineReader {
         return .success(VMCounts(free: UInt64(s.free_count), active: UInt64(s.active_count), inactive: UInt64(s.inactive_count),
                                  wired: UInt64(s.wire_count), speculative: UInt64(s.speculative_count),
                                  compressed: UInt64(s.compressor_page_count), purgeable: UInt64(s.purgeable_count),
-                                 external: UInt64(s.external_page_count), internalPages: UInt64(s.internal_page_count)))
+                                 external: UInt64(s.external_page_count), internalPages: UInt64(s.internal_page_count),
+                                 swapins: s.swapins, swapouts: s.swapouts))
     }
 
     static var pageSize: UInt64 { UInt64(vm_kernel_page_size) }

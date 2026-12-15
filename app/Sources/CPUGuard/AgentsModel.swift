@@ -37,7 +37,7 @@ final class AgentsModel: ObservableObject {
     }
 
     var anyHot: Bool { !hot.isEmpty }
-    var agents: [ProcsSnapshot.Agent] { snapshot?.sortedAgents ?? [] }
+    var agents: [ProcsSnapshot.Agent] { snapshot?.agents ?? [] }
 
     func start() {
         AppLog.shared.info("procs", "reading \(cli.display(.procs)) every \(Int(House.procsPollSeconds)) s")

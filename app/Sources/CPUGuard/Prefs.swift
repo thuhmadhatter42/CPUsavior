@@ -14,7 +14,7 @@ enum Ring: String, CaseIterable, Identifiable {
 }
 
 enum RingTint: String, CaseIterable, Identifiable {
-    case pressure, accent, mint, sky, violet, white
+    case pressure, accent, white
     var id: String { rawValue }
     var title: String { self == .pressure ? "Pressure" : rawValue.capitalized }
 
@@ -30,9 +30,17 @@ enum RingTint: String, CaseIterable, Identifiable {
         }
     }
 
-    static func color(_ level: Level) -> Color {
+    static func level(_ s: MemoryState) -> Level {
+        switch s {
+        case .calm, .leftover: return .calm
+        case .swapping, .strained: return .busy
+        case .critical: return .high
+        }
+    }
+
+    static func color(_ level: Level, accent: Accent) -> Color {
         switch level {
-        case .calm: return Look.up
+        case .calm: return accent.color
         case .busy: return Look.warn
         case .high: return Look.alarm
         }
@@ -40,11 +48,8 @@ enum RingTint: String, CaseIterable, Identifiable {
 
     func color(level: Level, accent: Accent) -> Color {
         switch self {
-        case .pressure: return RingTint.color(level)
+        case .pressure: return RingTint.color(level, accent: accent)
         case .accent: return accent.color
-        case .mint: return Look.up
-        case .sky: return Look.sky
-        case .violet: return Look.violet
         case .white: return Look.label
         }
     }

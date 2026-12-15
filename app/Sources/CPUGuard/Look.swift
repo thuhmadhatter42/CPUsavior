@@ -16,11 +16,8 @@ enum Look {
     static let label = hex(0xC9C9CE)
     static let dim = hex(0x87878E)
     static let faint = hex(0x5E5E65)
-    static let up = hex(0x2BE4AF)
     static let warn = hex(0xFED503)
     static let alarm = hex(0xEB397A)
-    static let sky = hex(0x5AA9FF)
-    static let violet = hex(0xAA82FF)
 
     static let pill = Capsule(style: .circular)
 
