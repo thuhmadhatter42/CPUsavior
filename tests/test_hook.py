@@ -1,5 +1,6 @@
 import json
 import os
+import resource
 import shlex
 import shutil
 import subprocess
@@ -7,9 +8,14 @@ import time
 import unittest
 
 import helpers
-from helpers import GuardCase, HOOK, CLI, PY, ROOT, TMPROOT
+from helpers import GuardCase, HOOK, CLI, PY, ROOT, TMPROOT, start_cost
 
 SESSION = "54a32719-1111-2222-3333-444455556666"
+
+
+def child_cpu():
+    u = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return u.ru_utime + u.ru_stime
 
 
 class DoorCase(GuardCase):
@@ -26,11 +32,19 @@ class DoorCase(GuardCase):
         e.update(env or {})
         if path is not None:
             e["PATH"] = path
+        base = start_cost()
+        c0 = child_cpu()
         t0 = time.time()
         r = subprocess.run(["/bin/sh", HOOK], input=stdin if stdin is not None else json.dumps(data), capture_output=True, text=True, env=e, timeout=60)
         r.elapsed = time.time() - t0
+        r.cpu = child_cpu() - c0
+        r.wall_budget = 1.0 + 10 * base
         r.out = json.loads(r.stdout) if r.stdout.strip() else None
         return r
+
+    def assertFast(self, r):
+        self.assertLess(r.cpu, 0.5, "the door's own work must stay under half a CPU second")
+        self.assertLess(r.elapsed, r.wall_budget, "the door waited, not worked")
 
     def gated(self, command, **kw):
         r = self.door(command, **kw)
@@ -39,7 +53,7 @@ class DoorCase(GuardCase):
         h = r.out["hookSpecificOutput"]
         self.assertEqual(h["hookEventName"], "PreToolUse")
         self.assertEqual(h["permissionDecision"], "deny")
-        self.assertLess(r.elapsed, 1.0, "the door must finish in under a second")
+        self.assertFast(r)
         reason = h["permissionDecisionReason"]
         line = reason.split("\n", 1)[1]
         self.assertTrue(line.startswith('__cg=$('), line)
@@ -49,7 +63,7 @@ class DoorCase(GuardCase):
     def passes(self, command, **kw):
         r = self.door(command, **kw)
         self.assertEqual((r.returncode, r.stdout), (0, ""), "%r should pass: %s" % (command, r.stdout))
-        self.assertLess(r.elapsed, 1.0)
+        self.assertFast(r)
 
 
 class Fixtures(DoorCase):
@@ -90,6 +104,112 @@ class Fixtures(DoorCase):
                     "cat %s/render.py" % rs, "timeout 100 echo render.py", "node server.js",
                     "node -e \"require('playwright')\"", "npm install playwright", "echo 'npx playwright test'"):
             self.passes(cmd)
+
+    def test_typescript_compiler_is_gated_through_every_runner(self):
+        for cmd in ("tsc", "tsc -p .", "tsc --build", "tsc --noEmit -p tsconfig.json", "npx tsc", "npx -y tsc --noEmit",
+                    "pnpm exec tsc", "yarn tsc", "bunx tsc", "npx vue-tsc --noEmit", "vue-tsc --noEmit", "pnpm dlx tsc",
+                    "npx -p typescript tsc", "./node_modules/.bin/tsc -p .", "timeout 600 npx tsc",
+                    "pnpm --filter app exec tsc", "pnpm -F app exec tsc", "pnpm --filter=app exec tsc", "yarn --cwd app tsc",
+                    "yarn workspace app tsc", "npm --prefix app exec tsc", "npm --workspace app exec tsc", "npm -w app exec tsc",
+                    "pnpm --dir app exec tsc", "pnpm -C app exec tsc", "pnpm --filter app exec vue-tsc --noEmit",
+                    "node node_modules/typescript/bin/tsc", "node ./node_modules/vue-tsc/bin/vue-tsc.js --noEmit",
+                    "corepack pnpm exec tsc", "corepack yarn tsc", "bun --cwd app x tsc",
+                    "node --require x node_modules/typescript/bin/tsc", "node -r ts-node/register node_modules/typescript/bin/tsc -p .",
+                    "node --import ./reg.mjs node_modules/typescript/bin/tsc", "node --loader ts-node/esm node_modules/typescript/bin/tsc",
+                    "node --experimental-loader x node_modules/vue-tsc/bin/vue-tsc.js", "node --require=x node_modules/typescript/bin/tsc",
+                    "yarn workspaces foreach exec tsc", "yarn workspaces foreach -A exec tsc", "yarn workspaces foreach --include app exec tsc"):
+            line, _ = self.gated(cmd)
+            self.assertNotIn("CPU_GUARD_JOBS", line.split(")\" && ", 1)[1])
+
+    def test_typescript_help_and_version_calls_pass(self):
+        for cmd in ("tsc --help", "tsc --version", "tsc -v", "tsc -h", "npx tsc --help", "npx tsc -v", "pnpm exec tsc --version",
+                    "yarn tsc -v", "npx vue-tsc --help", "npm install typescript", "npx prettier --check .", "npx -p typescript tsc --version",
+                    "pnpm --filter app exec tsc --help", "yarn workspace app tsc -v", "node node_modules/typescript/bin/tsc --version",
+                    "corepack pnpm exec tsc -v", "node -e \"console.log(1)\""):
+            self.passes(cmd)
+
+    def test_typescript_help_flag_after_the_pass_through_marker_stays_gated(self):
+        for cmd in ("tsc -- --help", "npm exec tsc -- --help", "npm run tsc -- --help", "pnpm exec tsc -- -v"):
+            self.gated(cmd)
+
+    def test_builds_are_found_after_runner_value_flags(self):
+        for cmd in ("npm run build", "pnpm --filter app build", "pnpm --filter app run build", "yarn build", "yarn --cwd app build",
+                    "yarn workspace app build", "npm --prefix app run build", "npm run --workspace app build",
+                    "yarn workspaces foreach run build", "yarn workspaces foreach -A --include app run build:prod", "bun run build"):
+            self.gated(cmd)
+
+    def test_value_flag_values_are_not_read_as_builds_or_tools(self):
+        for cmd in ("pnpm --filter app list", "pnpm --filter build list", "yarn --cwd build install", "yarn --cwd app install",
+                    "npm --prefix build install", "npm run test", "pnpm --filter app test", "node -e \"1\"", "node -p \"1\"",
+                    "node --eval \"tsc\"", "node --require x server.js", "node -r ts-node/register server.js",
+                    "yarn workspaces list", "yarn workspaces foreach run test"):
+            self.passes(cmd)
+
+    def test_playwright_value_flags_do_not_hide_the_subcommand(self):
+        for cmd in ("playwright --config x test", "npx playwright -c pw.config.ts test", "pnpm exec playwright --project chromium test",
+                    "npx playwright --reporter list test", "playwright --workers 2 --grep foo test", "npx playwright --shard 1/3 test"):
+            self.gated(cmd)
+        for cmd in ("playwright --config test install", "playwright --config x install chromium", "npx playwright --grep test show-report"):
+            self.passes(cmd)
+
+    def test_prefix_wrappers_go_through_the_one_reader(self):
+        for cmd in ("nice -n 5 make", "nice -5 make", "env -u X FOO=1 make", "env -i FOO=1 BAR=2 make", "caffeinate -t 60 -i make",
+                    "caffeinate -i -w 5 make", "arch -arm64 make", "timeout -k 5 -s KILL 100 make", "gtimeout --signal=KILL 60 make",
+                    "timeout 1.5m make", "time -p make", "command make", "nohup make", "xcrun -sdk macosx xcodebuild -scheme X",
+                    "xcrun --toolchain x xcodebuild", "nice -n 5 env FOO=1 timeout 10 caffeinate -i make", "FOO=1 BAR=2 make"):
+            self.gated(cmd)
+        for cmd in ("nice -n 5 echo make", "env -u make echo hi", "timeout 100 echo make", "caffeinate -t make echo hi"):
+            self.passes(cmd)
+
+    def test_yarn_bare_since_takes_no_value_and_equals_form_does(self):
+        for cmd in ("yarn workspaces foreach --since build", "yarn workspaces foreach --since run build",
+                    "yarn workspaces foreach --since=main run build", "yarn workspaces foreach --since=main exec tsc",
+                    "yarn workspaces foreach --since exec tsc", "yarn workspaces foreach --since tsc"):
+            self.gated(cmd)
+        for cmd in ("yarn workspaces foreach --since main run build", "yarn workspaces foreach --since main exec tsc",
+                    "yarn workspaces foreach --since=main run test"):
+            self.passes(cmd)
+
+    def test_python_flags_go_through_the_one_reader(self):
+        rs = "~/.claude/skills/real-search/scripts"
+        for cmd in ("python3 -W ignore %s/render.py https://x.org" % rs, "python3 -X dev %s/render.py https://x.org" % rs,
+                    "python3 -u -B %s/search.py google q" % rs, "python3 -W error -X utf8 %s/render.py https://x.org" % rs):
+            self.gated(cmd)
+        for cmd in ("python3 -m pytest", "python3 -m pytest tests/render.py", "python3 -c \"import sys\"", "python3 -cprint(1)",
+                    "python3 -mpytest", "python3 -mrender %s/render.py" % rs, "python3 -cx %s/render.py" % rs, "python3 -m render %s/render.py" % rs, "python3 -W ignore -m pytest", "python3 script.py"):
+            self.passes(cmd)
+
+    def test_value_flags_of_runners_do_not_hide_the_tool(self):
+        self.gated("pnpm --filter app exec playwright test")
+        self.gated("yarn --cwd app playwright test")
+        self.passes("pnpm --filter app exec playwright --version")
+
+    def test_help_and_version_calls_pass(self):
+        rs = "~/.claude/skills/real-search/scripts"
+        for cmd in ("python3 %s/render.py --help" % rs, "python3 %s/render.py -h" % rs, "cd %s && python3 render.py --help" % rs,
+                    "python3 %s/render.py https://x.org --help" % rs, "python3 %s/search.py google --help" % rs,
+                    "npx playwright test --help", "node scripts/puppeteer-shot.js --version", "./build-app.sh --help",
+                    "swift build --version", "cargo build -h", "go test -h", "cmake --build build --help",
+                    "ninja --version", "sh /x/build.sh -h", "npm run build --help"):
+            self.passes(cmd)
+        self.gated("python3 %s/render.py https://x.org" % rs)
+        self.gated("ctest -V")
+        self.gated("swift build -v")
+
+    def test_help_flag_after_the_pass_through_marker_is_still_gated(self):
+        for cmd in ("swift build -- --help", "cargo run -- --help", "npm run build -- --help", "go test ./... -args -h",
+                    "go test ./... -args --version", "make -- --help"):
+            self.gated(cmd)
+
+    def test_capital_v_is_not_a_help_flag(self):
+        for cmd in ("./build.sh -V", "make -V", "make -V CC"):
+            self.gated(cmd)
+
+    def test_a_help_call_that_skips_a_custom_rule_is_logged(self):
+        self.cli("rule", "add", "--comm", "ffmpeg")
+        self.passes("ffmpeg --help")
+        self.assertIn("skipping custom rule: ffmpeg --help", self.log_text("door-errors.log"))
+        self.gated("ffmpeg -i a.wav b.mp3")
 
     def test_already_gated_is_left_alone(self):
         self.passes('eval "$(~/.claude/scripts/cpu-guard enter --holder $$ --lane x --who a --label b)" && make -j"$CPU_GUARD_JOBS"')
@@ -524,6 +644,47 @@ class EndToEnd(DoorCase):
             self.assertIn("CPU Savior: you're in — t-", r.stderr)
             self.assertEqual(self.status()["running"], [], "%s: slot not released at exit" % shell)
             self.assertIn("release t-", self.log_text())
+
+    def test_wrapped_builds_are_gated_and_show_in_status(self):
+        d = self.fake_tools()
+        for tool in ("cargo",):
+            with open(os.path.join(d, tool), "w") as f:
+                f.write("#!/bin/sh\nsleep 5\n")
+            os.chmod(os.path.join(d, tool), 0o755)
+        for tool in ("make", "swift"):
+            with open(os.path.join(d, tool), "w") as f:
+                f.write("#!/bin/sh\nsleep 5\n")
+        with open(os.path.join(self.work, "build.sh"), "w") as f:
+            f.write("#!/bin/sh\nsleep 5\n")
+        os.makedirs(os.path.join(self.work, "sub"), exist_ok=True)
+        shapes = ['make -j8', 'bash -c "make -j8"', "sh build.sh", 'sh -c "swift build"', "cd sub && make", "env FOO=1 cargo build"]
+        for cmd in shapes:
+            self.assertEqual(self.status()["running"] + self.status()["queue"], [], cmd)
+            line, _ = self.gated(cmd)
+            env = dict(self.env)
+            env["PATH"] = d + os.pathsep + env["PATH"]
+            p = subprocess.Popen(["bash", "-c", line], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+                                 cwd=self.work, start_new_session=True)
+            self.addCleanup(self.reap, p)
+            self.wait_until(lambda: self.status()["running"] or self.status()["queue"])
+            s = self.status()
+            self.assertEqual(len(s["running"]) + len(s["queue"]), 1, (cmd, s))
+            self.reap(p)
+            self.wait_until(lambda: not self.status()["running"] and not self.status()["queue"])
+
+    def reap(self, p):
+        if p.poll() is None:
+            try:
+                os.killpg(p.pid, 9)
+            except OSError:
+                pass
+        try:
+            p.wait(timeout=10)
+        except Exception:
+            pass
+        for f in (p.stdout, p.stderr):
+            if f and not f.closed:
+                f.close()
 
     def test_xcodebuild_gets_its_jobs_flag(self):
         r = self.run_gated("xcodebuild -scheme X build")

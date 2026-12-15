@@ -1,17 +1,25 @@
 import json
 import os
-import time
 import unittest
 
 import helpers
+from helpers import start_cost
 from test_pool_load import InProcess, PoolCase, cg, job, run
 
 
 def pressure_file(case, level):
     path = os.path.join(case.work, "pressure")
-    with open(path, "w") as f:
+    staged = path + ".new"
+    with open(staged, "w") as f:
         f.write(str(level))
+    os.replace(staged, path)
     return path
+
+
+def stays_queued(case, env, tickets, polls=3):
+    for _ in range(polls):
+        queue = json.loads(case.cli("status", "--json", env=env).stdout)["queue"]
+        case.assertEqual([q["ticket"] for q in queue], tickets)
 
 
 class MemoryReading(PoolCase):
@@ -96,7 +104,7 @@ class MemoryGate(PoolCase):
         d = self.wait_until(lambda: (lambda x: x["queue"] and x)(json.loads(self.cli("status", "--json", env=env).stdout)))
         self.assertEqual(d["queue"][0]["blocked_by"], "memory")
         self.assertIn("(memory pressure warn)", self.cli("status", env=env).stdout)
-        time.sleep(0.6)
+        stays_queued(self, env, ["t-2"])
         self.assertIsNone(p.poll())
         pressure_file(self, 1)
         out, err = p.communicate(timeout=15)
@@ -155,19 +163,20 @@ class MemoryGate(PoolCase):
         self.assertIsNone(helpers.pick_head(cg, c, st, 8, None, 2))
         self.assertEqual(dict((t, w["blocked_by"]) for t, w in cg.admission.wait_reasons(c, st, 8, None, 2).items()), {"e": "memory", "f": "memory"})
         self.assertEqual(helpers.pick_head(cg, c, st, 8, None, 1)["ticket"], "e")
+        k = max(1.0, start_cost() / 0.05)
         env = {"CPU_GUARD_FAKE_MEMORY": "@" + pressure_file(self, 2)}
         h1 = self.holder()
-        self.cli("enter", "--lane", "first", "--holder", str(h1.pid), env=env, timeout=20)
+        self.cli("enter", "--lane", "first", "--holder", str(h1.pid), env=env, timeout=20 * k)
         h2, h3 = self.holder(), self.holder()
         p2 = self.popen_cli("enter", "--lane", "second", "--holder", str(h2.pid), env=env)
-        self.wait_until(lambda: len(json.loads(self.cli("status", "--json", env=env).stdout)["queue"]) == 1)
+        self.wait_until(lambda: len(json.loads(self.cli("status", "--json", env=env).stdout)["queue"]) == 1, timeout=15 * k)
         p3 = self.popen_cli("enter", "--lane", "third", "--holder", str(h3.pid), env=env)
-        d = self.wait_until(lambda: (lambda x: len(x["queue"]) == 2 and x)(json.loads(self.cli("status", "--json", env=env).stdout)))
+        d = self.wait_until(lambda: (lambda x: len(x["queue"]) == 2 and x)(json.loads(self.cli("status", "--json", env=env).stdout)), timeout=15 * k)
         self.assertEqual([(q["ticket"], q["position"], q["blocked_by"]) for q in d["queue"]], [("t-2", 1, "memory"), ("t-3", 2, "memory")])
-        time.sleep(0.6)
+        stays_queued(self, env, ["t-2", "t-3"])
         self.assertEqual((p2.poll(), p3.poll()), (None, None))
         pressure_file(self, 1)
-        out2, _ = p2.communicate(timeout=15)
+        out2, _ = p2.communicate(timeout=15 * k)
         self.assertIn("export CPU_GUARD_TICKET=t-2", out2)
         d = json.loads(self.cli("status", "--json", env=env).stdout)
         self.assertEqual([(q["ticket"], q["position"], q["blocked_by"]) for q in d["queue"]], [("t-3", 1, "cores")])
@@ -182,7 +191,7 @@ class MemoryGate(PoolCase):
         h2 = self.holder()
         p = self.popen_cli("enter", "--lane", "second", "--holder", str(h2.pid), env=env)
         self.wait_until(lambda: json.loads(self.cli("status", "--json", env=env).stdout)["queue"])
-        time.sleep(0.6)
+        stays_queued(self, env, ["t-2"])
         after = json.loads(self.cli("status", "--json", env=env).stdout)
         self.assertEqual([(r["ticket"], r["pids"], r["cores"]) for r in after["running"]], before)
         self.assertIsNone(h1.poll())

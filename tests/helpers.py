@@ -229,6 +229,16 @@ class GuardCase(unittest.TestCase):
         self.fail("timed out waiting for %s" % getattr(fn, "__name__", "condition"))
 
 
+def start_cost():
+    best = None
+    for _ in range(3):
+        t0 = time.time()
+        subprocess.run([PY, "-c", "pass"], capture_output=True, timeout=60)
+        d = time.time() - t0
+        best = d if best is None else min(best, d)
+    return best
+
+
 def cpu_seconds(pid):
     r = subprocess.run(["ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True, timeout=60)
     t = r.stdout.strip()

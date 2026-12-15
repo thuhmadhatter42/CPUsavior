@@ -215,6 +215,38 @@ JVAL = re.compile(r"^(\d+|\$.*|`.*)$")
 BUILD = re.compile(r"^build([:\-].*)?$")
 TIMEOUT_DUR = re.compile(r"^(\d+(\.\d+)?[smhd]?|\$.*)$")
 PYTHON = re.compile(r"^python[0-9.]*$")
+RUNNERS = ("npx", "bunx", "pnpx", "npm", "pnpm", "yarn", "bun")
+NODES = ("node", "nodejs")
+NODE_INLINE = ("-e", "-p", "--eval", "--print")
+VALUE_FLAGS = {
+    "npx": ("-p", "--package"),
+    "bunx": ("-p", "--package"),
+    "pnpx": ("-p", "--package"),
+    "npm": ("--prefix", "-w", "--workspace", "-C", "-p", "--package"),
+    "pnpm": ("--filter", "-F", "--dir", "-C", "--workspace", "-p", "--package"),
+    "yarn": ("--cwd", "-p", "--package"),
+    "bun": ("--cwd", "-p", "--package"),
+    "node": ("-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions") + NODE_INLINE,
+    "nodejs": ("-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions") + NODE_INLINE,
+}
+VALUE_FLAGS["python"] = ("-m", "-c", "-W", "-X", "-Q")
+VALUE_FLAGS["playwright"] = ("-c", "--config", "--project", "--reporter", "--add-reporter", "-g", "--grep", "-G", "--grep-invert",
+                             "-j", "--workers", "--output", "--shard", "--timeout", "--global-timeout", "--retries",
+                             "--repeat-each", "--max-failures", "--tsconfig", "--trace", "--ui-host", "--ui-port",
+                             "--test-list", "--test-list-invert", "--last-failed-file", "--update-source-method", "--run-agents")
+INLINE_FLAGS = {"node": NODE_INLINE, "nodejs": NODE_INLINE, "python": ("-m", "-c")}
+VALUE_FLAGS["nice"] = ("-n",)
+VALUE_FLAGS["env"] = ("-u", "-S", "-C", "-P")
+VALUE_FLAGS["caffeinate"] = ("-t", "-w")
+VALUE_FLAGS["timeout"] = VALUE_FLAGS["gtimeout"] = ("-k", "-s", "--kill-after", "--signal")
+VALUE_FLAGS["xcrun"] = ("-sdk", "--sdk", "-toolchain", "--toolchain")
+WRAPPERS = FLAG_SKIP + ("nice", "env", "caffeinate", "arch", "timeout", "gtimeout", "xcrun")
+WRAPPER_POSITIONAL = {"timeout": TIMEOUT_DUR, "gtimeout": TIMEOUT_DUR}
+FOREACH_VALUE_FLAGS = ("--include", "--exclude", "--from", "-j", "--jobs")
+RUNNER_WORDS = ("exec", "dlx", "x", "run")
+NODE_EXT = (".js", ".mjs", ".cjs")
+TSC_TOOLS = ("tsc", "vue-tsc")
+TSC_LIGHT = ("-v", "-h", "--help", "--version")
 BROWSER_PW_SUB = ("test", "screenshot", "pdf", "open", "codegen", "cr", "ff", "wk")
 LIGHT = {
     "make": ("-n", "--dry-run", "--just-print", "--recon", "-p", "--print-data-base", "-v", "--version", "-h", "--help", "-q", "--question"),
@@ -237,41 +269,11 @@ def strip_prefix(seg):
             i += 1
         elif v in SKIP_KW:
             i += 1
-        elif v in FLAG_SKIP:
-            i += 1
-            while i < n and seg[i].val.startswith("-"):
+        elif v in WRAPPERS:
+            k, _ = _arg_start(v, [t.val for t in seg[i + 1:]], assigns=env if v == "env" else None)
+            i += 1 + k
+            if v in WRAPPER_POSITIONAL and i < n and WRAPPER_POSITIONAL[v].match(seg[i].val):
                 i += 1
-        elif v == "nice":
-            i += 1
-            if i < n and seg[i].val == "-n":
-                i += 2
-            elif i < n and re.match(r"^-\d+$", seg[i].val):
-                i += 1
-        elif v == "env":
-            i += 1
-            while i < n and (ASSIGN.match(seg[i].val) or seg[i].val.startswith("-")):
-                m = ASSIGN.match(seg[i].val)
-                if m:
-                    env[m.group(1)] = m.group(2)
-                i += 2 if seg[i].val in ("-u", "-S", "-C", "-P") else 1
-        elif v == "caffeinate":
-            i += 1
-            while i < n and seg[i].val.startswith("-"):
-                i += 2 if seg[i].val in ("-t", "-w") else 1
-        elif v == "arch":
-            i += 1
-            while i < n and seg[i].val.startswith("-"):
-                i += 1
-        elif v in ("timeout", "gtimeout"):
-            i += 1
-            while i < n and seg[i].val.startswith("-"):
-                i += 2 if seg[i].val in ("-k", "-s", "--kill-after", "--signal") else 1
-            if i < n and TIMEOUT_DUR.match(seg[i].val):
-                i += 1
-        elif v == "xcrun":
-            i += 1
-            while i < n and seg[i].val.startswith("-"):
-                i += 2 if seg[i].val in ("-sdk", "--sdk", "-toolchain", "--toolchain") else 1
         else:
             break
     return i, env
@@ -284,41 +286,88 @@ def _in_real_search(path, cwd):
     return len(parts) == 1 and bool(cwd) and "real-search" in cwd.split("/")
 
 
+def _arg_start(name, args, words=(), assigns=None):
+    key = "python" if PYTHON.match(name) else name
+    valued = VALUE_FLAGS.get(key, ())
+    inline_flags = INLINE_FLAGS.get(key, ())
+    k, inline = 0, False
+    while k < len(args):
+        a = args[k]
+        if a in valued:
+            inline = inline or a in inline_flags
+            k += 2
+        elif key == "yarn" and a == "workspace":
+            k += 2
+        elif key == "yarn" and a == "workspaces":
+            k += 1
+            if k < len(args) and args[k] == "foreach":
+                k += 1
+                valued = valued + FOREACH_VALUE_FLAGS
+        elif key == "python" and len(a) > 2 and a[0] == "-" and a[1] != "-" and a[:2] in valued:
+            inline = inline or a[:2] in inline_flags
+            k += 1
+        elif assigns is not None and ASSIGN.match(a):
+            m = ASSIGN.match(a)
+            assigns[m.group(1)] = m.group(2)
+            k += 1
+        elif a.startswith("-") or a in words:
+            inline = inline or (key in NODES and a.startswith(("--eval=", "--print=")))
+            k += 1
+        else:
+            break
+    return k, inline
+
+
+def _package_tool(name, args):
+    if name == "corepack":
+        k, _ = _arg_start(name, args)
+        return _package_tool(os.path.basename(args[k]), args[k + 1:]) if k < len(args) else (None, [])
+    if name in NODES:
+        k, inline = _arg_start(name, args)
+        if inline or k >= len(args):
+            return None, []
+        script = os.path.basename(args[k])
+        return (os.path.splitext(script)[0] if script.endswith(NODE_EXT) else script), args[k + 1:]
+    if name not in RUNNERS:
+        return name, args
+    k, _ = _arg_start(name, args, RUNNER_WORDS)
+    if k < len(args):
+        return os.path.basename(args[k]), args[k + 1:]
+    return None, []
+
+
+def _builds_script(name, args):
+    k, _ = _arg_start(name, args)
+    if k >= len(args):
+        return False
+    sub = args[k]
+    if sub in ("run", "run-script"):
+        j, _ = _arg_start(name, args[k + 1:])
+        script = args[k + 1 + j:k + 2 + j]
+        return bool(script) and BUILD.match(script[0]) is not None
+    return name != "npm" and BUILD.match(sub) is not None
+
+
 def _browser_job(name, args, cwd):
-    """True when this command launches a headless browser (Playwright / Puppeteer / real-search render)."""
     if PYTHON.match(name):
-        rest = [a for a in args if not a.startswith("-")]
-        if not rest:
+        k, inline = _arg_start(name, args)
+        if inline or k >= len(args):
             return False
+        rest = [a for a in args[k:] if not a.startswith("-")]
         script = rest[0]
         base = os.path.basename(script)
         if not _in_real_search(script, cwd):
             return False
         if base == "render.py":
             return True
-        # search.py has no render flag; only its google / yandex engines always launch render.py
         return base == "search.py" and len(rest) > 1 and rest[1] in ("google", "yandex")
-    if name in ("node", "nodejs"):
-        if any(a in ("-e", "-p", "--eval", "--print") for a in args):
-            return False  # inline code, not a script path
-        rest = [a for a in args if not a.startswith("-")]
-        return bool(rest) and re.search(r"puppeteer|playwright", rest[0], re.I) is not None
-    if name == "playwright":
-        sub = [a for a in args if not a.startswith("-")]
-        return bool(sub) and sub[0] in BROWSER_PW_SUB
-    if name in ("npx", "bunx", "pnpx", "npm", "pnpm", "yarn", "bun"):
-        k = 0
-        while k < len(args):
-            a = args[k]
-            if a in ("-p", "--package"):
-                k += 2
-            elif a.startswith("-") or a in ("exec", "dlx", "x", "run"):
-                k += 1
-            else:
-                break
-        if k < len(args) and os.path.basename(args[k]) == "playwright":
-            sub = [a for a in args[k + 1:] if not a.startswith("-")]
-            return bool(sub) and sub[0] in BROWSER_PW_SUB
+    if name in NODES:
+        k, inline = _arg_start(name, args)
+        return not inline and k < len(args) and re.search(r"puppeteer|playwright", args[k], re.I) is not None
+    tool, rest = _package_tool(name, args)
+    if tool == "playwright":
+        k, _ = _arg_start("playwright", rest)
+        return k < len(rest) and rest[k] in BROWSER_PW_SUB
     return False
 
 
@@ -423,12 +472,31 @@ def shell_c_text(name, args):
     return args[k] if has_c and k < len(args) else None
 
 
+INFO_FLAGS = ("--help", "-h", "--version")
+PASS_THROUGH = ("--", "-args")
+
+
+def own_flags(args):
+    for k, a in enumerate(args):
+        if a in PASS_THROUGH:
+            return args[:k]
+    return args
+
+
+def info_call(name, args):
+    return any(a in INFO_FLAGS for a in own_flags(args))
+
+
 def classify(seg, i, cwd="", rules=None):
     vals = [t.val for t in seg[i:]]
     inner = shell_c_text(os.path.basename(vals[0]), vals[1:]) if vals else None
     if inner is not None:
         hits = analyze(inner, rules)[1]
         return Hit(hits[0][1].kind, None, None, hits[0][1].rule) if hits else None
+    if vals and info_call(os.path.basename(vals[0]), vals[1:]):
+        if rules and custom_rule(os.path.basename(vals[0]), " ".join(vals), rules) is not None:
+            door_error("door: help/version call passed ungated, skipping custom rule: %s" % " ".join(vals)[:200])
+        return None
     hit = _classify_builtin(seg, i, cwd)
     if hit is None and rules:
         r = custom_rule(os.path.basename(vals[0]), " ".join(vals), rules) if vals else None
@@ -449,14 +517,17 @@ def _classify_builtin(seg, i, cwd=""):
     args = vals[1:]
     if _browser_job(name, args, cwd):
         return _builtin("browser", i, i)
+    tool, rest = _package_tool(name, args)
+    if tool in TSC_TOOLS:
+        return None if any(a in TSC_LIGHT for a in own_flags(rest)) else _builtin("tsc", i, i)
     if PYTHON.match(name) and args and os.path.basename(args[0]) == "waf":
-        return _builtin("waf", i + 1, i + 1) if not any(a in LIGHT["waf"] for a in args[1:]) else None
+        return _builtin("waf", i + 1, i + 1) if not any(a in LIGHT["waf"] for a in own_flags(args[1:])) else None
     if name in ("sh", "bash", "zsh") and args and not args[0].startswith("-") and fnmatch.fnmatch(os.path.basename(args[0]), "build*.sh"):
         return _builtin("script", i + 1, i + 1)
     if name in ("make", "gmake"):
-        return None if any(a in LIGHT["make"] for a in args) else _builtin("make", i, i)
+        return None if any(a in LIGHT["make"] for a in own_flags(args)) else _builtin("make", i, i)
     if name in ("ninja", "waf", "xcodebuild", "ctest"):
-        return None if any(a in LIGHT[name] for a in args) else _builtin(name, i, i)
+        return None if any(a in LIGHT[name] for a in own_flags(args)) else _builtin(name, i, i)
     if name == "swift":
         return _builtin("swift", i, i + 1) if args and args[0] in ("build", "test") else None
     if name == "cargo":
@@ -469,15 +540,7 @@ def _classify_builtin(seg, i, cwd=""):
     if name == "go":
         return _builtin("go", i, i + 1) if args and args[0] in ("build", "test") else None
     if name in ("npm", "pnpm", "yarn", "bun"):
-        for k, a in enumerate(args):
-            if a in ("run", "run-script"):
-                nxt = [b for b in args[k + 1:] if not b.startswith("-")]
-                if nxt and BUILD.match(nxt[0]):
-                    return _builtin("node", i, i)
-                return None
-            if name != "npm" and BUILD.match(a) and a.split(":")[0].split("-")[0] == "build":
-                return _builtin("node", i, i)
-        return None
+        return _builtin("node", i, i) if _builds_script(name, args) else None
     if fnmatch.fnmatch(name, "build*.sh"):
         return _builtin("script", i, i)
     return None
@@ -489,7 +552,7 @@ JOBS_TXT = '"$CPU_GUARD_JOBS"'
 def build_edits(seg, hit, cwd):
     kind, tool, sub = hit.kind, hit.tool, hit.sub
     edits = []
-    if kind in ("browser", "custom") or tool is None:
+    if kind in ("browser", "tsc", "custom") or tool is None:
         return edits
     grants = cli_module().grants
     inject = grants.grant_flags(kind, grants.version_of(kind, seg[tool].val, cwd), JOBS_TXT)
