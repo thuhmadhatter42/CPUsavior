@@ -6,9 +6,6 @@ import Foundation
 //   change: cpu-guard lane set <L> --cores N | --priority high|normal|low | --door open|closed
 //           cpu-guard pool set N | pool auto
 //           cpu-guard rule add --comm <comm> --label <text>   (future runs of <comm> wait in line; nothing running is touched)
-//           cpu-guard lane set <L> --mem GB|auto | --sofia auto|yes|no      cpu-guard pool set-backfill off|safe|easy
-//           cpu-guard meter tick --json (every 10 s) | meter set --renice on|off --cores X --after S
-//           cpu-guard link refresh (every 15 s while a Mac is linked) | link add|rm|check | link sofia on|off | link set-default on|off | link set-cap N
 // Every failure (missing CLI, non-zero exit, timeout, undecodable JSON) is an AppLog error with the command and stderr.
 // A call that outlives its timeout is terminated: it is the app's own child process, never a guarded job.
 // Every child process the app starts (this CLI, and Connect's install.sh / uninstall.sh / `cpu-guard --version`) goes

@@ -1,17 +1,18 @@
 import Foundation
 
 @MainActor
-final class UpkeepModel {
+final class UpkeepModel: ObservableObject {
     static let shared = UpkeepModel(guardModel: GuardModel.shared)
 
-    static let meterSeconds: TimeInterval = 10
-    static let linkSeconds: TimeInterval = 15
+    nonisolated static let meterSeconds: TimeInterval = 10
+    nonisolated static let linkSeconds: TimeInterval = 15
 
     enum Chore: String, CaseIterable {
         case meter, link
 
         var command: GuardCommand { self == .meter ? .meterTick : .linkRefresh }
         var every: TimeInterval { self == .meter ? UpkeepModel.meterSeconds : UpkeepModel.linkSeconds }
+        var answersJSON: Bool { self == .meter }
     }
 
     private let cli: GuardCLI
@@ -20,7 +21,7 @@ final class UpkeepModel {
     private var timer: Timer?
     private var last: [Chore: Date] = [:]
     private var running = Set<Chore>()
-    private var failing: [Chore: String] = [:]
+    @Published private(set) var failing: [Chore: String] = [:]
     private var nextTry: [Chore: Date] = [:]
 
     init(cli: GuardCLI = GuardCLI(), guardModel: GuardModel?) {
@@ -33,6 +34,12 @@ final class UpkeepModel {
         if let nextTry, now < nextTry { return false }
         guard let last else { return true }
         return now.timeIntervalSince(last) >= chore.every
+    }
+
+    nonisolated static func reportedError(_ stdout: Data) -> String? {
+        guard let o = try? JSONSerialization.jsonObject(with: stdout) as? [String: Any], let e = o["error"] else { return nil }
+        let text = (e as? String) ?? "\(e)"
+        return text.isEmpty ? "unspecified error" : text
     }
 
     func start() {
@@ -64,7 +71,11 @@ final class UpkeepModel {
 
     private func took(_ c: Chore, _ r: Result<CLIResult, CLIError>, _ shown: String) {
         running.remove(c)
-        switch r {
+        var outcome = r
+        if case let .success(res) = r, c.answersJSON, let why = Self.reportedError(res.stdout) {
+            outcome = .failure(.reported(shown, why))
+        }
+        switch outcome {
         case .success:
             if failing[c] != nil { AppLog.shared.info("upkeep", "\(shown) works again") }
             failing[c] = nil
@@ -74,6 +85,10 @@ final class UpkeepModel {
             failing[c] = e.description
             nextTry[c] = Date().addingTimeInterval(e.isUnknownCommand ? 60 : c.every)
         }
+    }
+
+    var problemLine: String? {
+        failing.isEmpty ? nil : "Background upkeep is failing (\(failing.keys.map(\.rawValue).sorted().joined(separator: ", "))): see Help › Show Log."
     }
 
     var summary: [String] { failing.sorted { $0.key.rawValue < $1.key.rawValue }.map { "Last \($0.key.rawValue) error: \($0.value)" } }

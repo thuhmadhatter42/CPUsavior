@@ -246,6 +246,29 @@ final class ProFeaturesTests: XCTestCase {
         }
     }
 
+    func testUpkeepReadsAnErrorKeyAsFailure() {
+        typealias U = UpkeepModel
+        XCTAssertEqual(U.reportedError(Data(#"{"error":"no ps"}"#.utf8)), "no ps")
+        XCTAssertNil(U.reportedError(Data(#"{"ticked":true,"reniced":[]}"#.utf8)))
+        XCTAssertNil(U.reportedError(Data("linked sofia".utf8)))
+    }
+
+    @MainActor func testUpkeepSurfacesAMeterErrorAsAPopoverLine() async throws {
+        setenv("FAKE_CPU_GUARD_METER_ERROR", "process table unreadable", 1)
+        defer { unsetenv("FAKE_CPU_GUARD_METER_ERROR") }
+        try await withFakeAsync { cli, _ in
+            let model = GuardModel(cli: cli)
+            model.refresh()
+            try await self.until { model.status != nil }
+            let up = UpkeepModel(cli: cli, guardModel: model)
+            XCTAssertNil(up.problemLine)
+            up.step()
+            try await self.until { up.problemLine != nil }
+            XCTAssertTrue(up.problemLine?.contains("meter") == true)
+            XCTAssertTrue(up.summary.first?.contains("process table unreadable") == true)
+        }
+    }
+
     @MainActor func testTheModelSendsEachControlAsOneCall() async throws {
         try await withFakeAsync { cli, dir in
             let model = GuardModel(cli: cli)

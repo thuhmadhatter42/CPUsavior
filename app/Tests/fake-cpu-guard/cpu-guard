@@ -134,6 +134,9 @@ def main(argv):
         save(s); return 0
     if argv[:2] == ["meter", "tick"]:
         record(argv)
+        if os.environ.get("FAKE_CPU_GUARD_METER_ERROR"):
+            print(json.dumps({"error": os.environ["FAKE_CPU_GUARD_METER_ERROR"]}))
+            return 0
         print(json.dumps({"ticked": True, "reniced": []}))
         return 0
     if argv[:2] == ["meter", "set"]:

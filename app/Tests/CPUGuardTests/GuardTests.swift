@@ -170,4 +170,30 @@ final class GuardTests: XCTestCase {
         let r = GuardCLI(path: "/nonexistent/cpu-guard").status()
         guard case .failure(.notFound) = r else { return XCTFail("expected notFound, got \(r)") }
     }
+
+    func testGuardedUseCountsBookedCoresForJobsWithoutAReading() throws {
+        var s = try GuardStatus.decode(sample())
+        XCTAssertGreaterThan(s.running.count, 0)
+        s.running = [s.running[0], s.running[0], s.running[0]]
+        s.running[0].coresUsed = 1.5; s.running[0].cores = 4
+        s.running[1].coresUsed = nil; s.running[1].cores = 3
+        s.running[2].coresUsed = 0.5; s.running[2].cores = 2
+        XCTAssertEqual(try XCTUnwrap(s.guardedUse), 1.5 + 3 + 0.5, accuracy: 1e-9)
+        XCTAssertEqual(s.inUseText(pool: 8), "5.0/8")
+    }
+
+    func testSpokenUseReadsOfCores() throws {
+        let s = try GuardStatus.decode(sample())
+        XCTAssertEqual(s.spokenUse(pool: 8), "2.4 of 8 cores")
+    }
+
+    func testLabelTurnsRedPastThePoolOnly() {
+        typealias T = LabelTone
+        XCTAssertEqual(T.pick(hot: false, failing: false, use: 8.1, pool: 8, running: true), .alarm)
+        XCTAssertEqual(T.pick(hot: false, failing: false, use: 8.0, pool: 8, running: true), .running)
+        XCTAssertEqual(T.pick(hot: false, failing: false, use: 7.9, pool: 8, running: false), .idle)
+        XCTAssertEqual(T.pick(hot: true, failing: false, use: 1, pool: 8, running: true), .alarm)
+        XCTAssertEqual(T.pick(hot: false, failing: true, use: nil, pool: 0, running: false), .warn)
+        XCTAssertEqual(T.pick(hot: false, failing: true, use: 9, pool: 8, running: false), .alarm)
+    }
 }

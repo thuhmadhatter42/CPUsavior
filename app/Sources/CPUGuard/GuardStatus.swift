@@ -342,14 +342,16 @@ struct GuardStatus: Decodable, Equatable {
     }
 
     var guardedUse: Double? {
-        let used = running.compactMap(\.coresUsed)
-        if !used.isEmpty { return used.reduce(0, +) }
+        if running.contains(where: { $0.coresUsed != nil }) { return running.reduce(0) { $0 + ($1.coresUsed ?? Double($1.cores)) } }
         return coresBusy != nil && running.isEmpty ? 0 : nil
     }
     var use: Double { guardedUse ?? Double(coresInUse) }
     func litCores(pool: Int) -> Int {
         let n = Int(use.rounded())
         return use > Double(pool) ? max(n, pool + 1) : min(n, pool)
+    }
+    func spokenUse(pool: Int) -> String {
+        (guardedUse.map { String(format: "%.1f", $0) } ?? String(coresInUse)) + " of \(pool) cores"
     }
     func inUseText(pool: Int) -> String { (guardedUse.map { String(format: "%.1f", $0) } ?? String(coresInUse)) + "/\(pool)" }
 
