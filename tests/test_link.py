@@ -151,6 +151,23 @@ class Cap(unittest.TestCase):
         self.assertEqual(cg.cap.cap_cores(config(cap_pct=50), peer()), 12)
         self.assertEqual(cg.cap.cap_ram_gb(config(), peer()), 48.0)
 
+    def test_the_cap_never_passes_75_percent_whatever_the_core_count(self):
+        for logical in range(1, 33):
+            for pct in (1, 25, 33, 50, 67, 74, 75):
+                cores = cg.cap.cap_cores(config(cap_pct=pct), peer(logical_cpus=logical))
+                self.assertLessEqual(cores * 100, logical * pct, (logical, pct, cores))
+                self.assertGreater((cores + 1) * 100, logical * pct, (logical, pct, cores))
+            self.assertLessEqual(cg.cap.cap_cores(config(), peer(logical_cpus=logical)) / float(logical), 0.75)
+
+    def test_six_cores_get_four_never_five(self):
+        six = peer(logical_cpus=6, pool=6, cores_free=6.0, cores_busy=0.0, ram_gb=64.0, ram_avail_gb=60.0)
+        self.assertEqual(cg.cap.cap_cores(config(), six), 4)
+        self.assertEqual(cg.cap.cores_room(config(), state(), six), 4.0)
+        self.assertIsNone(cg.cap.blocked_by(config(), state(), six, 4, 2.0))
+        self.assertEqual(cg.cap.sent_cores(config(), six, 5), 4)
+        self.assertEqual(cg.cap.sent_cores(config(), six, 6), 4)
+        self.assertIn("4 cores", cg.cap.blocked_by(config(), state(), dict(six, cores_busy=1.0), 5, 2.0))
+
     def test_her_own_work_counts(self):
         busy = peer(cores_busy=15.0)
         self.assertEqual(cg.cap.cores_room(config(), state(), busy), 3.0)

@@ -96,7 +96,7 @@ def queue_part(ctx):
 
 
 def peer_row(config, state, name, link):
-    peer = peers.read(name)
+    peer = peers.read_safe(name)
     row = {"name": name, "host": link["host"], "reachable": False, "arch": None, "os": None, "swift": None, "version": None, "pool": None, "cores_free": None,
            "mem_free_gb": None, "running": None, "waiting": None, "checked_at": None, "unusable": "not looked at yet", "cap_cores": None, "used_cores": None, "busy_cores": None}
     if peer is None:

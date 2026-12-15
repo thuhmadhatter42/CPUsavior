@@ -9,6 +9,8 @@ import fakepeer
 import helpers
 from fakepeer import PeerCase
 
+cg = helpers.load_cli_module()
+
 
 class RouteAndRun(PeerCase):
     def test_a_job_runs_on_the_peer_and_the_temp_folder_is_gone(self):
@@ -61,7 +63,7 @@ class RouteAndRun(PeerCase):
             f.write("check:\n\t@sleep 30\n")
         subprocess.run(["/usr/bin/git", "-C", self.repo, "commit", "-aqm", "y", "--author=t <t@t>"], env=dict(os.environ, GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"))
         self.hog()
-        p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo)
+        p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo, env={"CPU_GUARD_CLEANUP_GRACE": "10"})
         self.wait_until(lambda: [r for r in self.status()["running"] if r["host"] == "sofia" and r["remote"]["phase"] == "running"])
         p.send_signal(signal.SIGTERM)
         self.assertEqual(p.wait(timeout=20), 143)
@@ -132,6 +134,233 @@ class RouteAndRun(PeerCase):
         self.assertEqual(self.remote_temp(), [])
 
 
+def commit_makefile(case, text):
+    with open(os.path.join(case.repo, "Makefile"), "w") as f:
+        f.write(text)
+    subprocess.run(["/usr/bin/git", "-C", case.repo, "commit", "-aqm", "y", "--author=t <t@t>"], env=dict(os.environ, GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"), check=True)
+
+
+class BadPeerRecords(PeerCase):
+    def waits_here(self):
+        self.hog()
+        job = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo)
+        self.wait_until(lambda: len(self.status()["queue"]) == 1)
+        time.sleep(2)
+        self.assertIsNone(job.poll(), "the job ran ungated")
+        self.assertEqual([r["host"] for r in self.status()["running"]], [self.status()["host"]])
+        self.assertEqual(len(self.status()["queue"]), 1)
+        self.assertIn("skipped", self.log_text())
+        self.assertNotIn("running ungated", self.log_text())
+        job.kill()
+
+    def test_a_corrupt_peer_file_is_skipped_and_the_job_stays_in_line(self):
+        self.ok("link", "refresh", "sofia")
+        open(os.path.join(self.rhome, "unreachable"), "w").close()
+        with open(os.path.join(self.home, "peers", "sofia.json"), "w") as f:
+            f.write("{not json")
+        self.waits_here()
+
+    def test_a_peer_file_missing_a_key_is_skipped_and_the_job_stays_in_line(self):
+        self.ok("link", "refresh", "sofia")
+        path = os.path.join(self.home, "peers", "sofia.json")
+        with open(path) as f:
+            record = json.load(f)
+        del record["gate"]
+        with open(path, "w") as f:
+            json.dump(record, f)
+        self.waits_here()
+
+
+class FreshLook(PeerCase):
+    peer_env = {"CPU_GUARD_FAKE_CPU": "80,10,10", "CPU_GUARD_FAKE_LOAD": "0", "CPU_GUARD_FAKE_MEMORY": "1"}
+
+    def test_the_cap_is_checked_against_a_fresh_probe_not_the_cached_one(self):
+        self.ok("link", "refresh", "sofia")
+        path = os.path.join(self.home, "peers", "sofia.json")
+        with open(path) as f:
+            record = json.load(f)
+        self.assertGreater(record["cores_busy"], record["logical_cpus"] * 0.75)
+        record.update(cores_busy=0.0, cores_free=float(record["pool"]), checked_ts=time.time())
+        with open(path, "w") as f:
+            json.dump(record, f)
+        self.hog()
+        job = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo)
+        self.wait_until(lambda: len(self.status()["queue"]) == 1)
+        time.sleep(3)
+        self.assertIsNone(job.poll(), "the job went to a peer that was over the cap")
+        self.assertEqual([r["host"] for r in self.status()["running"]], [self.status()["host"]])
+        self.assertGreater(json.load(open(path))["cores_busy"], record["logical_cpus"] * 0.75)
+        job.kill()
+
+
+class DroppedConnection(PeerCase):
+    def repo_files(self):
+        return {"Makefile": "check:\n\t@echo __CPU_SAVIOR_RC=0\n\t@echo hello\n"}
+
+    def lost(self, marker):
+        open(os.path.join(self.rhome, marker), "w").close()
+        self.hog()
+        r = self.job()
+        self.assertEqual(r.returncode, 255, (r.stdout, r.stderr))
+        self.assertIn("lost the connection to sofia", r.stderr)
+        self.assertIn("__CPU_SAVIOR_RC=0\nhello\n", r.stdout)
+        self.assertIn("failed rc=255", self.log_text())
+
+    def test_a_job_printing_the_old_marker_then_a_dropped_connection_is_lost(self):
+        self.lost("drop-connection")
+
+    def test_ssh_exiting_255_is_lost_even_when_the_real_marker_arrived(self):
+        self.lost("ssh-dies")
+
+    def test_a_job_printing_the_old_marker_alone_is_just_output(self):
+        self.hog()
+        r = self.job()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("__CPU_SAVIOR_RC=0\nhello\n", r.stdout)
+
+
+class CleanupQueue(helpers.GuardCase):
+    def setUp(self):
+        helpers.GuardCase.setUp(self)
+        old = os.environ.get("CPU_GUARD_HOME")
+        os.environ["CPU_GUARD_HOME"] = self.home
+        self.addCleanup(lambda: os.environ.pop("CPU_GUARD_HOME", None) if old is None else os.environ.update(CPU_GUARD_HOME=old))
+        cg.log.reset_logs()
+        self.addCleanup(cg.log.reset_logs)
+        cg.peers.write("sofia", {"name": "sofia", "reachable": True, "trash": "/x/trash"})
+
+    def test_retry_never_holds_the_queue_lock_while_it_waits_on_the_network(self):
+        cg.cleanup.write("sofia", [{"tmp": "Downloads/a temp/x", "since_ts": 0, "not_before": 0}])
+        real = cg.cleanup.trash_folder
+
+        def trash_while_a_job_queues(host, peer, tmp):
+            cg.cleanup.add("sofia", "Downloads/b temp/y", 0)
+            return True
+        cg.cleanup.trash_folder = trash_while_a_job_queues
+        self.addCleanup(setattr, cg.cleanup, "trash_folder", real)
+        started = time.time()
+        self.assertEqual(cg.cleanup.retry("sofia", "h"), 1)
+        self.assertLess(time.time() - started, 5)
+        self.assertEqual([i["tmp"] for i in cg.cleanup.read("sofia")], ["Downloads/b temp/y"])
+
+    def test_a_cleanup_queue_failure_never_loses_the_job_exit_code(self):
+        journey = cg.remote.Journey.__new__(cg.remote.Journey)
+        journey.name, journey.host, journey.tmp, journey.ticket = "sofia", "h", "Downloads/a temp/x", "t-1"
+        real = cg.cleanup.clean
+
+        def refuse(*a):
+            raise cg.errors.GuardError("cleanup.lock busy for 10s")
+        cg.cleanup.clean = refuse
+        self.addCleanup(setattr, cg.cleanup, "clean", real)
+        journey.clean_up(0.0)
+        self.assertIn("cleanup.lock busy", self.log_text())
+        realp = cg.slots.patch_remote
+        cg.slots.patch_remote = refuse
+        self.addCleanup(setattr, cg.slots, "patch_remote", realp)
+        journey.transfer_s = journey.run_s = 0.0
+        journey.mark("cleaning", rc=0)
+
+
+class Interrupt(PeerCase):
+    def setUp(self):
+        PeerCase.setUp(self)
+
+    def tearDown(self):
+        open(os.path.join(self.rhome, "job-stop"), "w").close()
+        self.wait_for_the_remote_job_to_go()
+        PeerCase.tearDown(self)
+
+    def wait_for_the_remote_job_to_go(self):
+        end = time.time() + 10
+        while time.time() < end and os.path.exists(os.path.join(self.rhome, "job-running")) and not os.path.exists(os.path.join(self.rhome, "job-exited")):
+            time.sleep(0.1)
+
+    def remote_cargo(self, body):
+        fakepeer.write_exec(os.path.join(self.rhome, "fakebin", "cargo"), "#!/bin/sh\n" + body)
+
+    def start(self, grace):
+        self.hog()
+        p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "cargo", "test", cwd=self.repo, env={"CPU_GUARD_CLEANUP_GRACE": grace})
+        self.wait_until(lambda: os.path.exists(os.path.join(self.rhome, "job-running")))
+        return p
+
+    def test_the_interrupt_reaches_the_remote_job_and_the_folder_goes_only_after_it_exits(self):
+        self.remote_cargo("trap 'sleep 2; touch \"$HOME/job-exited\"; exit 143' TERM\ntouch \"$HOME/job-running\"\nwhile :; do sleep 0.2; done\n")
+        p = self.start("20")
+        p.send_signal(signal.SIGTERM)
+        self.assertEqual(p.wait(timeout=30), 143)
+        self.assertTrue(os.path.exists(os.path.join(self.rhome, "job-exited")))
+        with open(os.path.join(self.rhome, "trash-order")) as f:
+            self.assertEqual(f.read(), "after\n")
+        self.assertEqual(self.remote_temp(), [])
+
+    def test_a_job_that_will_not_exit_keeps_its_folder_and_the_cleanup_is_queued(self):
+        self.remote_cargo("trap '' TERM\ntouch \"$HOME/job-running\"\nwhile [ ! -e \"$HOME/job-stop\" ]; do sleep 0.2; done\ntouch \"$HOME/job-exited\"\n")
+        p = self.start("1")
+        p.send_signal(signal.SIGTERM)
+        self.assertEqual(p.wait(timeout=30), 143)
+        self.assertEqual(len(self.remote_temp()), 1)
+        self.assertEqual(self.status()["cleanup_pending"], 1)
+        self.assertIn("did not exit within 1s", self.log_text())
+        self.assertFalse(os.path.exists(os.path.join(self.rhome, "trash-order")))
+
+
+class ReturnPatterns(PeerCase):
+    def test_a_return_pattern_matching_nothing_is_no_files_and_no_error(self):
+        self.hog()
+        r = self.job("--return", "out/report.txt", "--return", "out/*.zip")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("could not copy the results", r.stderr)
+        self.assertNotIn("transport", self.log_text())
+        self.assertNotIn("ERROR", self.log_text())
+        self.assertEqual(open(os.path.join(self.repo, "out", "report.txt")).read(), "report\n")
+
+
+class KeepsItsPlace(PeerCase):
+    def test_the_local_fallback_after_a_failed_copy_keeps_the_original_place(self):
+        self.ok("link", "refresh", "sofia")
+        open(os.path.join(self.rhome, "rsync-slow"), "w").close()
+        open(os.path.join(self.rhome, "rsync-fails"), "w").close()
+        self.hog()
+        first = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--who", "aaaaaaaa", "--", "make", "check", cwd=self.repo)
+        self.wait_until(lambda: [r for r in self.status()["running"] if r.get("host") == "sofia"])
+        second = self.popen_cli("run", "--cores", "1", "--lane", "other", "--sofia", "no", "--who", "bbbbbbbb", "--", "sleep", "1", cwd=self.work)
+        self.wait_until(lambda: [q for q in self.status()["queue"] if q["who"] == "bbbbbbbb"])
+        queue = self.wait_until(lambda: [q["who"] for q in self.status()["queue"]] if len(self.status()["queue"]) == 2 else None)
+        self.assertEqual(queue, ["aaaaaaaa", "bbbbbbbb"])
+        first.kill()
+        second.kill()
+
+
+class SpacedPaths(PeerCase):
+    def peer_parent(self):
+        d = os.path.join(helpers.TMPROOT, "a path with spaces")
+        os.makedirs(d, exist_ok=True)
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        return d
+
+    def peer_build(self):
+        d = os.path.join(helpers.TMPROOT, "a path with spaces", "checkout link")
+        os.makedirs(d, exist_ok=True)
+        link = os.path.join(d, "cpu guard")
+        if not os.path.islink(link):
+            os.symlink(helpers.CLI, link)
+        return {"cli": link}
+
+    def test_the_peer_guard_runs_from_a_path_with_spaces(self):
+        self.assertIn(" ", self.peer_root)
+        guard = os.path.join(self.rhome, ".claude", "scripts", "cpu-guard")
+        r = subprocess.run([guard, "status", "--json"], capture_output=True, text=True, env=dict(self.env, HOME=self.rhome))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["version"], helpers.VERSION)
+
+    def test_a_job_runs_on_a_peer_whose_paths_have_spaces(self):
+        self.hog()
+        r = self.job()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("hello from", r.stdout)
+
+
 class Switches(PeerCase):
     def stays_here(self, *extra):
         self.hog(4)
@@ -157,6 +386,11 @@ class Switches(PeerCase):
         r = self.job("--sofia", "yes")
         self.assertIn(self.rhome, r.stdout.replace("/private", ""))
         hog.terminate()
+
+    def test_enter_has_no_sofia_switch(self):
+        r = self.cli("enter", "--sofia", "yes")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("unrecognized arguments", r.stderr)
 
     def test_a_job_flag_yes_does_not_force_an_xcode_job_across(self):
         self.hog(4)

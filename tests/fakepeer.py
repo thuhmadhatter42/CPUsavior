@@ -1,4 +1,5 @@
 import os
+import shlex
 import subprocess
 
 import helpers
@@ -21,22 +22,28 @@ def forward(signum, frame):
         os.killpg(child.pid, signal.SIGTERM)
     except Exception:
         pass
+    os._exit(255)
 for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
     signal.signal(s, forward)
-drop = os.path.exists(os.path.join(home, "drop-sentinel")) and "run --lane" in cmd
+running = "run --lane" in cmd
+drop = os.path.exists(os.path.join(home, "drop-sentinel")) and running
+cut = os.path.exists(os.path.join(home, "drop-connection")) and running
+dies = os.path.exists(os.path.join(home, "ssh-dies")) and running
 for line in child.stdout:
-    if drop and line.startswith(b"__CPU_SAVIOR_RC="):
+    if (drop or cut) and line.startswith(b"__CPU_SAVIOR_RC_"):
         continue
     sys.stdout.buffer.write(line)
     sys.stdout.buffer.flush()
 child.wait()
-sys.exit(0)
+sys.exit(255 if cut or dies else 0)
 '''
 
 FAKE_RSYNC = r'''#!/usr/bin/env python3
-import os, shutil, sys
+import os, shutil, sys, time
 args = sys.argv[1:]
 home = os.environ["FAKE_REMOTE_HOME"]
+if os.path.exists(os.path.join(home, "rsync-slow")):
+    time.sleep(3)
 if os.path.exists(os.path.join(home, "rsync-fails")):
     sys.stderr.write("rsync: connection unexpectedly closed\n")
     sys.exit(23)
@@ -64,6 +71,7 @@ for n in names:
 
 FAKE_TRASH = r'''#!/bin/sh
 [ -e "$HOME/trash-fails" ] && { echo "trash: permission denied" >&2; exit 1; }
+[ -e "$HOME/job-running" ] && { [ -e "$HOME/job-exited" ] && echo after || echo before; } >> "$HOME/trash-order"
 mkdir -p "$HOME/.Trash"
 for p in "$@"; do mv "$p" "$HOME/.Trash/$(date +%s)-$(basename "$p")"; done
 '''
@@ -81,7 +89,7 @@ def write_exec(path, text):
     os.chmod(path, 0o755)
 
 
-def build_peer(root, peer_env):
+def build_peer(root, peer_env, py=None, cli=None):
     rhome = os.path.join(root, "rhome")
     write_exec(os.path.join(root, "fake-ssh"), FAKE_SSH)
     write_exec(os.path.join(root, "fake-rsync"), FAKE_RSYNC)
@@ -90,9 +98,9 @@ def build_peer(root, peer_env):
     write_exec(os.path.join(rhome, "fakebin", "vm_stat"), FAKE_VM)
     write_exec(os.path.join(rhome, "fakebin", "sysctl"), FAKE_SYSCTL)
     guard_home = os.path.join(root, "peer-guard-home")
-    exports = "".join("export %s=%s\n" % (k, v) for k, v in sorted(peer_env.items()))
+    exports = "".join("export %s=%s\n" % (k, shlex.quote(v)) for k, v in sorted(peer_env.items()))
     write_exec(os.path.join(rhome, ".claude", "scripts", "cpu-guard"),
-               "#!/bin/sh\nexport CPU_GUARD_HOME=%s\nexport CPU_GUARD_POLL=0.2\n%sexec %s %s \"$@\"\n" % (guard_home, exports, helpers.PY, helpers.CLI))
+               "#!/bin/sh\nexport CPU_GUARD_HOME=%s\nexport CPU_GUARD_POLL=0.2\n%sexec %s %s \"$@\"\n" % (shlex.quote(guard_home), exports, shlex.quote(py or helpers.PY), shlex.quote(cli or helpers.CLI)))
     return {"CPU_GUARD_SSH": os.path.join(root, "fake-ssh"), "CPU_GUARD_RSYNC": os.path.join(root, "fake-rsync"), "FAKE_REMOTE_HOME": rhome}, rhome, guard_home
 
 
@@ -114,8 +122,8 @@ class PeerCase(helpers.GuardCase):
     def setUp(self):
         helpers.GuardCase.setUp(self)
         import tempfile
-        self.peer_root = os.path.realpath(tempfile.mkdtemp(prefix="peer-", dir=helpers.TMPROOT))
-        extra, self.rhome, self.peer_home = build_peer(self.peer_root, self.peer_env)
+        self.peer_root = os.path.realpath(tempfile.mkdtemp(prefix="peer-", dir=self.peer_parent()))
+        extra, self.rhome, self.peer_home = build_peer(self.peer_root, self.peer_env, **self.peer_build())
         self.env.update(extra)
         self.env["CPU_GUARD_OFFLOAD_AFTER"] = "0"
         self.env["CPU_GUARD_CLEANUP_GRACE"] = "0"
@@ -124,6 +132,12 @@ class PeerCase(helpers.GuardCase):
         self.ok("link", "add", "sofia", "--host", "fakehost")
         self.ok("pool", "set", "1")
         self.ok("pool", "set-ceiling", "1.0")
+
+    def peer_parent(self):
+        return helpers.TMPROOT
+
+    def peer_build(self):
+        return {}
 
     def tearDown(self):
         import shutil

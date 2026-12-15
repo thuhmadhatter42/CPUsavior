@@ -3,6 +3,7 @@ import re
 import shlex
 import signal
 import sys
+import threading
 import time
 
 from cpuguard import cleanup, errors, knobs, lanes, log, peers, say, slots, store, transport
@@ -10,6 +11,8 @@ from cpuguard import cleanup, errors, knobs, lanes, log, peers, say, slots, stor
 
 GLOB = re.compile(r"^[A-Za-z0-9._/*?\[\]+@%=,:-]+$")
 PEER_PATH = "PATH=/usr/local/bin:/opt/homebrew/bin:$PATH"
+PIDFILE = ".cpu-savior.pid"
+PID_WRAPPER = 'echo $$ > "$1"; shift; exec "$@"'
 
 
 class NotStarted(errors.GuardError):
@@ -47,15 +50,35 @@ class Journey:
         self.peer = peers.read(self.name)
         self.tmp = temp_folder(lane, self.ticket)
         self.signum = None
+        self.phase = None
+        self.run_done = threading.Event()
+        self.pidfile = home_path(self.tmp + "/" + PIDFILE)
         self.transfer_s = 0.0
         self.run_s = 0.0
 
     def mark(self, phase, **more):
-        slots.patch_remote(self.ticket, phase=phase, transfer_s=round(self.transfer_s, 2), run_s=round(self.run_s, 2), tmp=self.tmp, **more)
+        try:
+            slots.patch_remote(self.ticket, phase=phase, transfer_s=round(self.transfer_s, 2), run_s=round(self.run_s, 2), tmp=self.tmp, **more)
+        except Exception as e:
+            log.error("remote: could not record phase %s for %s: %s: %s" % (phase, self.ticket, type(e).__name__, e))
 
     def on_signal(self, signum, frame):
+        first = self.signum is None
         self.signum = signum
-        transport.interrupt(signum)
+        if self.phase == "running":
+            threading.Thread(target=self.stop_remote, args=(signum, first), daemon=True).start()
+        else:
+            transport.interrupt(signum)
+
+    def stop_remote(self, signum, wait):
+        pf = self.pidfile
+        send = 'for i in 1 2 3 4 5 6 7 8 9 10; do [ -s %s ] && break; sleep 0.5; done; p=$(cat %s 2>/dev/null) && [ -n "$p" ] && kill -%d "$p"' % (pf, pf, signum)
+        rc, _ = transport.ssh_capture(self.host, send)
+        if rc != 0:
+            log.error("remote: could not pass signal %d on to the job %s on %s" % (signum, self.ticket, self.name))
+        if wait and not self.run_done.wait(knobs.cleanup_grace_s()):
+            log.error("remote: %s on %s did not exit within %gs of signal %d; its folder is kept" % (self.ticket, self.name, knobs.cleanup_grace_s(), signum))
+            transport.interrupt(signal.SIGTERM)
 
     def copy_in(self):
         job = self.assessment["job"]
@@ -73,14 +96,23 @@ class Journey:
         where = os.path.normpath(os.path.join(self.tmp, job.rel))
         remote_lane = "mbp-" + self.lane
         guard = peers.GUARD
-        return ("cd %s && %s && { %s status --json | grep -q %s || %s lane set %s --priority low >/dev/null; } && %s run --lane %s --who %s --label %s --cores %d -- %s"
-                % (home_path(where), PEER_PATH, guard, shlex.quote('"name": "%s"' % remote_lane), guard, shlex.quote(remote_lane), guard,
+        return ("cd %s && %s && { %s status --json | grep -q %s || %s lane set %s --priority low >/dev/null; } && /bin/sh -c %s sh %s %s run --lane %s --who %s --label %s --cores %d -- %s"
+                % (home_path(where), PEER_PATH, guard, shlex.quote('"name": "%s"' % remote_lane), guard, shlex.quote(remote_lane), shlex.quote(PID_WRAPPER), self.pidfile, guard,
                    shlex.quote(remote_lane), shlex.quote("mbp-" + self.ticket), shlex.quote(lanes.clean_label(self.label)), self.granted["remote"]["cores"],
                    " ".join(shlex.quote(a) for a in argv)))
 
     def run_command(self, argv):
         started = time.time()
-        rc = transport.ssh_stream(self.host, self.script(argv, self.granted["remote"]["cores"]))
+        self.phase = "running"
+        if self.signum:
+            self.phase = "returning"
+            self.run_done.set()
+            return 0
+        try:
+            rc = transport.ssh_stream(self.host, self.script(argv, self.granted["remote"]["cores"]))
+        finally:
+            self.phase = "returning"
+            self.run_done.set()
         self.run_s = time.time() - started
         return rc
 
@@ -90,7 +122,7 @@ class Journey:
         job = self.assessment["job"]
         started = time.time()
         where = os.path.normpath(os.path.join(self.tmp, job.rel))
-        expand = "cd %s && for g in %s; do for f in $g; do [ -e \"$f\" ] && printf '%%s\\n' \"$f\"; done; done" % (home_path(where), " ".join(patterns))
+        expand = "cd %s && for g in %s; do for f in $g; do if [ -e \"$f\" ]; then printf '%%s\\n' \"$f\"; fi; done; done" % (home_path(where), " ".join(patterns))
         rc, text = transport.ssh_capture(self.host, expand)
         if rc is None:
             return False
@@ -102,7 +134,17 @@ class Journey:
         return ok
 
     def clean_up(self, grace):
-        cleanup.clean(self.name, self.host, self.tmp, grace)
+        try:
+            cleanup.clean(self.name, self.host, self.tmp, grace)
+        except Exception as e:
+            log.error("remote: cleanup of %s on %s failed, the job's exit code stands: %s: %s" % (self.tmp, self.name, type(e).__name__, e))
+
+    def keep_folder(self, grace):
+        sys.stderr.write("CPU Savior: %s on %s did not stop; its folder stays and is cleaned up later\n" % (self.ticket, self.name))
+        try:
+            cleanup.add(self.name, self.tmp, time.time() + grace)
+        except Exception as e:
+            log.error("remote: could not queue the cleanup of %s on %s: %s: %s" % (self.tmp, self.name, type(e).__name__, e))
 
 
 def execute(granted, argv, assessment, lane, label, returns):
@@ -131,15 +173,20 @@ def drive(j, argv, patterns):
     j.mark("running")
     say.tell("CPU Savior: %s running on %s.\n" % (j.ticket, j.name))
     rc = j.run_command(argv)
+    if j.signum:
+        code = 128 + j.signum
+        if rc is None:
+            j.mark("lost")
+            j.keep_folder(knobs.cleanup_grace_s())
+        else:
+            j.mark("cleaning", rc=rc)
+            j.clean_up(0.0)
+        return code
     if rc is None:
         j.mark("lost")
         sys.stderr.write("CPU Savior: lost the connection to %s during %s; not rerun\n" % (j.name, j.ticket))
         j.clean_up(knobs.cleanup_grace_s())
-        return 128 + j.signum if j.signum else 255
-    if j.signum:
-        j.mark("cleaning", rc=rc)
-        j.clean_up(knobs.cleanup_grace_s())
-        return 128 + j.signum
+        return 255
     j.mark("returning", rc=rc)
     if not j.copy_back(patterns):
         log.error("remote: copy-back from %s failed for %s" % (j.name, j.ticket))

@@ -1,5 +1,6 @@
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -8,7 +9,7 @@ import sys
 from cpuguard import errors, log
 
 
-SENTINEL = re.compile(rb"^__CPU_SAVIOR_RC=(\d+)$")
+SSH_FAILED = 255
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"]
 _ACTIVE = []
 
@@ -28,12 +29,20 @@ def ssh_command_line():
     return " ".join(shlex.quote(a) for a in [ssh_bin()] + SSH_OPTIONS)
 
 
-def with_sentinel(script):
-    return "( %s\n); printf '\\n__CPU_SAVIOR_RC=%%s\\n' $?" % script
+def new_nonce():
+    return secrets.token_hex(12)
 
 
-def remote_command(script):
-    return "/bin/sh -c " + shlex.quote(with_sentinel(script))
+def sentinel_pattern(nonce):
+    return re.compile(("^__CPU_SAVIOR_RC_%s=(\\d+)$" % nonce).encode())
+
+
+def with_sentinel(script, nonce):
+    return "( %s\n); printf '\\n__CPU_SAVIOR_RC_%s=%%s\\n' $?" % (script, nonce)
+
+
+def remote_command(script, nonce):
+    return "/bin/sh -c " + shlex.quote(with_sentinel(script, nonce))
 
 
 def interrupt(signum):
@@ -60,25 +69,29 @@ def fail(what, rc, text):
     log.error("transport: %s failed rc=%s: %s" % (what, rc, first[0] if first else "no output"))
 
 
-def _sentinel_rc(lines):
+def _sentinel_rc(pattern, lines):
     rc = None
     for line in lines:
-        m = SENTINEL.match(line.rstrip(b"\n"))
+        m = pattern.match(line.rstrip(b"\n"))
         if m:
             rc = int(m.group(1))
     return rc
 
 
 def ssh_capture(host, script):
-    argv = [ssh_bin()] + SSH_OPTIONS + [host, remote_command(script)]
+    nonce = new_nonce()
+    pattern = sentinel_pattern(nonce)
+    argv = [ssh_bin()] + SSH_OPTIONS + [host, remote_command(script, nonce)]
     child = _spawn(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         out, err = child.communicate()
     finally:
         _release(child)
     lines = out.splitlines()
-    rc = _sentinel_rc(lines)
-    text = b"\n".join(l for l in lines if not SENTINEL.match(l)).decode("utf-8", "replace").rstrip("\n")
+    rc = _sentinel_rc(pattern, lines)
+    if child.returncode == SSH_FAILED:
+        rc = None
+    text = b"\n".join(l for l in lines if not pattern.match(l)).decode("utf-8", "replace").rstrip("\n")
     if rc is None:
         fail("ssh %s" % host, child.returncode, err.decode("utf-8", "replace") or text)
     elif rc != 0:
@@ -88,13 +101,15 @@ def ssh_capture(host, script):
 
 def ssh_stream(host, script, out=None):
     out = out or sys.stdout.buffer
-    argv = [ssh_bin()] + SSH_OPTIONS + [host, remote_command(script)]
+    nonce = new_nonce()
+    pattern = sentinel_pattern(nonce)
+    argv = [ssh_bin()] + SSH_OPTIONS + [host, remote_command(script, nonce)]
     child = _spawn(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     held = None
     rc = None
     try:
         for line in child.stdout:
-            m = SENTINEL.match(line.rstrip(b"\n"))
+            m = pattern.match(line.rstrip(b"\n"))
             if m:
                 rc = int(m.group(1))
                 held = None
@@ -113,6 +128,8 @@ def ssh_stream(host, script, out=None):
     if held is not None:
         out.write(held)
     out.flush()
+    if child.returncode == SSH_FAILED:
+        rc = None
     if rc is None:
         fail("ssh %s" % host, child.returncode, "no exit code came back")
     return rc

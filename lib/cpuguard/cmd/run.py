@@ -51,12 +51,12 @@ def assess_job(args, argv):
         return None
 
 
-def acquire_slot(args, argv, assessment):
+def acquire_slot(args, argv, assessment, kept=None):
     if os.environ.get("CPU_GUARD_HELD") == "1":
         return None
     slots.install_signal_raiser()
     try:
-        return slots.acquire(lanes.resolve_lane(args.lane), args.who or "", args.label or " ".join(argv), os.getpid(), args.cores, args.resume_ticket, assessment)
+        return slots.acquire(lanes.resolve_lane(args.lane), args.who or "", args.label or " ".join(argv), os.getpid(), args.cores, args.resume_ticket, assessment, kept)
     except errors.Interrupted:
         raise
     except BaseException as e:
@@ -123,7 +123,8 @@ def execute_remote(granted, args, argv, assessment):
         log.error("run: %s; running locally" % e)
         slots.drop_ticket(granted["ticket"])
         local = offload.stay("copy to %s failed" % granted["remote"]["peer"], "no")
-        return execute_local(acquire_slot(args, argv, local), argv)
+        kept = {"seq": granted["seq"], "since_ts": granted["since_ts"] - granted["waited"]}
+        return execute_local(acquire_slot(args, argv, local, kept), argv)
     finally:
         slots.drop_ticket(granted["ticket"])
 

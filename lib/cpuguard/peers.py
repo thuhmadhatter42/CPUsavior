@@ -18,7 +18,7 @@ echo @trash; command -v trash || for p in /usr/local/bin/trash /opt/homebrew/bin
 echo @guard; [ -x "$HOME/.claude/scripts/cpu-guard" ] && echo "$HOME/.claude/scripts/cpu-guard"
 echo @status; "$HOME/.claude/scripts/cpu-guard" status --json
 """
-GUARD = "$HOME/.claude/scripts/cpu-guard"
+GUARD = "\"$HOME/.claude/scripts/cpu-guard\""
 NAME_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
 
 
@@ -44,6 +44,14 @@ def read(name):
         return None
     except ValueError as e:
         raise errors.Corrupt("%s is corrupt: %s" % (path_of(name), e))
+
+
+def read_safe(name):
+    try:
+        return read(name)
+    except errors.GuardError as e:
+        log.error("peer %s skipped: %s" % (name, e))
+        return None
 
 
 def write(name, peer):
@@ -115,13 +123,13 @@ def parse(name, host, text):
 
 
 def refresh(name, host, force=False):
-    cached = read(name)
+    cached = read_safe(name)
     if not force and cached and time.time() - cached["checked_ts"] < knobs.PEER_TTL_S:
         return cached
     os.makedirs(os.path.dirname(path_of(name)), exist_ok=True)
     try:
         with store.locked(timeout=knobs.PEER_TTL_S, name=os.path.join("peers", name + ".refresh.lock")):
-            cached = read(name)
+            cached = read_safe(name)
             if not force and cached and time.time() - cached["checked_ts"] < knobs.PEER_TTL_S:
                 return cached
             rc, text = transport.ssh_capture(host, PROBE)

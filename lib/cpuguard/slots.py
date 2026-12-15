@@ -16,7 +16,7 @@ def running_entry(ticket, seq, lane, who, label, cores, pids, waited, adopted=Fa
     return run
 
 
-def acquire(lane, who, label, holder, asked=None, resume=None, assessment=None):
+def acquire(lane, who, label, holder, asked=None, resume=None, assessment=None, kept=None):
     label = lanes.clean_label(label)
     poll = float(os.environ.get("CPU_GUARD_POLL", "2"))
     t0 = time.time()
@@ -39,7 +39,10 @@ def acquire(lane, who, label, holder, asked=None, resume=None, assessment=None):
                 store.atomic_write(home.path_of("config.json"), config)
             state["seq"] += 1
             ticket = "t-%d" % state["seq"]
-            entry = {"ticket": ticket, "seq": state["seq"], "lane": lane, "who": who or "", "label": label or "",
+            seq = state["seq"]
+            if kept:
+                seq, t0 = kept["seq"], kept["since_ts"]
+            entry = {"ticket": ticket, "seq": seq, "lane": lane, "who": who or "", "label": label or "",
                      "holder": holder, "waiter": me, "since": say.now_iso(), "since_ts": t0}
             if asked:
                 entry["asked"] = asked
@@ -59,6 +62,8 @@ def acquire(lane, who, label, holder, asked=None, resume=None, assessment=None):
             reading = machine.cpu_reading()
             level = knobs.gate_memory(config)
             mine_peers, note = offload.candidates(config, assessment, time.time() - t0)
+            if mine_peers:
+                mine_peers = offload.confirm(config, store.load_state(heal=False), ticket, assessment, mine_peers, time.time())
             with store.locked():
                 config = store.load_config()
                 state = store.load_state()

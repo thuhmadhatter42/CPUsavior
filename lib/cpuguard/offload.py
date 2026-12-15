@@ -40,7 +40,7 @@ def assess(config, lane, argv, cwd, flag, returns):
         return stay(why, flag)
     note = "eligible"
     for name, link in links:
-        cached = peers.read(name)
+        cached = peers.read_safe(name)
         reason = qualify.peer_reason(job, cached) if cached else None
         if reason:
             note = reason
@@ -68,8 +68,13 @@ def candidates(config, assessment, waited):
         return [], None
     found, note = [], "eligible"
     for name, link in enabled_links(config):
-        peer = peers.refresh(name, link["host"])
-        reason = qualify.peer_reason(assessment["job"], peer)
+        try:
+            peer = peers.refresh(name, link["host"])
+            reason = qualify.peer_reason(assessment["job"], peer)
+        except Exception as e:
+            log.error("offload: peer %s skipped, its record is bad: %s: %s" % (name, type(e).__name__, e))
+            note = "%s has an unreadable record" % name
+            continue
         if reason:
             note = reason
             log.info("offload: %s not usable for this job: %s" % (name, reason))
@@ -79,14 +84,17 @@ def candidates(config, assessment, waited):
 
 
 def usable_cached(config):
-    cached = [peers.read(n) for n, _ in enabled_links(config)]
+    cached = [peers.read_safe(n) for n, _ in enabled_links(config)]
     return [p for p in cached if p and p.get("reachable") and not p.get("unusable")]
 
 
 def fitting(config, state, candidates, cores, mem):
     for peer in candidates:
-        if not admission.peer_blocked_by(peer, cap.sent_cores(config, peer, cores)) and not cap.blocked_by(config, state, peer, cores, mem):
-            return peer
+        try:
+            if not admission.peer_blocked_by(peer, cap.sent_cores(config, peer, cores)) and not cap.blocked_by(config, state, peer, cores, mem):
+                return peer
+        except Exception as e:
+            log.error("offload: peer %s skipped, its record is bad: %s: %s" % (peer.get("name"), type(e).__name__, e))
     return None
 
 
@@ -102,3 +110,21 @@ def route(config, state, ticket, mine_peers, now):
         if peer is not None:
             return {"peer": peer, "cores": cap.sent_cores(config, peer, cores), "mem_gb": mem} if mine else None
     return None
+
+
+def confirm(config, state, ticket, assessment, found, now):
+    try:
+        if not found or route(config, state, ticket, found, now) is None:
+            return found
+        sure = []
+        for peer in found:
+            current = peers.refresh(peer["name"], peer["host"], force=True)
+            reason = qualify.peer_reason(assessment["job"], current)
+            if reason:
+                log.info("offload: %s dropped after a fresh look: %s" % (peer["name"], reason))
+            else:
+                sure.append(current)
+        return sure
+    except Exception as e:
+        log.error("offload: fresh look at the peers failed, staying here: %s: %s" % (type(e).__name__, e))
+        return []

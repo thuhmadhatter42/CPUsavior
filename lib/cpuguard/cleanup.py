@@ -64,7 +64,7 @@ def trash_folder(host, peer, tmp):
 
 
 def clean(name, host, tmp, grace=0.0):
-    peer = peers.read(name)
+    peer = peers.read_safe(name)
     if not peer or not peer.get("trash"):
         add(name, tmp, time.time() + grace)
         return False
@@ -76,17 +76,22 @@ def clean(name, host, tmp, grace=0.0):
 
 
 def retry(name, host):
-    peer = peers.read(name)
+    peer = peers.read_safe(name)
     if not peer or not peer.get("reachable") or not peer.get("trash"):
         return 0
-    done = 0
-    with store.locked(timeout=120.0, name=LOCK):
-        left = []
-        for item in read(name):
-            if item["not_before"] <= time.time() and trash_folder(host, peer, item["tmp"]):
-                done += 1
-                log.info("cleanup retry done on %s: %s" % (name, item["tmp"]))
-            else:
-                left.append(item)
-        write(name, left)
-    return done
+    with store.locked(timeout=10.0, name=LOCK):
+        due = [i for i in read(name) if i["not_before"] <= time.time()]
+    gone = []
+    for item in due:
+        try:
+            done = trash_folder(host, peer, item["tmp"])
+        except errors.GuardError as e:
+            log.error("cleanup retry on %s: %s" % (name, e))
+            continue
+        if done:
+            gone.append(item["tmp"])
+            log.info("cleanup retry done on %s: %s" % (name, item["tmp"]))
+    if gone:
+        with store.locked(timeout=10.0, name=LOCK):
+            write(name, [i for i in read(name) if i["tmp"] not in gone])
+    return len(gone)

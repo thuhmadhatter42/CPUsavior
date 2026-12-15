@@ -14,7 +14,6 @@ def add(subparsers):
     jobargs.add_identity(e)
     e.add_argument("--holder", type=argtypes.holder_arg, help="Shell pid that owns the slot")
     jobargs.add_size(e)
-    jobargs.add_sofia(e)
 
 
 def run(args, tail):
