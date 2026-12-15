@@ -21,6 +21,9 @@ final class GuardTests: XCTestCase {
         XCTAssertEqual(s.poolCalculated, 10)
         XCTAssertEqual(s.defaultCores, 4)
         XCTAssertEqual(s.coresInUse, 6)
+        XCTAssertEqual(s.coresBusy, 7.5)
+        XCTAssertEqual(s.inUseText(pool: 8), "7.5/8")
+        XCTAssertEqual(s.litCores, 8)
         XCTAssertEqual(s.load, [5.1, 6.0, 7.2])
         XCTAssertEqual(s.lanes.map(\.name), ["Jtools", "cpu-guard", "beat-key"])
         XCTAssertFalse(s.lanes[2].doorOpen)
@@ -30,6 +33,8 @@ final class GuardTests: XCTestCase {
 
     func testThePlansOwnExampleDecodes() throws {
         let s = try GuardStatus.decode(Data(Self.planExample.utf8))
+        XCTAssertNil(s.coresBusy)
+        XCTAssertEqual(s.inUseText(pool: 8), "4/8")
         XCTAssertEqual(s.queue.first?.why, "needs cores")
         XCTAssertEqual(s.running.first?.cores, 4)
     }

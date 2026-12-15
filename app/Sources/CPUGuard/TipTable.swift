@@ -13,7 +13,7 @@ extension HouseTips {
     static let load = HouseTip("LOAD", "Load average over 1, 5 and 15 minutes.")
     static let agent = HouseTip("ROW", "Show or hide its job and biggest processes.")
     static let inLog = HouseTip("DETAILS", "The whole message is in the log: Help, Show Log.")
-    static let guardCores = HouseTip("GUARD", "Cores the guard has handed out, of its pool.")
+    static let guardCores = HouseTip("GUARD", "Cores the Mac is really using now, of the guard's pool.")
     static let lanesPanel = HouseTip("LANES AND POOL", "Idle lanes and the pool, with their settings.")
     static let presetChip = HouseTip("PRESET", "Switch every Customize area to this preset.")
 

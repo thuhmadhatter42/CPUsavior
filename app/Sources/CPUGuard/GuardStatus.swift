@@ -6,6 +6,7 @@ struct GuardStatus: Decodable, Equatable {
     var host: String = ""
     var pool: Int = 0
     var coresInUse: Int = 0
+    var coresBusy: Double?
     var load: [Double] = []
     var lanes: [Lane] = []
     var running: [RunningJob] = []
@@ -107,7 +108,7 @@ struct GuardStatus: Decodable, Equatable {
     enum CodingKeys: String, CodingKey {
         case version, host, pool, load, lanes, running, queue
         case coresInUse = "cores_in_use", poolMode = "pool_mode", poolCalculated = "pool_calculated", loadLimit = "load_limit"
-        case defaultCores = "default_cores"
+        case defaultCores = "default_cores", coresBusy = "cores_busy"
     }
 
     init() {}
@@ -125,7 +126,12 @@ struct GuardStatus: Decodable, Equatable {
         poolCalculated = try c.decodeIfPresent(Int.self, forKey: .poolCalculated)
         loadLimit = try c.decodeIfPresent(Double.self, forKey: .loadLimit)
         defaultCores = try c.decodeIfPresent(Int.self, forKey: .defaultCores)
+        coresBusy = try c.decodeIfPresent(Double.self, forKey: .coresBusy)
     }
+
+    var busy: Double { coresBusy ?? Double(coresInUse) }
+    var litCores: Int { Int(busy.rounded()) }
+    func inUseText(pool: Int) -> String { (coresBusy.map { String(format: "%.1f", $0) } ?? String(coresInUse)) + "/\(pool)" }
 
     func cores(forLane lane: String) -> Int? { lanes.first { $0.name == lane }?.cores ?? defaultCores }
 

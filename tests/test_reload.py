@@ -77,12 +77,70 @@ class Reload(GuardCase):
         self.procs.append(w)
         self.wait_until(lambda: self.queued() == [("t-2", 1)])
         self.put(self.source() + "\ndef (:\n")
-        self.wait_until(lambda: "code changed under waiter t-2, but the new file does not compile" in self.log_text())
+        self.wait_until(lambda: "code changed under waiter t-2, but the new file cannot resume a ticket" in self.log_text())
+        self.assertIn("SyntaxError", self.log_text())
         self.assertNotIn("re-execs", self.log_text())
         self.assertIsNone(w.poll())
         self.cli("leave", "--ticket", "t-1")
         out, err = w.communicate(timeout=15)
         self.assertIn("CPU_GUARD_TICKET=t-2", out, err)
+
+    def old_cli(self):
+        old = subprocess.run(["git", "-C", ROOT, "show", "%s:bin/cpu-guard" % OLD_COMMIT], capture_output=True, text=True)
+        if old.returncode != 0:
+            self.skipTest("no git history here: %s" % old.stderr.strip())
+        return old.stdout
+
+    def test_a_rollback_to_code_that_cannot_resume_keeps_the_waiter_on_the_running_code(self):
+        old = self.old_cli()
+        self.first_job()
+        w = subprocess.Popen([PY, self.copy, "enter", "--lane", "L", "--holder", str(self.holder().pid)],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+        self.procs.append(w)
+        self.wait_until(lambda: self.queued() == [("t-2", 1)])
+        self.put(old)
+        self.wait_until(lambda: "code changed under waiter t-2, but the new file cannot resume a ticket" in self.log_text())
+        time.sleep(1.0)
+        self.assertEqual(self.log_text().count("cannot resume a ticket"), 1)
+        self.assertNotIn("re-execs", self.log_text())
+        self.assertNotIn("enter failed", self.log_text())
+        self.assertIsNone(w.poll())
+        self.assertEqual(self.queued(), [("t-2", 1)])
+        self.cli("leave", "--ticket", "t-1")
+        out, err = w.communicate(timeout=15)
+        self.assertIn("CPU_GUARD_TICKET=t-2", out, err)
+        self.assertIn("CPU Savior: you're in — t-2", err)
+
+    def test_a_resume_ticket_that_left_the_line_fails_open_and_says_why(self):
+        self.first_job()
+        r = self.cli("enter", "--lane", "L", "--resume-ticket", "t-9", "--holder", str(self.holder().pid))
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        self.assertIn("resume: t-9 is not in the line under waiter", self.log_text())
+        self.assertIn("enter failed, letting the job through ungated", self.log_text())
+        self.assertEqual(self.queued(), [])
+
+    def test_an_old_code_waiter_at_the_head_holds_new_waiters_until_its_lane_frees(self):
+        with open(self.copy, "w") as f:
+            f.write(self.old_cli())
+        self.env["CPU_GUARD_FAKE_CPU"] = "0,0,100"
+        self.env["CPU_GUARD_FAKE_SYSCTL"] = "hw.logicalcpu=10,hw.memsize=34359738368"
+        self.first_job()
+        old = subprocess.Popen([PY, self.copy, "enter", "--lane", "L", "--holder", str(self.holder().pid)],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+        self.procs.append(old)
+        self.wait_until(lambda: self.queued() == [("t-2", 1)])
+        new = self.popen_cli("enter", "--lane", "K", "--holder", str(self.holder().pid))
+        self.wait_until(lambda: self.queued() == [("t-2", 1), ("t-3", 2)])
+        time.sleep(1.0)
+        self.assertEqual((old.poll(), new.poll()), (None, None))
+        self.assertEqual([q["reason"] for q in self.status()["queue"]], ["ready", "behind t-2 (#1)"])
+        self.cli("leave", "--ticket", "t-1")
+        o_out, _ = old.communicate(timeout=15)
+        n_out, _ = new.communicate(timeout=15)
+        self.assertIn("CPU_GUARD_TICKET=t-2", o_out)
+        self.assertIn("CPU_GUARD_TICKET=t-3", n_out)
+        admits = [l.split()[3] for l in self.log_text().splitlines() if " admit " in l]
+        self.assertEqual(admits, ["t-1", "t-2", "t-3"])
 
     def test_state_from_before_this_version_reads_and_releases(self):
         h = self.holder()
@@ -98,11 +156,8 @@ class Reload(GuardCase):
         self.assertNotIn("corrupt", self.log_text())
 
     def test_the_code_before_this_version_reads_new_state_and_releases(self):
-        old = subprocess.run(["git", "-C", ROOT, "show", "%s:bin/cpu-guard" % OLD_COMMIT], capture_output=True, text=True)
-        if old.returncode != 0:
-            self.skipTest("no git history here: %s" % old.stderr.strip())
         with open(self.copy, "w") as f:
-            f.write(old.stdout)
+            f.write(self.old_cli())
         self.env["CPU_GUARD_FAKE_CPU"] = "0,0,100"
         self.first_job()
         r = self.cli("enter", "--lane", "K", "--cores", "1", "--holder", str(self.holder().pid))

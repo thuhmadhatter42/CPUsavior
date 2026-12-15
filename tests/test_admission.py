@@ -236,6 +236,18 @@ class RealUse(unittest.TestCase):
         self.assertEqual(cg.wait_reasons(c, st, 8, free=free)["a"]["reason"], "needs 4 cores, ceiling reached")
         self.assertEqual(cg.pick_head(dict(c, ceiling_factor=2.5), st, 8, free=free)["ticket"], "a")
 
+    def test_a_clock_stepped_back_never_stalls_the_line(self):
+        now = 1000.0
+        c = dict(cfg(pool=8, A={"cores": 4}), reserve=2)
+        future = state(running=[self.running("r", 4, -3600, now)], queue=[job("a", "A", 1)])
+        self.assertEqual(cg.ramping(future, now), [])
+        self.assertAlmostEqual(cg.free_cores(c, future, 100.0, now), 8.0)
+        st = state()
+        st["last_admit_ts"] = now + 3600
+        self.assertFalse(cg.paced(st, now, 2.0))
+        st["cpu_idle"] = {"idle": 5.0, "at": now + 3600}
+        self.assertEqual(cg.smooth_idle(st, {"idle": 80.0}, now), 80.0)
+
     def test_one_admission_per_tick(self):
         st = state()
         st["last_admit_ts"] = 100.0

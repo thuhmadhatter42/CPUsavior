@@ -132,8 +132,8 @@ struct GuardStrip: View {
             if display.shows("cores") {
                 HStack(spacing: 8) {
                     Text("Guard").font(Look.font(11)).foregroundColor(Look.dim)
-                    CoreBar(inUse: model.status?.coresInUse ?? 0, pool: model.pool)
-                    Text(model.status.map { "\($0.coresInUse)/\(model.pool)" } ?? "–/–")
+                    CoreBar(inUse: model.status?.litCores ?? 0, pool: model.pool, booked: model.status?.coresInUse ?? 0)
+                    Text(model.status.map { $0.inUseText(pool: model.pool) } ?? "–/–")
                         .font(Look.number(11, .medium))
                         .foregroundColor(model.running ? theme.color : Look.label)
                         .fixedSize()
@@ -206,6 +206,7 @@ struct ContentHeight: PreferenceKey {
 struct CoreBar: View {
     let inUse: Int
     let pool: Int
+    var booked = 0
     @Environment(\.accent) private var theme
 
     var body: some View {
@@ -220,7 +221,7 @@ struct CoreBar: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(inUse) of \(pool) cores in use")
+        .accessibilityLabel("\(inUse) of \(pool) cores busy, \(booked) booked")
     }
 }
 

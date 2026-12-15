@@ -106,7 +106,7 @@ must not retry.
   (first job whose door is open) goes in when all hold:
   - `needs x start_fraction <= free` (`start_fraction` default 0.5, `pool set-start-fraction 0.5..1.0`: declared cores
     are a cap, `-jN`, and measured use runs far below it; 17:41 had 0.8 of 4 in use), where `free = idle_cores - reserve - starting`: `idle_cores` = logical CPUs x the Mac's idle
-    share, smoothed (exponential, `IDLE_TAU_S` 6 s) over every poll and kept in `state.json` (`cpu_idle`) so it survives
+    share, smoothed (exponential, `IDLE_TAU_S` 6 s) over every poll (waiters and `status`, which the app polls) and kept in `state.json` (`cpu_idle`) so it survives
     between CLI calls (one 0.25 s sample swung 7.9% to 31.8% idle in 4 s on this Mac); `reserve` = J's cores
     (`pool reserve`, default 2); `starting` = the full size of every job let in less than `RAMP_S` (30 s) ago.
   - `booked + needs <= ceiling`, `booked` = the cores every running job declared, `ceiling` = floor(ceiling_factor x pool),
@@ -132,10 +132,12 @@ must not retry.
   the reason changes, and `CPU Savior: you're in — t-1098, lane Artemis, 4 cores, waited 3m10s.` The door's deny
   text says the same in the future tense (`you'll be #3 ...`).
 - **New code reaches waiting jobs (0.1.9)**: a waiting `enter` / `run` checks its own script file (mtime, size) every
-  poll. When it has changed and stayed the same for one more poll, and the new file compiles, the waiter logs
+  poll. When it has changed and stayed the same for one more poll, and the new file answers `--supports-resume` with
+  `resume 1` (so a rollback to code without resume, or a file that does not run, never gets the ticket), the waiter logs
   `code changed: waiter t-N pid P re-execs the new code, same ticket` and `exec`s it with a hidden
   `--resume-ticket t-N`: same pid, same ticket, same place in line (`resumed t-N ...` in the log). A new file
-  that does not compile is logged and never run; the waiter keeps the old code. `install.sh` puts each file with
+  that fails the check is logged once and never run; the waiter keeps its running code. Persisted timestamps
+  (`since_ts`, `last_admit_ts`, `cpu_idle.at`) that lie in the future after a clock step back count as stale. `install.sh` puts each file with
   copy-then-rename, so a waiter never sees half a file. A running job is only its child command plus the `run`
   wrapper or the shell's `EXIT` trap, which release by ticket (`leave`), the same in old and new code. State
   only gains fields (`cpu_idle`, `last_admit_ts`, `asked`); the code before 0.1.9 reads and writes them through
