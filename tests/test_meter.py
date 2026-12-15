@@ -364,9 +364,16 @@ BUSY = "while :; do :; done"
 class Live(GuardCase):
     def spawn_agent(self):
         script = "exec -a claude %s -c '%s -c \"while True: pass\"; true'" % ("/bin/sh", sys.executable)
-        p = subprocess.Popen(["/bin/sh", "-c", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        p = subprocess.Popen(["/bin/sh", "-c", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         self.procs.append(p)
+        self.addCleanup(self.reap_group, p.pid)
         return p
+
+    def reap_group(self, pgid):
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
     def tree_rows(self, root_pid):
         mine = os.getuid()
