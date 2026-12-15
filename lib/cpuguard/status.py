@@ -1,7 +1,8 @@
 import datetime
+import os
 import time
 
-from cpuguard import admission, history, home, knobs, lanes, log, machine, say, slots, store, usage
+from cpuguard import admission, history, home, knobs, lanes, log, machine, say, slots, store, tally, usage
 
 
 def inputs():
@@ -70,7 +71,14 @@ def queue_core(ctx, q):
             "needs": w["needs"], "asked": q.get("asked"), "reason": w["reason"], "behind": w["behind"]}
 
 
-RUNNING_FIELDS = [running_core, running_mem]
+def running_keeper(ctx, r):
+    k = r.get("keeper")
+    if k is None:
+        return {"keeper": "polling", "keeper_why": "no keeper process holds this job, its pids are polled", "jobserver": False}
+    return {"keeper": k.get("mode", "event"), "keeper_why": k.get("why"), "jobserver": bool(k.get("fifo")) and os.path.exists(k["fifo"])}
+
+
+RUNNING_FIELDS = [running_core, running_mem, running_keeper]
 QUEUE_FIELDS = [queue_core, queue_mem]
 
 
@@ -114,6 +122,11 @@ def lanes_part(ctx):
     return {"lanes": rows}
 
 
+def keeper_part(ctx):
+    state = ctx["state"]
+    return {"keepers_lost": tally.today(state, "keepers_lost", ctx["now"]), "slot_leaks": tally.today(state, "slot_leaks", ctx["now"])}
+
+
 def running_part(ctx):
     return {"running": ctx["running"]}
 
@@ -122,7 +135,7 @@ def queue_part(ctx):
     return {"queue": ctx["queue"]}
 
 
-STATUS_PARTS = [machine_part, pool_part, ram_part, lanes_part, running_part, queue_part]
+STATUS_PARTS = [machine_part, pool_part, ram_part, lanes_part, keeper_part, running_part, queue_part]
 
 
 def snapshot():

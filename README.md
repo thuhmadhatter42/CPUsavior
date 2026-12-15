@@ -163,12 +163,9 @@ below is `lib/cpuguard/<file>`; modules call each other as `module.fn()`, never 
 
 Signal path: Bash call -> door `analyze` (tokenize -> `classify`, `shell_c_text` for `sh -c`) -> deny with `enter` (the door reads the
 line through `admission.preview`) -> `cmd/enter` or `cmd/run` -> `slots.acquire` (queue -> each poll: one `machine.cpu_reading`,
-`knobs.gate_memory` only when the memory gate is on, `machine.mem_avail_gb`, `history.load` -> under the lock `usage.measure` (each running
-job's `phys_footprint`, every 5 s) -> `admission.decide` = `view` (`smooth_idle`, `smooth_mem`, `free_cores`, `ceiling`, `booked`, RAM free for
-jobs) -> `line_head` / `blocked_by` (ceiling, cores, ram, load, memory) -> head ready? admit it; head ready for 10 s without taking its slot ->
-`first_fit_after` passes it over; head blocked on ceiling, cores or ram -> `backfill_pick` (`holds_head` delay check, `shadow`, `fits_beside` rule b,
-rule a in `easy`) -> `paced` -> `admission.settle`, admit, `running_entry`; else `line_place` ->
-`say.place_text` to stderr) -> exports + trap (`cmd/run`: `execute_local`) -> build -> `leave` / `drop_ticket` (`history.record`) / `reap` (`proctable.live_pids`).
+`knobs.gate_memory` only when the memory gate is on -> under the lock `admission.decide` = `view` (`smooth_idle`, `free_cores`, `ceiling`,
+`booked`) -> `line_head` / `blocked_by` (ceiling, free, load, memory) -> `paced` -> admit, `running_entry`; else `line_place` ->
+`say.place_text` to stderr) -> `keeper.launch` (`keeper.spawn` double fork; the keeper takes `slots/T.lock`, `jobserver.create` makes `slots/T.fifo`, writes its `keeper` into the entry) -> exports + trap (`cmd/run`: `execute_local`, `keeper.record_pid`) -> build (nested `cmd/run` `execute_nested` -> `jobserver.borrow`; the door and `rewrite_argv` read `grants.grant_flags`) -> the keeper's `wake` kqueue sees every pid exit -> `slots.drop_ticket` (`keeper.finish`: audit the FIFO, remove the slot files) -> every waiter's `wake.DirWatch` on `slots/` wakes; `leave` / `reap` (`keeper.settle` probes the lock, `proctable.live_pids` for entries without a keeper).
 By hand: `cmd/adopt` -> `slots.running_entry` (adopted). Views: `cmd/status` -> `status.snapshot` (`STATUS_PARTS` over one `inputs`:
 `machine.cpu_reading`, `memory_reading`, `slots.reap`, `smooth_idle`, `free_cores`, `wait_reasons`; `usage.job_cores_used` reads `ps` once
 for each running job's real use) -> JSON / `status.render`. `status`, `procs`, `store` and the schemas in `docs/` are frozen first
@@ -190,11 +187,19 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | processes | proctable.py | `libproc`, `live_pids`, `table`, `rusage`, `default_holder`, `parse_ps`, `read_ps`, `read_cwds`, `held_tree` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers |
 | use | usage.py | `job_cores_used`, `sample_job`, `measure` | the cores each running job really uses; its RAM footprint now and at peak |
 | reload | reload.py | `code_stamp`, `module_files`, `reexec`, `resume_argv`, `remember_argv` | a waiter moves onto newly installed code (entry, release pointer or any module file) with its ticket and place |
-| slots | slots.py | `acquire`, `running_entry`, `drop_ticket`, `reap`, `caps_env`, `install_signal_raiser` | wait in line, admit, release, clear dead holders |
+| slots | slots.py | `acquire`, `running_entry`, `drop_ticket`, `reap`, `caps_env` (with the jobserver exports), `install_signal_raiser` | wait in line, admit, release, clear dead holders |
+| keeper | keeper.py | `launch`, `spawn`, `holds`, `settle`, `finish`, `sweep`, `record_pid`, `read_pids` | spawn a job's keeper, probe its lock, audit the FIFO at release, remove the slot files |
+| keeper process | keeper_loop.py | `serve`, `event_loop`, `poll_loop`, `sample` | the detached process: holds the lock, makes the FIFO, wakes on its pids' exit (kqueue) or polls, samples the job's memory, releases the ticket |
+| sweep | sweep.py | `reap` | the one clean-up of dead holders and waiters; asks each keeper's lock first, respawns a lost keeper, clears orphan slot files (a leaf module, `slots.reap` re-exports it) |
+| jobserver | jobserver.py | `create`, `drain`, `borrow`, `parse_auth` | the job's FIFO of slot bytes and the nested client that borrows from it under one gather lock |
+| wake | wake.py | `available`, `unavailable_why`, `proc_exit`, `vnode`, `DirWatch` | the kqueue pieces; waiters sleep on `slots/` and wake on any change |
+| slot files | slotfiles.py | `directory`, `ensure`, `path`, `tickets_on_disk`, `remove` | the one owner of `slots/T.lock .fifo .pids .gather` names |
+| counters | tally.py | `today`, `bump` | per-day counters in state (`keepers_lost`, `slot_leaks`) |
+| grants | grants.py | `grant_flags`, `version_of`, `locate` | how the grant reaches make, ninja, swift, xcodebuild, cargo, cmake: one table for the door and for `run` |
 | view | status.py | `snapshot`, `STATUS_PARTS`, `RUNNING_FIELDS`, `QUEUE_FIELDS`, `render` | status JSON (cpu, reserve, real use per job and for the Mac) and text |
 | agents | procs.py | `build_procs`, `collect_procs`, `classify_proc`, `is_agent_row`, `is_runtime_row` | every process linked to the agent that started it |
 | rules | rules.py | `load_door`, `config_rules`, `door_path` | the door's classifier, loaded once; the custom rules |
-| commands | cmd/*.py | `add`, `run` in `enter`, `leave`, `run`, `status`, `lane`, `pool`, `adopt`, `procs`, `rule` | one command each: its parser and its run; `cmd/jobargs`, `cmd/argtypes` hold the shared flags and types |
+| commands | cmd/*.py | `add`, `run` in `enter`, `leave`, `run`, `status`, `lane`, `pool`, `adopt`, `procs`, `rule`, `keep` (hidden) | one command each: its parser and its run; `cmd/jobargs`, `cmd/argtypes` hold the shared flags and types |
 | routing | main.py | `COMMANDS`, `build_parser`, `main` | args -> command; imports every module so one process never mixes two versions |
 | door | hooks/cpu-guard-door.py | `classify`, `shell_c_text`, `build_edits`, `gated_command`, `size_flags` | gate heavy commands (also inside `sh -c`); the deny text and the gated command it hands back |
 
@@ -264,7 +269,7 @@ is skipped by `rule ls` and never answers for `rule add`.
 - A waiting `enter` whose stderr closes (the agent's pipe went away) stays in line and logs `stderr closed`
   once. Before, it died with BrokenPipeError, failed open and let the build run ungated (8 times on
   2026-12-09, `enter failed: BrokenPipeError` in the log).
-- Waiters poll every 2 s (env `CPU_GUARD_POLL` for tests) and use no CPU between polls.
+- Waiters wake the moment `slots/` changes (a keeper admits or releases) and otherwise poll every 2 s (env `CPU_GUARD_POLL` for tests) for the CPU smoothing; between wakes they use no CPU.
 
 ## Data and logs
 

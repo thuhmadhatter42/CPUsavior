@@ -1,0 +1,265 @@
+import fcntl
+import os
+import re
+import shlex
+import signal
+import struct
+import subprocess
+import termios
+import threading
+import time
+import unittest
+from unittest import mock
+
+import helpers
+from helpers import GuardCase, CLI, PY
+from test_hook import DoorCase
+from test_keeper import KeeperCase, alive
+
+cg = helpers.load_cli_module()
+
+
+def fifo_bytes(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        return struct.unpack("i", fcntl.ioctl(fd, termios.FIONREAD, struct.pack("i", 0)))[0]
+    finally:
+        os.close(fd)
+
+
+class SlotsInTheFifo(KeeperCase):
+    def test_a_grant_of_four_fills_the_fifo_with_three_and_death_removes_it(self):
+        h = self.holder()
+        ticket = self.enter(h, 4)
+        fifo = self.keeper_of(ticket)["fifo"]
+        self.assertEqual(fifo_bytes(fifo), 3)
+        row = self.status()["running"][0]
+        self.assertEqual((row["keeper"], row["jobserver"]), ("event", True))
+        self.assertEqual(self.status()["slot_leaks"], 0)
+        self.kill(h.pid)
+        self.wait_until(lambda: not os.path.exists(fifo), timeout=1.0, step=0.01)
+        self.assertEqual(self.slot_files(), [])
+        self.assertEqual(self.status()["running"], [])
+
+    def test_a_one_core_grant_has_an_empty_fifo(self):
+        h = self.holder()
+        ticket = self.enter(h, 1)
+        self.assertEqual(fifo_bytes(self.keeper_of(ticket)["fifo"]), 0)
+
+
+class NestedRun(KeeperCase):
+    def outer(self, body, cores=4):
+        hold = os.path.join(self.work, "hold")
+        open(hold, "w").close()
+        self.env["JS_PY"] = PY
+        self.env["JS_CLI"] = CLI
+        self.env["JS_WORK"] = self.work
+        script = self.write("outer.sh", body, 0o755)
+        p = self.popen_cli("run", "--lane", "K", "--cores", str(cores), "--", "sh", script)
+        self.wait_until(lambda: self.running() and self.running()[0].get("keeper"))
+        return p, hold, self.keeper_of(self.running()[0]["ticket"])["fifo"]
+
+    def test_three_nested_runs_share_one_grant_and_give_every_slot_back(self):
+        body = ('log="$JS_WORK/log"\n'
+                'for i in 1 2 3; do "$JS_PY" "$JS_CLI" run --cores 2 -- sh -c \'echo s >> "$0"; sleep 0.4; echo e >> "$0"\' "$log" & done\n'
+                'wait\ntouch "$JS_WORK/done"\nwhile [ -e "$JS_WORK/hold" ]; do sleep 0.05; done\n')
+        p, hold, fifo = self.outer(body)
+        self.wait_until(lambda: os.path.exists(os.path.join(self.work, "done")), timeout=30)
+        self.assertEqual(fifo_bytes(fifo), 3)
+        with open(os.path.join(self.work, "log")) as f:
+            marks = f.read().split()
+        self.assertEqual(sorted(marks), ["e"] * 3 + ["s"] * 3)
+        self.assertEqual(marks, ["s", "e"] * 3, "two clients holding 2 slots each would be 4 of 3")
+        os.remove(hold)
+        self.assertEqual(p.wait(timeout=10), 0)
+        self.assertNotIn("slot leak", self.log_text())
+        self.assertEqual(self.status()["slot_leaks"], 0)
+
+    def test_a_killed_nested_run_is_caught_by_the_audit(self):
+        body = ('"$JS_PY" "$JS_CLI" run --cores 1 -- sleep 30 &\necho $! > "$JS_WORK/nested"\n'
+                'while [ -e "$JS_WORK/hold" ]; do sleep 0.05; done\n')
+        p, hold, fifo = self.outer(body)
+        self.wait_until(lambda: os.path.exists(os.path.join(self.work, "nested")) and fifo_bytes(fifo) == 2)
+        with open(os.path.join(self.work, "nested")) as f:
+            nested = int(f.read())
+        kids = subprocess.run(["pgrep", "-P", str(nested)], capture_output=True, text=True).stdout.split()
+        os.kill(nested, signal.SIGKILL)
+        for k in kids:
+            os.kill(int(k), signal.SIGKILL)
+        self.assertEqual(fifo_bytes(fifo), 2)
+        os.remove(hold)
+        self.assertEqual(p.wait(timeout=10), 0)
+        self.wait_until(lambda: "slot leak: t-1 got 2 of 3 back" in self.log_text())
+        self.assertEqual(self.status()["slot_leaks"], 1)
+
+    def test_a_missing_fifo_runs_the_command_on_one_core(self):
+        env = {"CPU_GUARD_HELD": "1", "CPU_GUARD_JOBS": "4", "CPU_GUARD_JOBSERVER": "fifo:%s/slots/none.fifo" % self.home}
+        r = self.cli("run", "--cores", "3", "--", "sh", "-c", 'echo "$JOBS"', env=env)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "1"), r.stderr)
+        self.assertIn("unusable, running on one core", self.log_text("cpu-guard.log") + self.log_text("door-errors.log") + self.error_text())
+
+    def error_text(self):
+        text = ""
+        for root, _, files in os.walk(os.path.join(self.home, "logs")):
+            for f in files:
+                with open(os.path.join(root, f)) as fh:
+                    text += fh.read()
+        return text
+
+
+class GatherLock(unittest.TestCase):
+    def setUp(self):
+        self.home = helpers.tempfile.mkdtemp(prefix="home-", dir=helpers.TMPROOT)
+        self.old = os.environ.get("CPU_GUARD_HOME")
+        os.environ["CPU_GUARD_HOME"] = self.home
+        cg.slotfiles.ensure()
+
+    def tearDown(self):
+        if self.old is None:
+            del os.environ["CPU_GUARD_HOME"]
+        else:
+            os.environ["CPU_GUARD_HOME"] = self.old
+        helpers.shutil.rmtree(self.home, ignore_errors=True)
+
+    def test_two_half_filled_gatherers_never_deadlock(self):
+        fd, fifo = cg.jobserver.create("t-1", 4)
+        real = os.read
+        holders = []
+        peak = []
+        lock = threading.Lock()
+
+        def slow(f, n):
+            data = real(f, n)
+            time.sleep(0.05)
+            return data
+
+        def client():
+            with cg.jobserver.borrow(fifo, 2):
+                with lock:
+                    holders.append(1)
+                    peak.append(len(holders))
+                time.sleep(0.1)
+                with lock:
+                    holders.pop()
+
+        threads = [threading.Thread(target=client, daemon=True) for _ in range(3)]
+        with mock.patch.object(cg.jobserver.os, "read", slow):
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=8)
+        stuck = [t for t in threads if t.is_alive()]
+        os.write(fd, b"+++")
+        self.assertEqual(stuck, [], "gatherers deadlocked")
+        self.assertEqual(max(peak), 1)
+        self.assertEqual(fifo_bytes(fifo), 3 + 3)
+        os.close(fd)
+
+
+class TheTableOfGrants(unittest.TestCase):
+    def test_what_each_tool_is_given(self):
+        g = cg.grants.grant_flags
+        self.assertEqual(g("ninja", (1, 12), 4), ("-j", "4"))
+        self.assertEqual(g("ninja", None, 4), ("-j", "4"))
+        self.assertEqual(g("ninja", (1, 13), 4), ())
+        self.assertEqual(g("ninja", (2, 0), 4), ())
+        self.assertEqual(g("swift", None, 4), ("-j", "4"))
+        self.assertEqual(g("xcodebuild", None, 4), ("-jobs", "4"))
+        for tool in ("make", "gmake", "cargo", "cmake", "go", "waf"):
+            self.assertEqual(g(tool, None, 4), (), tool)
+
+    def test_locate_finds_the_subcommand_to_inject_after(self):
+        self.assertEqual(cg.grants.locate(["swift", "build"]), ("swift", 1))
+        self.assertEqual(cg.grants.locate(["swift", "package"]), (None, None))
+        self.assertEqual(cg.grants.locate(["/usr/bin/xcodebuild", "-scheme", "X"]), ("xcodebuild", 0))
+
+    def test_explicit_values_are_rewritten_and_missing_ones_injected(self):
+        rewrite = cg.cmd_run.rewrite_argv
+        self.assertEqual(rewrite(["swift", "build", "-j", "9", "-c", "release"], 3), ["swift", "build", "-j", "3", "-c", "release"])
+        self.assertEqual(rewrite(["swift", "test"], 3), ["swift", "test", "-j", "3"])
+        self.assertEqual(rewrite(["xcodebuild", "-jobs", "9", "x"], 3), ["xcodebuild", "-jobs", "3", "x"])
+        self.assertEqual(rewrite(["xcodebuild", "x"], 3), ["xcodebuild", "-jobs", "3", "x"])
+        self.assertEqual(rewrite(["make", "-j8", "all"], 3), ["make", "-j3", "all"])
+        self.assertEqual(rewrite(["make", "all"], 3), ["make", "all"])
+
+
+FAKE_TOOL = '#!/bin/sh\nif [ "$1" = --version ]; then echo "${FAKE_NINJA_VERSION:-1.12.1}"; exit 0; fi\necho "args=[$*] J=[$CPU_GUARD_JOBS] CARGO=[$CARGO_BUILD_JOBS] CMAKE=[$CMAKE_BUILD_PARALLEL_LEVEL] FIFO=[${CPU_GUARD_JOBSERVER:+yes}]"\n'
+
+
+class WhatEachToolGets(GuardCase):
+    def setUp(self):
+        GuardCase.setUp(self)
+        self.env["CPU_GUARD_FAKE_SYSCTL"] = "hw.logicalcpu=10,hw.memsize=34359738368"
+        self.bin = os.path.join(self.work, "bin")
+        os.makedirs(self.bin)
+        for tool in ("ninja", "swift", "xcodebuild", "cargo", "cmake", "gmake"):
+            p = os.path.join(self.bin, tool)
+            with open(p, "w") as f:
+                f.write(FAKE_TOOL)
+            os.chmod(p, 0o755)
+        self.env["PATH"] = self.bin + os.pathsep + self.env["PATH"]
+
+    def got(self, *argv, **env):
+        r = self.cli("run", "--lane", "T", "--cores", "3", "--", *argv, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_ninja_before_1_13_is_given_j_and_from_1_13_joins_the_fifo(self):
+        self.assertEqual(self.got("ninja", "all", FAKE_NINJA_VERSION="1.12.1"), "args=[-j 3 all] J=[3] CARGO=[3] CMAKE=[3] FIFO=[yes]")
+        self.assertEqual(self.got("ninja", "all", FAKE_NINJA_VERSION="1.13.0"), "args=[all] J=[3] CARGO=[3] CMAKE=[3] FIFO=[yes]")
+        self.assertEqual(self.got("ninja", "-j8", "all", FAKE_NINJA_VERSION="1.13.0"), "args=[-j3 all] J=[3] CARGO=[3] CMAKE=[3] FIFO=[yes]")
+
+    def test_swift_and_xcodebuild_get_their_own_flag(self):
+        self.assertIn("args=[build -j 3 -c release]", self.got("swift", "build", "-c", "release"))
+        self.assertIn("args=[test -j 3]", self.got("swift", "test", "-j", "12"))
+        self.assertIn("args=[-jobs 3 -scheme X]", self.got("xcodebuild", "-scheme", "X"))
+        self.assertIn("args=[-jobs 3 -scheme X]", self.got("xcodebuild", "-jobs", "9", "-scheme", "X"))
+
+    def test_cargo_and_cmake_get_their_environment_caps(self):
+        self.assertEqual(self.got("cargo", "build"), "args=[build] J=[3] CARGO=[3] CMAKE=[3] FIFO=[yes]")
+        self.assertEqual(self.got("cmake", "--build", "out"), "args=[--build out] J=[3] CARGO=[3] CMAKE=[3] FIFO=[yes]")
+
+    def test_gmake_keeps_its_explicit_j_at_the_grant(self):
+        self.assertIn("args=[-j3 all]", self.got("gmake", "-j64", "all"))
+
+    def test_apples_make_caps_at_j_and_ignores_the_fifo(self):
+        mk = self.write("Makefile", "all: a b c d e f\n\t@:\n" + "".join(
+            "%s:\n\t@echo s >> %s; sleep 0.4; echo e >> %s\n" % (t, os.path.join(self.work, "log"), os.path.join(self.work, "log")) for t in "abcdef"))
+        for argv in (["make", "-f", mk, "-j8", "all"], ["make", "-f", mk, "all"]):
+            open(os.path.join(self.work, "log"), "w").close()
+            r = self.cli("run", "--lane", "T", "--cores", "3", "--", "/usr/bin/make", *argv[1:])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(os.path.join(self.work, "log")) as f:
+                marks = f.read().split()
+            depth = peak = 0
+            for m in marks:
+                depth += 1 if m == "s" else -1
+                peak = max(peak, depth)
+            self.assertEqual(peak, 3, argv)
+
+
+class TheDoorEdits(DoorCase):
+    def fake_ninja(self, version):
+        d = os.path.join(self.work, "bin")
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, "ninja")
+        with open(p, "w") as f:
+            f.write('#!/bin/sh\necho %s\n' % version)
+        os.chmod(p, 0o755)
+        return d + os.pathsep + self.env["PATH"]
+
+    def test_the_door_reads_the_same_table(self):
+        line, _ = self.gated("ninja all", path=self.fake_ninja("1.12.1"))
+        self.assertTrue(line.endswith('ninja -j "$CPU_GUARD_JOBS" all'), line)
+        line, _ = self.gated("ninja all", path=self.fake_ninja("1.13.0"))
+        self.assertTrue(line.endswith("ninja all"), line)
+        line, _ = self.gated("ninja -j8 all", path=self.fake_ninja("1.13.0"))
+        self.assertTrue(line.endswith('ninja -j"$CPU_GUARD_JOBS" all'), line)
+        line, _ = self.gated("swift test")
+        self.assertTrue(line.endswith('swift test -j "$CPU_GUARD_JOBS"'), line)
+        line, _ = self.gated("xcodebuild -scheme X")
+        self.assertTrue(line.endswith('xcodebuild -jobs "$CPU_GUARD_JOBS" -scheme X'), line)
+
+
+if __name__ == "__main__":
+    unittest.main()

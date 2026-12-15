@@ -1,8 +1,9 @@
 import os
+import shlex
 import signal
 import time
 
-from cpuguard import admission, errors, history, home, knobs, lanes, log, machine, proctable, reload, say, store, sweep, usage
+from cpuguard import admission, errors, history, home, keeper, knobs, lanes, log, machine, reload, say, slotfiles, store, sweep, usage, wake
 
 
 reap = sweep.reap
@@ -63,8 +64,11 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
             log.info("queued %s lane=%s who=%s label=%r holder=%s asked=%s mem=%s kind=%s" % (ticket, lane, who, label, holder, asked or "lane", mem_asked or "auto", kind or "-"))
         store.atomic_write(home.path_of("state.json"), state)
     last = None
+    granted = None
+    slotfiles.ensure()
+    watch = wake.DirWatch(slotfiles.directory())
     try:
-        while True:
+        while granted is None:
             now_stamp = reload.code_stamp()
             if now_stamp != stamp:
                 if now_stamp == seen and reload.reexec(ticket, now_stamp):
@@ -102,20 +106,24 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                         ticket, lane, need, mem[0], mem[1], decision.how, "/" + decision.rule if decision.rule else "", now - t0, view.cores_free, view.mem_free_gb, view.idle, reading["idle"],
                         admission.booked(state), admission.ceiling(config, view.pool), len(state["running"])))
                     say.tell(say.admit_text(ticket, lane, need, decision.how, time.time() - t0))
-                    return run
+                    granted = run
+                    continue
                 place = decision.places[ticket]
                 store.atomic_write(home.path_of("state.json"), state)
             key = (place["position"], [e["ticket"] for e in place["ahead"]], None if place["wait"]["behind"] else place["wait"]["blocked_by"])
             if key != last:
                 say.tell("%s. %s, lane %s. You're in line; don't retry.\n" % (say.place_text(place, "you're"), ticket, lane))
                 last = key
-            time.sleep(poll)
+            watch.wait(poll)
+        return keeper.launch(granted)
     except BaseException:
         drop_ticket(ticket)
         raise
+    finally:
+        watch.close()
 
 
-def drop_ticket(ticket):
+def drop_ticket(ticket, cause="released"):
     try:
         with store.locked(timeout=3.0):
             state = store.load_state()
@@ -125,9 +133,11 @@ def drop_ticket(ticket):
                 return False
             state["running"] = [r for r in state["running"] if r["ticket"] != ticket]
             state["queue"] = [q for q in state["queue"] if q["ticket"] != ticket]
+            for r in was_running:
+                keeper.finish(state, r)
             store.atomic_write(home.path_of("state.json"), state)
             for r in was_running:
-                log.info("release %s lane=%s held=%.1fs" % (ticket, r["lane"], time.time() - r["since_ts"]))
+                log.info("release %s lane=%s held=%.1fs cause=%s" % (ticket, r["lane"], time.time() - r["since_ts"], cause))
                 if not r.get("adopted"):
                     history.record(r, time.time(), "exited", machine.host_name())
             for q in was_waiting:
@@ -138,10 +148,14 @@ def drop_ticket(ticket):
         return False
 
 
-def caps_env(cores):
+def caps_env(cores, fifo=None):
     n = str(int(cores))
-    return [("CPU_GUARD_JOBS", n), ("MAKEFLAGS", "-j" + n), ("JOBS", n), ("CMAKE_BUILD_PARALLEL_LEVEL", n),
+    makeflags = "-j" + n + ((" --jobserver-auth=fifo:" + fifo) if fifo else "")
+    caps = [("CPU_GUARD_JOBS", n), ("MAKEFLAGS", makeflags), ("JOBS", n), ("CMAKE_BUILD_PARALLEL_LEVEL", n),
             ("CARGO_BUILD_JOBS", n), ("CPU_GUARD_HELD", "1")]
+    if fifo:
+        caps.append(("CPU_GUARD_JOBSERVER", "fifo:" + fifo))
+    return caps
 
 
 def install_signal_raiser():

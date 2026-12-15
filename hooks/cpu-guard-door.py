@@ -491,6 +491,8 @@ def build_edits(seg, hit):
     edits = []
     if kind in ("browser", "custom") or tool is None:
         return edits
+    grants = cli_module().grants
+    inject = grants.grant_flags(kind, grants.version_of(kind), JOBS_TXT)
     found = False
     k = tool + 1
     while k < len(seg):
@@ -514,12 +516,9 @@ def build_edits(seg, hit):
             edits.append((seg[k].start, seg[k].end, "--jobs=" + JOBS_TXT))
             found = True
         k += 1
-    if not found:
-        if kind == "xcodebuild":
-            edits.append((seg[tool].end, seg[tool].end, " -jobs " + JOBS_TXT))
-        elif kind in ("swift", "ninja"):
-            at = seg[sub].end
-            edits.append((at, at, " -j " + JOBS_TXT))
+    if not found and inject:
+        at = seg[sub].end
+        edits.append((at, at, " " + " ".join(inject)))
     return edits
 
 
