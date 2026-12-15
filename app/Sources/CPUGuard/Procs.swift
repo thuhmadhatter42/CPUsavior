@@ -174,14 +174,6 @@ struct ProcsSnapshot: Decodable, Equatable {
 }
 
 enum ProcText {
-    static func cores(_ pct: Double) -> String {
-        guard pct.isFinite else { return "–" }
-        return String(format: "%.1f cores", max(0, pct) / 100)
-    }
-    static func memory(_ mb: Double) -> String {
-        guard mb.isFinite else { return "–" }
-        return mb >= 1024 ? String(format: "%.1f GB", mb / 1024) : "\(Whole.clamped(mb.rounded())) MB"
-    }
     static func tail(_ folder: String, parts: Int = 2) -> String {
         let bits = folder.split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "…" && $0 != "~" }
         return bits.suffix(parts).joined(separator: "/")
@@ -247,7 +239,7 @@ struct HotAdvice: Equatable {
     }
 
     var line: String {
-        let cores = String(format: "%.1f", cpu / 100)
+        let cores = Shown.cores(cpu / 100)
         return "\(count) \(comm), \(cores) cores, " + (action == .gate ? "outside the line" : "escaped the line")
     }
 
@@ -271,7 +263,7 @@ struct GateRequest: Equatable, Identifiable {
         comm = advice.comm; count = advice.count; cpu = advice.cpu; agentName = agent.name
     }
 
-    var label: String { "CPU Savior: \(count) seen in \(agentName) at \(String(format: "%.1f", cpu / 100)) cores" }
+    var label: String { "CPU Savior: \(count) seen in \(agentName) at \(Shown.cores(cpu / 100)) cores" }
     var command: GuardCommand { .ruleAdd(comm: comm, label: label) }
 
     var title: String { "Gate \(comm)?" }

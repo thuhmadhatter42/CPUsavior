@@ -133,7 +133,7 @@ struct EngineSection: View {
             HStack(spacing: 8) {
                 Text("At").font(Look.font(11)).foregroundColor(Look.dim)
                 ChoiceRow(choices: AppPrefs.reniceCoresChoices.map(Pick.init), current: Pick(prefs.reniceCores),
-                          title: { $0.value == 1 ? "1 core" : String(format: "%g cores", $0.value) }, label: "Lower at") {
+                          title: { $0.value == 1 ? "1 core" : Shown.plain($0.value) + " cores" }, label: "Lower at") {
                     prefs.setReniceCores($0.value)
                     if model.reniceOn { model.setRenice(on: true, cores: prefs.reniceCores, after: prefs.reniceAfter) }
                 }

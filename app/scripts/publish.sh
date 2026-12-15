@@ -1,27 +1,4 @@
 #!/bin/bash
-# publish.sh: the ONE owner of "put a built CPU Savior version on GitHub". It is the Sparkle feed.
-#   app/scripts/publish.sh [--dry-run] [--pkg <path to the .pkg>]
-# What it does, in this order (J rules this app ships UNSIGNED and not notarized, 2026-12-08; Sparkle's own EdDSA signature is the trust):
-#   1. CHECKS, read-only; any failure stops here and nothing public happens:
-#      VERSION is N.N.N; the tree is clean; HEAD is at the tag <TAG_PREFIX>-<VERSION> and that tag is on origin;
-#      the .pkg exists and the app INSIDE it is this version, built from this very commit (its build number = the commit count),
-#      carries this release.conf's SUFeedURL and SUPublicEDKey, and Sparkle's Autoupdate helper in it is root-owned once installed
-#      (Sparkle refuses a .pkg update for an unsigned host otherwise: Autoupdate/SUInstaller.m, "not owned by root");
-#      the keychain key is the one the app embeds; no GitHub release of that tag exists (one that already holds the identical .pkg
-#      is only re-verified; any other is refused: a shipped version is never overwritten).
-#   2. BUILDS appcast.xml: ONE item, enclosure = the SAME .pkg the store gets, EdDSA-signed by sign_update from the login keychain
-#      (account in release.conf). Sparkle's generate_appcast does not do .pkg ("does not support package-based (.pkg) updates"),
-#      so sign_update + this script write the item (Beat Key's way). The file is uploaded as a space-free name
-#      (GitHub renames "CPU Savior-1.pkg" to "CPU.Savior-1.pkg"; the enclosure URL must be the URL GitHub really serves).
-#   3. PUBLISHES: a draft release <tag> on GITHUB_REPO with the .pkg + appcast.xml; checks GitHub kept the asset names, sizes and
-#      digests; then publishes it as the latest release.
-#   4. FINAL CHECK: the enclosure URL and the feed URL (what every installed copy reads) both end HTTP 200 and the feed names this version.
-# --dry-run does 1 and 2 for real (the .pkg and the keychain are really signed/verified) and stops before any GitHub write
-# (gh release create / edit) and before the final check. The git-state checks (clean tree, tag at HEAD, tag on origin) are then
-# only NOTED, because a dry run is how you test before the tag exists; a real run refuses on each.
-# Output: $CPU_GUARD_BUILD (default "/Volumes/MBP 2026/10-dev/CPUsavior-build", else $TMPDIR/CPUsavior-build); the log is
-# $CPU_GUARD_BUILD/logs/publish-<version>.log, every step and every failure with why. Restarts, installs and signs nothing else.
-# Test seams (tests/test_publish_sh.py): SPARKLE_BIN (dir with sign_update, generate_keys), PUBLISH_RETRY_SLEEP; gh, curl come from PATH.
 set -eEuo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
@@ -36,7 +13,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# shellcheck disable=SC1091
 . "$HERE/release.conf"
 for v in APP_NAME TAG_PREFIX GITHUB_REPO SPARKLE_ACCOUNT SPARKLE_PUBLIC_KEY; do
   [ -n "${!v:-}" ] || { echo "release.conf has no $v" >&2; exit 2; }

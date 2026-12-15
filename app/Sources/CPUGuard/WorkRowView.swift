@@ -85,7 +85,7 @@ struct WorkRowView: View {
             if !row.agents.isEmpty {
                 HStack(spacing: 2) {
                     Image(systemName: "cpu").font(.system(size: 9))
-                    Text(String(format: "%.1f", row.cpu / 100)).font(Look.number(11, .medium))
+                    Text(Shown.cores(row.cpu / 100)).font(Look.number(11, .medium))
                 }
                 .foregroundColor(hot ? Look.alarm : Look.label)
                 .fixedSize()
@@ -96,7 +96,7 @@ struct WorkRowView: View {
             if let since = row.running?.since ?? row.head?.since { Fact(text: Elapsed.short(since: since, now: model.now)) }
         case "label":
             if let l = row.running?.label ?? row.head?.label, !l.isEmpty { Fact(text: l, mono: false) }
-        case "memory": if !row.agents.isEmpty { Fact(text: ProcText.memory(row.rssMB)) }
+        case "memory": if !row.agents.isEmpty { Fact(text: Shown.memoryMB(row.rssMB)) }
         case "procs": if !row.agents.isEmpty { Fact(text: "\(row.procs)p") }
         case "who": if let w = row.running?.who ?? row.head?.who, !w.isEmpty { Fact(text: w) }
         case "ticket": if let t = row.running?.ticket ?? row.head?.ticket { Fact(text: t) }
@@ -122,7 +122,7 @@ struct WorkRowView: View {
             }
             if let j = row.running, let s = JobText.sharesLine(j) { DetailLine(label: "Tools", value: s) }
             if let j = row.running, let g = j.memNeedGB, g.isFinite {
-                DetailLine(label: "RAM", value: "\(JobText.gb(g)), \(JobText.sourceWords(j.memSource))")
+                DetailLine(label: "RAM", value: "\(Shown.gb(g)), \(JobText.sourceWords(j.memSource))")
             }
             if let h = row.head, let o = h.offload { DetailLine(label: "Other Mac", value: o == "eligible" ? "may run there" : o) }
             if store.shows("folder") {

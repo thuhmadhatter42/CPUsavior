@@ -22,7 +22,7 @@ struct AgentDetails: View {
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(Look.pill.fill(Look.control))
                     }
-                    Text(ProcText.cores(g.cpu)).font(Look.number(11)).foregroundColor(Look.dim).frame(minWidth: 62, alignment: .trailing)
+                    Text(Shown.pointsPhrase(g.cpu)).font(Look.number(11)).foregroundColor(Look.dim).frame(minWidth: 62, alignment: .trailing)
                 }
                 .accessibilityElement(children: .combine)
             }
@@ -45,7 +45,7 @@ struct AgentDetails: View {
                 }
             }
         } else {
-            Text("\(ProcText.cores(agent.ungatedCPU)) outside the line").font(Look.font(11, .medium)).foregroundColor(Look.alarm)
+            Text("\(Shown.pointsPhrase(agent.ungatedCPU)) outside the line").font(Look.font(11, .medium)).foregroundColor(Look.alarm)
         }
     }
 }
@@ -75,7 +75,7 @@ struct OtherRow: View {
                     Text("Not from an agent").font(Look.font(12, .medium))
                     Text("\(other.count)").font(Look.number(11)).foregroundColor(Look.dim)
                     Spacer(minLength: 4)
-                    Text(String(format: "%.1f", other.reduce(0) { $0 + $1.cpu } / 100)).font(Look.number(11, .medium))
+                    Text(Shown.cores(other.reduce(0) { $0 + $1.cpu } / 100)).font(Look.number(11, .medium))
                 }
                 .foregroundColor(Look.label)
                 .frame(height: 28)
@@ -89,8 +89,8 @@ struct OtherRow: View {
                     HStack(spacing: 8) {
                         Text(p.comm).font(Look.font(11)).foregroundColor(Look.label).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 4)
-                        Text(ProcText.memory(p.rssMB)).font(Look.number(11)).foregroundColor(Look.dim)
-                        Text(ProcText.cores(p.cpu)).font(Look.number(11)).foregroundColor(Look.dim).frame(minWidth: 62, alignment: .trailing)
+                        Text(Shown.memoryMB(p.rssMB)).font(Look.number(11)).foregroundColor(Look.dim)
+                        Text(Shown.pointsPhrase(p.cpu)).font(Look.number(11)).foregroundColor(Look.dim).frame(minWidth: 62, alignment: .trailing)
                     }
                     .padding(.leading, 15)
                     .accessibilityElement(children: .combine)

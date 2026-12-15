@@ -77,13 +77,13 @@ final class MachineStatsTests: XCTestCase {
     }
 
     func testTextIsAbbreviated() {
-        XCTAssertEqual(MachineText.bytes(512), "512B")
-        XCTAssertEqual(MachineText.bytes(1536), "1.5K")
-        XCTAssertEqual(MachineText.bytes(18.2 * 1024 * 1024 * 1024), "18.2G")
-        XCTAssertEqual(MachineText.bytes(250 * 1024 * 1024), "250M")
-        XCTAssertEqual(MachineText.rate(2048), "2.0K/s")
-        XCTAssertEqual(MachineText.percent(0.474), "47%")
-        XCTAssertEqual(MachineText.percent(1.3), "100%")
+        XCTAssertEqual(Shown.bytes(512), "512B")
+        XCTAssertEqual(Shown.bytes(1536), "1.5K")
+        XCTAssertEqual(Shown.bytes(18.2 * 1024 * 1024 * 1024), "18.2G")
+        XCTAssertEqual(Shown.bytes(250 * 1024 * 1024), "250M")
+        XCTAssertEqual(Shown.rate(2048), "2.0K/s")
+        XCTAssertEqual(Shown.percent(0.474), "47%")
+        XCTAssertEqual(Shown.percent(1.3), "100%")
     }
 
     func testRingPressureLevels() {
@@ -105,7 +105,8 @@ final class MachineStatsTests: XCTestCase {
                 vm: { .success(VMCounts(wired: 10, internalPages: 10)) },
                 swap: { .success((used: 0, total: 0)) },
                 pressure: { .success(.normal) },
-                interfaces: { [self] in .success(ifs.count > 1 ? ifs.removeFirst() : ifs[0]) })
+                interfaces: { [self] in .success(ifs.count > 1 ? ifs.removeFirst() : ifs[0]) },
+                pageSize: 16384, physicalMemory: 16 << 30)
         }
     }
 
@@ -125,8 +126,8 @@ final class MachineStatsTests: XCTestCase {
         let net = try XCTUnwrap(m.net)
         XCTAssertEqual(net.inPerSecond, 1000, accuracy: 1e-9)
         let mem = try XCTUnwrap(m.memory)
-        XCTAssertEqual(mem.total, ProcessInfo.processInfo.physicalMemory)
-        XCTAssertGreaterThan(mem.used, 0)
+        XCTAssertEqual(mem.total, 16 << 30)
+        XCTAssertEqual(mem.used, 20 * 16384)
         XCTAssertFalse(m.summary.contains { $0.contains("failing") }, m.summary.joined(separator: "\n"))
     }
 
@@ -149,12 +150,12 @@ final class MachineStatsTests: XCTestCase {
 
     func testNonFiniteNumbersShowTheNoReadingDashNotAZero() {
         for bad in [Double.nan, .infinity, -.infinity] {
-            XCTAssertEqual(MachineText.bytes(bad), "–")
-            XCTAssertEqual(MachineText.rate(bad), "–")
-            XCTAssertEqual(MachineText.percent(bad), "–")
-            XCTAssertEqual(ProcText.cores(bad), "–")
-            XCTAssertEqual(ProcText.memory(bad), "–")
-            XCTAssertEqual(JobText.gb(bad), "–")
+            XCTAssertEqual(Shown.bytes(bad), "–")
+            XCTAssertEqual(Shown.rate(bad), "–")
+            XCTAssertEqual(Shown.percent(bad), "–")
+            XCTAssertEqual(Shown.pointsPhrase(bad), "–")
+            XCTAssertEqual(Shown.memoryMB(bad), "–")
+            XCTAssertEqual(Shown.gb(bad), "–")
         }
     }
 

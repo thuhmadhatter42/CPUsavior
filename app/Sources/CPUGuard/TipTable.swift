@@ -35,7 +35,7 @@ extension HouseTips {
                                   linkCheck, linkRemove, linkAddHint]
 
     static func agentCPU(outside: Double, inside: Double, laneCores: Int?) -> HouseTip {
-        HouseTip("CPU", "\(ProcText.cores(outside)) outside the line, \(String(format: "%.1f", max(0, inside) / 100)) inside."
+        HouseTip("CPU", "\(Shown.pointsPhrase(outside)) outside the line, \(Shown.cores(inside / 100)) inside."
                  + (laneCores.map { " Lane: \($0) cores." } ?? ""))
     }
 

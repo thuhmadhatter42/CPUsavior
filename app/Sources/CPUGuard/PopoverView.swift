@@ -156,7 +156,7 @@ struct GuardStrip: View {
                     ForEach(Array(zip(["1m", "5m", "15m"], l.prefix(3))), id: \.0) { k, v in
                         HStack(spacing: 3) {
                             Text(k).font(Look.font(10)).foregroundColor(Look.faint)
-                            Text(String(format: "%.1f", v)).font(Look.number(11)).foregroundColor(Look.label)
+                            Text(Shown.number(v)).font(Look.number(11)).foregroundColor(Look.label)
                         }
                     }
                     Spacer(minLength: 0)

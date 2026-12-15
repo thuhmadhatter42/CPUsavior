@@ -33,7 +33,7 @@ enum GuardCommand: Equatable {
         case .poolAuto: return ["pool", "auto"]
         case let .ruleAdd(comm, label):
             return ["rule", "add", "--comm", comm] + (label.isEmpty ? [] : ["--label", label])
-        case let .laneMem(l, gb): return ["lane", "set", l, "--mem", gb.map { JobText.gb($0, unit: false) } ?? "auto"]
+        case let .laneMem(l, gb): return ["lane", "set", l, "--mem", gb.map { Shown.gb($0, unit: false) } ?? "auto"]
         case let .laneSofia(l, c): return ["lane", "set", l, "--sofia", c.rawValue]
         case let .poolBackfill(m): return ["pool", "set-backfill", m.rawValue]
         case .meterTick: return ["meter", "tick", "--json"]
@@ -143,7 +143,7 @@ enum CLIError: Error, Equatable, CustomStringConvertible {
         case let .notFound(p): return "cpu-guard not found at \(p)"
         case let .launch(cmd, why): return "could not run \(cmd): \(why)"
         case let .exit(cmd, rc, err): return "\(cmd) exited \(rc)" + (err.isEmpty ? "" : ": \(err)")
-        case let .timeout(cmd, t): return Whole.finite(t).map { "\(cmd) gave no answer in \($0) s" } ?? "\(cmd) gave no answer in time"
+        case let .timeout(cmd, t): return "\(cmd) gave no answer in \(Shown.count(t)) s"
         case let .decode(cmd, why): return "\(cmd) printed something that does not read: \(why)"
         case let .reported(cmd, why): return "\(cmd) reported: \(why)"
         }

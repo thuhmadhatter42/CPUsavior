@@ -171,10 +171,10 @@ final class AgentsTests: DecodingTestCase {
     }
 
     func testTexts() {
-        XCTAssertEqual(ProcText.cores(380), "3.8 cores")
-        XCTAssertEqual(ProcText.cores(-5), "0.0 cores")
-        XCTAssertEqual(ProcText.memory(2900), "2.8 GB")
-        XCTAssertEqual(ProcText.memory(640.4), "640 MB")
+        XCTAssertEqual(Shown.pointsPhrase(380), "3.8 cores")
+        XCTAssertEqual(Shown.pointsPhrase(-5), "0.0 cores")
+        XCTAssertEqual(Shown.memoryMB(2900), "2.8 GB")
+        XCTAssertEqual(Shown.memoryMB(640.4), "640 MB")
         XCTAssertEqual(ProcText.tail("/Users/x/dev/Jtools/Jtools"), "Jtools/Jtools")
         XCTAssertEqual(ProcText.tail("~/goat-arc/…/10-dev/CPUsavior", parts: 1), "CPUsavior")
         XCTAssertEqual(ProcText.tail(""), "")

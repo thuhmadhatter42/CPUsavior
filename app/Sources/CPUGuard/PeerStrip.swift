@@ -8,7 +8,7 @@ struct CapBar: View {
     static func tone(used: Double, cap: Double) -> Int { used > cap ? 2 : used >= cap * 0.9 ? 1 : 0 }
 
     var body: some View {
-        let f = cap > 0 ? min(1, max(0, used / cap)) : 0
+        let f = cap > 0 ? Shown.fraction(used / cap) : 0
         let t = Self.tone(used: used, cap: cap)
         GeometryReader { g in
             ZStack(alignment: .leading) {

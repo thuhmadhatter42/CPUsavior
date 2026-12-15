@@ -241,11 +241,11 @@ struct GuardStatus: Decodable, Equatable {
         }
 
         var useText: String? {
-            coresUsed.map { String(format: "%.1f of %d cores", $0, cores) }
+            coresUsed.map { "\(Shown.cores($0)) of \(cores) cores" }
         }
 
         var useWords: String? {
-            coresUsed.map { String(format: "Using %.1f of the %d cores it booked", $0, cores) + (starting == true ? ", still starting (counted in full for its first 30 seconds)" : "") + "." }
+            coresUsed.map { "Using \(Shown.cores($0)) of the \(cores) cores it booked" + (starting == true ? ", still starting (counted in full for its first 30 seconds)" : "") + "." }
         }
     }
 
@@ -358,9 +358,9 @@ struct GuardStatus: Decodable, Equatable {
         return use > Double(pool) ? max(n, pool + 1) : min(n, pool)
     }
     func spokenUse(pool: Int) -> String {
-        (guardedUse.map { String(format: "%.1f", $0) } ?? String(coresInUse)) + " of \(pool) cores"
+        (guardedUse.map { Shown.cores($0) } ?? String(coresInUse)) + " of \(pool) cores"
     }
-    func inUseText(pool: Int) -> String { (guardedUse.map { String(format: "%.1f", $0) } ?? String(coresInUse)) + "/\(pool)" }
+    func inUseText(pool: Int) -> String { (guardedUse.map { Shown.cores($0) } ?? String(coresInUse)) + "/\(pool)" }
 
     func cores(forLane lane: String) -> Int? { lanes.first { $0.name == lane }?.cores ?? defaultCores }
 
@@ -369,9 +369,9 @@ struct GuardStatus: Decodable, Equatable {
     func reason(_ job: WaitingJob) -> String {
         if let r = job.reason, !r.isEmpty { return r }
         guard job.blockedBy == "load" else { return job.why }
-        let now = cpuIdle.map { String(format: "CPU %.0f%% busy", max(0, 100 - $0)) } ?? "CPU busy"
+        let now = cpuIdle.map { "CPU \(Shown.percentPoints(100 - $0)) busy" } ?? "CPU busy"
         guard let lim = loadLimit, lim.isFinite else { return now }
-        let limText = lim == lim.rounded() ? String(Whole.clamped(lim)) : String(format: "%.1f", lim)
+        let limText = Shown.plain(lim)
         return "\(now), waits at \(limText)%"
     }
 
@@ -380,7 +380,7 @@ struct GuardStatus: Decodable, Equatable {
     }
 
     var loadText: String {
-        load.isEmpty ? "–" : load.prefix(3).map { String(format: "%.1f", $0) }.joined(separator: "  ")
+        load.isEmpty ? "–" : load.prefix(3).map { Shown.number($0) }.joined(separator: "  ")
     }
 }
 

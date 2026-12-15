@@ -87,7 +87,7 @@ final class AgentsModel: ObservableObject {
 
     private func logHotChanges(from before: Set<Int>, in s: ProcsSnapshot) {
         for a in s.agents where hot.contains(a.id) && !before.contains(a.id) {
-            AppLog.shared.warn("agents", "\(a.name) (claude \(a.claudePid)) hot: \(advice(a)?.line ?? ProcText.cores(a.ungatedCPU) + " outside the line"), lane cores \(laneCores(a.lane).map(String.init) ?? "unknown")")
+            AppLog.shared.warn("agents", "\(a.name) (claude \(a.claudePid)) hot: \(advice(a)?.line ?? Shown.pointsPhrase(a.ungatedCPU) + " outside the line"), lane cores \(laneCores(a.lane).map(String.init) ?? "unknown")")
         }
         for id in before.subtracting(hot) {
             let name = s.agents.first { $0.id == id }?.name ?? "claude \(id) (gone)"

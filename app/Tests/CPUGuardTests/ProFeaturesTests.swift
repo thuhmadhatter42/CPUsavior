@@ -414,16 +414,16 @@ final class ProFeaturesTests: DecodingTestCase {
             for q in s.queue { _ = JobText.heldUp(s, q) }
             for p in s.peers { _ = JobText.peerLine(p); _ = JobText.capLine(p, capPct: 50) }
             _ = JobText.linkedFree(s)
-            _ = JobText.gb(huge)
+            _ = Shown.gb(huge)
 
             var procs = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.fake.appendingPathComponent("procs-sample.json"))) as? [String: Any])
             var other = try XCTUnwrap(procs["other"] as? [[String: Any]])
             for i in other.indices { other[i]["cpu"] = huge; other[i]["rss_mb"] = huge }
             procs["other"] = other
             let p = try Decoded.procs(JSONSerialization.data(withJSONObject: procs))
-            for o in p.other { _ = ProcText.cores(o.cpu); _ = ProcText.memory(o.rssMB) }
-            _ = MachineText.bytes(huge)
-            _ = MachineText.percent(huge)
+            for o in p.other { _ = Shown.pointsPhrase(o.cpu); _ = Shown.memoryMB(o.rssMB) }
+            _ = Shown.bytes(huge)
+            _ = Shown.percent(huge)
         }
     }
 
@@ -444,7 +444,7 @@ final class ProFeaturesTests: DecodingTestCase {
             XCTAssertEqual(s.litCores(pool: 8), min(s.coresInUse, 8))
             for p in s.peers.filter(\.reachable) where p.unusable == nil {
                 let line = JobText.peerLine(p)
-                XCTAssertEqual(line, "cores free unknown · RAM free unknown")
+                XCTAssertEqual(line, "– cores free · – free")
             }
             XCTAssertEqual(JobText.linkedFree(s), 0)
             let nowBad = Date(timeIntervalSinceReferenceDate: bad)

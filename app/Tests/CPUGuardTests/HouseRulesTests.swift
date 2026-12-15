@@ -5,7 +5,7 @@ final class HouseRulesTests: XCTestCase {
     static let appOwned = ["ActivityRing", "AgentsModel", "AgentsView", "CPUGuardApp", "Chips", "Connect", "CustomizePanes", "CustomizeTable",
                            "GuardCLI", "GuardModel", "GuardStatus", "HouseConfig", "JobFacts", "LinkPanes", "LoginItem", "Look",
                            "MachineModel", "MachineStats", "PeerStrip", "PopoverView", "Presets", "Prefs", "Procs", "QuickKeyTable",
-                           "Rings", "RowDrops", "Smoke", "TipTable", "Whole", "Upkeep", "WhoUses", "WorkRowView", "WorkRows"]
+                           "Rings", "RowDrops", "Shown", "Smoke", "TipTable", "Whole", "Upkeep", "WhoUses", "WorkRowView", "WorkRows"]
 
     private func source(_ name: String) throws -> String {
         let url = GuardTests.fakeDir.deletingLastPathComponent().deletingLastPathComponent()

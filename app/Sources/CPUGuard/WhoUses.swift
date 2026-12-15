@@ -37,8 +37,8 @@ struct UseSlice: Equatable, Identifiable {
 
 enum WhoUses {
     static func slices(_ c: ProcsSnapshot.Classes) -> [UseSlice] {
-        UseClass.allCases.map { UseSlice(kind: $0.rawValue, title: $0.title, cores: max(0, $0.cores(c))) }
-            + [UseSlice(kind: "idle", title: "Idle", cores: max(0, c.idle))]
+        UseClass.allCases.map { UseSlice(kind: $0.rawValue, title: $0.title, cores: Shown.floorZero($0.cores(c))) }
+            + [UseSlice(kind: "idle", title: "Idle", cores: Shown.floorZero(c.idle))]
     }
 
     static func fractions(_ c: ProcsSnapshot.Classes) -> [Double] {
@@ -110,7 +110,7 @@ struct UseBar: View {
         .frame(height: 8)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Where the cores go")
-        .accessibilityValue(slices.filter { $0.cores >= 0.05 }.map { String(format: "%@ %.1f", $0.title, $0.cores) }.joined(separator: ", "))
+        .accessibilityValue(slices.filter { $0.cores >= 0.05 }.map { "\($0.title) \(Shown.cores($0.cores))" }.joined(separator: ", "))
     }
 }
 
@@ -129,7 +129,7 @@ struct WhoUsesSection: View {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 8, weight: .bold)).frame(width: 7)
                         Text("Who's using the Mac").font(Look.font(12, .medium))
                         Spacer(minLength: 4)
-                        Text(String(format: "%.1f busy", max(0, Double(procs.logicalCPUs) - classes.idle)))
+                        Text(Shown.cores(Double(procs.logicalCPUs) - classes.idle) + " busy")
                             .font(Look.number(11)).foregroundColor(Look.dim)
                     }
                     UseBar(classes: classes)
@@ -150,7 +150,7 @@ struct WhoUsesSection: View {
     @ViewBuilder private var detail: some View {
         VStack(alignment: .leading, spacing: 3) {
             ForEach(WhoUses.slices(classes).filter { $0.cores >= 0.05 }) { s in
-                line(s.title, String(format: "%.1f cores", s.cores))
+                line(s.title, Shown.corePhrase(s.cores))
             }
             let outside = WhoUses.outsideAgents(procs)
             if !outside.isEmpty { caption("Agents outside the line") }
@@ -158,7 +158,7 @@ struct WhoUsesSection: View {
             let rows = procs.readOnlyRows
             if !rows.isEmpty { caption("Not yours to change") }
             ForEach(rows) { r in
-                line(r.comm, (r.approx ? "~" : "") + String(format: "%.1f cores", r.cores), tag: r.group == .system ? "system" : "your app")
+                line(r.comm, (r.approx ? "~" : "") + Shown.corePhrase(r.cores), tag: r.group == .system ? "system" : "your app")
             }
         }
         .padding(.leading, 15).padding(.bottom, 8)
@@ -191,9 +191,9 @@ struct WhoUsesSection: View {
             }
             Text(top).font(Look.font(11)).foregroundColor(Look.dim).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
             Spacer(minLength: 4)
-            Text(String(format: "%.1f cores", outside)).font(Look.number(11)).foregroundColor(Look.dim).lineLimit(1).fixedSize().layoutPriority(1)
+            Text(Shown.corePhrase(outside)).font(Look.number(11)).foregroundColor(Look.dim).lineLimit(1).fixedSize().layoutPriority(1)
         }
         .accessibilityElement(children: .combine)
-        .tip(HouseTips.full("\(a.name): \(top), \(String(format: "%.1f", outside)) cores outside the line"))
+        .tip(HouseTips.full("\(a.name): \(top), \(Shown.cores(outside)) cores outside the line"))
     }
 }
