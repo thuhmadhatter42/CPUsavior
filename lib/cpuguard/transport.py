@@ -3,6 +3,7 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -46,8 +47,10 @@ def remote_command(script, nonce):
     return "/bin/sh -c " + shlex.quote(with_sentinel(script, nonce))
 
 
-def interrupt(signum):
+def interrupt(signum, only=None):
     for child in list(_ACTIVE):
+        if only is not None and child is not only:
+            continue
         try:
             child.send_signal(signum)
         except Exception:
@@ -128,7 +131,7 @@ def ssh_stream(host, script, out=None):
             child.wait(timeout=SETTLE_S if rc is not None else None)
         except subprocess.TimeoutExpired:
             ended_it = True
-            child.terminate()
+            interrupt(signal.SIGTERM, only=child)
             child.wait()
     finally:
         _release(child)
