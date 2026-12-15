@@ -117,8 +117,7 @@ final class ProFeaturesTests: DecodingTestCase {
         XCTAssertEqual(j.fill, 1 - 3.1 / 32, accuracy: 1e-9)
         XCTAssertEqual(j.spoken, "3.1 GB free for jobs of 32 GB, 8 GB kept for you")
         var negative = try pro(); negative.memFreeGB = -2
-        XCTAssertEqual(JobRam(negative)?.fill, 1)
-        XCTAssertEqual(JobRam(negative)?.value, "0")
+        XCTAssertNil(JobRam(negative), "a negative reading is no reading, never a 0")
     }
 
     func testRowSizesAndGuesses() throws {
@@ -362,7 +361,12 @@ final class ProFeaturesTests: DecodingTestCase {
         s.backfillDelay = .init(head: head.ticket, seconds: 7500)
         XCTAssertEqual(JobText.heldUp(s, head), "2h 5m, by jobs that started beside the line")
         s.backfillDelay = .init(head: head.ticket, seconds: 1e30)
-        XCTAssertEqual(JobText.heldUp(s, head), "11574d 1h, by jobs that started beside the line")
+        s.backfillDelay = .init(head: head.ticket, seconds: Shown.Kind.seconds.ceiling)
+        XCTAssertNotNil(JobText.heldUp(s, head))
+        for over in [Shown.Kind.seconds.ceiling + 1, 1e30, Double.greatestFiniteMagnitude] {
+            s.backfillDelay = .init(head: head.ticket, seconds: over)
+            XCTAssertNil(JobText.heldUp(s, head), "\(over)")
+        }
         for hidden in [0.0, 0.9, -5, -1e30, Double.nan, Double.infinity, -Double.infinity] {
             s.backfillDelay = .init(head: head.ticket, seconds: hidden)
             XCTAssertNil(JobText.heldUp(s, head), "\(hidden)")
@@ -388,8 +392,8 @@ final class ProFeaturesTests: DecodingTestCase {
         for (seconds, words) in ahead {
             XCTAssertEqual(JobText.endsIn(r[0], now: end.addingTimeInterval(-seconds)), words, "\(seconds) s ahead")
         }
-        XCTAssertEqual(JobText.endsIn(r[0], now: Date(timeIntervalSinceReferenceDate: 1e30)), "running longer than expected")
-        XCTAssertEqual(JobText.endsIn(r[0], now: Date(timeIntervalSinceReferenceDate: -1e30)), "about 11574d from now")
+        XCTAssertNil(JobText.endsIn(r[0], now: Date(timeIntervalSinceReferenceDate: 1e30)))
+        XCTAssertNil(JobText.endsIn(r[0], now: Date(timeIntervalSinceReferenceDate: -1e30)))
         XCTAssertNil(JobText.endsIn(r[0], now: Date(timeIntervalSinceReferenceDate: .nan)))
         XCTAssertNil(JobText.endsIn(r[0], now: Date(timeIntervalSinceReferenceDate: .infinity)))
         XCTAssertNil(JobText.endsIn(r[0], now: Date(timeIntervalSinceReferenceDate: -.infinity)))

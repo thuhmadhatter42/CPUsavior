@@ -133,7 +133,7 @@ struct EngineSection: View {
             HStack(spacing: 8) {
                 Text("At").font(Look.font(11)).foregroundColor(Look.dim)
                 ChoiceRow(choices: AppPrefs.reniceCoresChoices.map(Pick.init), current: Pick(prefs.reniceCores),
-                          title: { $0.value == 1 ? "1 core" : Shown.plain($0.value) + " cores" }, label: "Lower at") {
+                          title: { $0.value == 1 ? "1 core" : Shown.plain($0.value, .cores) + " cores" }, label: "Lower at") {
                     prefs.setReniceCores($0.value)
                     if model.reniceOn { model.setRenice(on: true, cores: prefs.reniceCores, after: prefs.reniceAfter) }
                 }
@@ -141,8 +141,9 @@ struct EngineSection: View {
             HStack(spacing: 8) {
                 Text("For").font(Look.font(11)).foregroundColor(Look.dim)
                 ChoiceRow(choices: AppPrefs.reniceAfterChoices.map { Pick(Double($0)) }, current: Pick(Double(prefs.reniceAfter)),
-                          title: { "\(Whole.clamped($0.value)) s" }, label: "Lower after") {
-                    prefs.setReniceAfter(Whole.clamped($0.value))
+                          title: { "\(Shown.count($0.value)) s" }, label: "Lower after") {
+                    guard let after = Whole.finite($0.value) else { return }
+                    prefs.setReniceAfter(after)
                     if model.reniceOn { model.setRenice(on: true, cores: prefs.reniceCores, after: prefs.reniceAfter) }
                 }
             }

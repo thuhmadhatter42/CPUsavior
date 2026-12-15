@@ -45,7 +45,7 @@ final class UpkeepModel: ObservableObject {
     }
 
     func start() {
-        log.info("upkeep", "meter tick every \(Whole.clamped(Self.meterSeconds)) s, link refresh every \(Whole.clamped(Self.linkSeconds)) s while a Mac is linked")
+        log.info("upkeep", "meter tick every \(Shown.count(Self.meterSeconds)) s, link refresh every \(Shown.count(Self.linkSeconds)) s while a Mac is linked")
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.step() } }
         RunLoop.main.add(t, forMode: .common)
         timer = t

@@ -396,7 +396,7 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
             },
             DoctorCheck(name: "Guard status") {
                 switch GuardCLI().status() {
-                case let .success(s): return .init(state: .ok, detail: "Pool \(s.pool), \(s.inUseText(pool: s.pool)) used by jobs, \(s.coresInUse) booked, \(s.lanes.count) lanes")
+                case let .success(s): return .init(state: .ok, detail: "Pool \(Shown.count(s.pool)), \(s.inUseText(pool: s.pool)) used by jobs, \(Shown.count(s.coresInUse)) booked, \(s.lanes.count) lanes")
                 case let .failure(e): return .init(state: .fail, detail: e.description)
                 }
             },
@@ -521,6 +521,6 @@ final class Ticker {
         t.tolerance = seconds * 0.1
         RunLoop.main.add(t, forMode: .common)
         timer = t
-        AppLog.shared.info("app", "refreshing every \(Whole.clamped(seconds)) s")
+        AppLog.shared.info("app", "refreshing every \(Shown.count(seconds)) s")
     }
 }

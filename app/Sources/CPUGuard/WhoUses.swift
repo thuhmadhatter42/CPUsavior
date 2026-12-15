@@ -37,14 +37,14 @@ struct UseSlice: Equatable, Identifiable {
 
 enum WhoUses {
     static func slices(_ c: ProcsSnapshot.Classes) -> [UseSlice] {
-        UseClass.allCases.map { UseSlice(kind: $0.rawValue, title: $0.title, cores: Shown.floorZero($0.cores(c))) }
-            + [UseSlice(kind: "idle", title: "Idle", cores: Shown.floorZero(c.idle))]
+        UseClass.allCases.map { UseSlice(kind: $0.rawValue, title: $0.title, cores: $0.cores(c)) }
+            + [UseSlice(kind: "idle", title: "Idle", cores: c.idle)]
     }
 
     static func fractions(_ c: ProcsSnapshot.Classes) -> [Double] {
-        let s = slices(c)
-        let total = s.reduce(0) { $0 + $1.cores }
-        return total > 0 ? s.map { $0.cores / total } : s.map { _ in 0 }
+        let drawn = slices(c).map { Shown.valid($0.cores, .cores) ?? 0 }
+        let total = drawn.reduce(0, +)
+        return total > 0 ? drawn.map { $0 / total } : drawn.map { _ in 0 }
     }
 
     static func outsideAgents(_ p: ProcsSnapshot) -> [ProcsSnapshot.Agent] {
@@ -54,8 +54,8 @@ enum WhoUses {
 
     static func loweredWords(_ a: ProcsSnapshot.Agent, now: Date) -> String {
         guard let last = a.reniced.compactMap({ Elapsed.date($0.at) }).max() else { return "lowered" }
-        guard let s = Whole.finite(now.timeIntervalSince(last)) else { return "lowered" }
-        return "lowered " + Elapsed.short(seconds: max(0, s)) + " ago"
+        guard let s = Shown.signedSeconds(now.timeIntervalSince(last)), s >= 0 else { return "lowered" }
+        return "lowered " + Elapsed.short(seconds: s) + " ago"
     }
 
     static func loweredDetail(_ a: ProcsSnapshot.Agent) -> String {

@@ -354,13 +354,13 @@ struct GuardStatus: Decodable, Equatable {
     }
     var use: Double { guardedUse ?? Double(coresInUse) }
     func litCores(pool: Int) -> Int {
-        guard let n = Whole.finite(use.rounded()) else { return min(coresInUse, pool) }
+        guard let n = Shown.valid(use.rounded(), .cores).map({ Int($0) }) else { return min(coresInUse, pool) }
         return use > Double(pool) ? max(n, pool + 1) : min(n, pool)
     }
     func spokenUse(pool: Int) -> String {
-        (guardedUse.map { Shown.cores($0) } ?? String(coresInUse)) + " of \(pool) cores"
+        (guardedUse.map { Shown.cores($0) } ?? Shown.count(coresInUse)) + " of \(Shown.count(pool)) cores"
     }
-    func inUseText(pool: Int) -> String { (guardedUse.map { Shown.cores($0) } ?? String(coresInUse)) + "/\(pool)" }
+    func inUseText(pool: Int) -> String { (guardedUse.map { Shown.cores($0) } ?? Shown.count(coresInUse)) + "/\(Shown.count(pool))" }
 
     func cores(forLane lane: String) -> Int? { lanes.first { $0.name == lane }?.cores ?? defaultCores }
 
@@ -370,8 +370,8 @@ struct GuardStatus: Decodable, Equatable {
         if let r = job.reason, !r.isEmpty { return r }
         guard job.blockedBy == "load" else { return job.why }
         let now = cpuIdle.map { "CPU \(Shown.percentPoints(100 - $0)) busy" } ?? "CPU busy"
-        guard let lim = loadLimit, lim.isFinite else { return now }
-        let limText = Shown.plain(lim)
+        guard let lim = loadLimit, Shown.valid(lim, .percent) != nil else { return now }
+        let limText = Shown.plain(lim, .percent)
         return "\(now), waits at \(limText)%"
     }
 
@@ -380,7 +380,7 @@ struct GuardStatus: Decodable, Equatable {
     }
 
     var loadText: String {
-        load.isEmpty ? "–" : load.prefix(3).map { Shown.number($0) }.joined(separator: "  ")
+        load.isEmpty ? "–" : load.prefix(3).map { Shown.load($0) }.joined(separator: "  ")
     }
 }
 
@@ -394,13 +394,13 @@ enum Elapsed {
     }
 
     static func text(since iso: String, now: Date = Date()) -> String {
-        guard let d = date(iso), let s = Whole.finite(now.timeIntervalSince(d)) else { return "–" }
-        return text(seconds: max(0, s))
+        guard let d = date(iso), let s = Shown.signedSeconds(now.timeIntervalSince(d)), s >= 0 else { return Shown.mark }
+        return text(seconds: s)
     }
 
     static func short(since iso: String, now: Date = Date()) -> String {
-        guard let d = date(iso), let s = Whole.finite(now.timeIntervalSince(d)) else { return "–" }
-        return short(seconds: max(0, s))
+        guard let d = date(iso), let s = Shown.signedSeconds(now.timeIntervalSince(d)), s >= 0 else { return Shown.mark }
+        return short(seconds: s)
     }
 
     static func short(seconds s: Int) -> String {

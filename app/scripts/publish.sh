@@ -3,12 +3,23 @@ set -eEuo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 
+usage() {
+  cat <<'EOF'
+usage: publish.sh [--dry-run] [--pkg <path to the .pkg>]
+Publishes the built CPU Savior version to GitHub, the Sparkle feed.
+Checks run first and any failure stops before anything is public.
+--dry-run   run the checks and show what would be published
+--pkg PATH  the .pkg to publish
+-h, --help  show this text
+EOF
+}
+
 DRY=0; PKG_ARG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1; shift ;;
     --pkg) PKG_ARG="${2:?--pkg needs a path}"; shift 2 ;;
-    -h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) usage; exit 0 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done

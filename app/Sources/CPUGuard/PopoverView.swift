@@ -156,7 +156,7 @@ struct GuardStrip: View {
                     ForEach(Array(zip(["1m", "5m", "15m"], l.prefix(3))), id: \.0) { k, v in
                         HStack(spacing: 3) {
                             Text(k).font(Look.font(10)).foregroundColor(Look.faint)
-                            Text(Shown.number(v)).font(Look.number(11)).foregroundColor(Look.label)
+                            Text(Shown.load(v)).font(Look.number(11)).foregroundColor(Look.label)
                         }
                     }
                     Spacer(minLength: 0)
@@ -244,7 +244,7 @@ struct CoreBar: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("guarded jobs use about \(inUse) of \(pool) cores, \(booked) booked")
+        .accessibilityLabel("guarded jobs use about \(Shown.count(inUse)) of \(Shown.count(pool)) cores, \(Shown.count(booked)) booked")
     }
 }
 

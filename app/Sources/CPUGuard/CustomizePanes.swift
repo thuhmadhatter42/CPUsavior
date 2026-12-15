@@ -82,7 +82,7 @@ struct BehaviourPane: View {
                 ForEach(AppPrefs.refreshChoices, id: \.self) { s in
                     let on = prefs.refreshSeconds == s
                     Button { prefs.setRefresh(s) } label: {
-                        Text("\(Whole.clamped(s)) s").font(Look.number(11, .medium))
+                        Text("\(Shown.count(s)) s").font(Look.number(11, .medium))
                             .foregroundColor(on ? Look.text : Look.dim)
                             .frame(width: 44, height: 22)
                             .background(Look.pill.fill(on ? theme.color(0.16) : Look.control))
@@ -90,7 +90,7 @@ struct BehaviourPane: View {
                             .contentShape(Look.pill)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Refresh every \(Whole.clamped(s)) seconds")
+                    .accessibilityLabel("Refresh every \(Shown.count(s)) seconds")
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }

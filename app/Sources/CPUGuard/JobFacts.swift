@@ -6,15 +6,15 @@ struct JobRam: Equatable {
     var reserve: Double?
 
     init?(_ s: GuardStatus?) {
-        guard let s, let free = s.memFreeGB, let total = s.memTotalGB, free.isFinite, total.isFinite, total > 0 else { return nil }
-        self.free = free; self.total = total; self.reserve = s.memReserveGB.flatMap { $0.isFinite ? $0 : nil }
+        guard let s, let free = s.memFreeGB, let total = s.memTotalGB, Shown.valid(free, .gb) != nil, Shown.valid(total, .gb) != nil, total > 0 else { return nil }
+        self.free = free; self.total = total; self.reserve = s.memReserveGB.flatMap { Shown.valid($0, .gb) }
     }
 
-    var fill: Double { Shown.fraction(1 - Shown.floorZero(free) / total) }
-    var value: String { Shown.gb(Shown.floorZero(free), unit: false) }
+    var fill: Double { Shown.fraction(1 - free / total) }
+    var value: String { Shown.gb(free, unit: false) }
     var sub: String { "of " + Shown.gb(total) }
     var spoken: String {
-        "\(Shown.gb(Shown.floorZero(free))) free for jobs of \(Shown.gb(total))" + (reserve.map { ", \(Shown.gb($0)) kept for you" } ?? "")
+        "\(Shown.gb(free)) free for jobs of \(Shown.gb(total))" + (reserve.map { ", \(Shown.gb($0)) kept for you" } ?? "")
     }
 }
 
@@ -48,14 +48,14 @@ enum MacNames {
 
 enum JobText {
     static func size(_ job: GuardStatus.RunningJob, withCores: Bool = true) -> String? {
-        guard let g = job.memNeedGB, g.isFinite else { return nil }
+        guard let g = job.memNeedGB, Shown.valid(g, .gb) != nil else { return nil }
         let ram = (job.memSource == "default" ? "~" : "") + Shown.gb(g)
-        return withCores ? "\(job.remote?.cores ?? job.cores) cores · \(ram)" : ram
+        return withCores ? "\(Shown.count(job.remote?.cores ?? job.cores)) cores · \(ram)" : ram
     }
 
     static func useLine(_ job: GuardStatus.RunningJob, withRam: Bool) -> String? {
         let ram = withRam ? size(job, withCores: false) : nil
-        if let r = job.remote { return "\(r.cores) cores" + (ram.map { " · " + $0 } ?? "") }
+        if let r = job.remote { return "\(Shown.count(r.cores)) cores" + (ram.map { " · " + $0 } ?? "") }
         guard let use = job.useText else { return ram }
         return use + (ram.map { " · " + $0 } ?? "")
     }
@@ -89,15 +89,15 @@ enum JobText {
     }
 
     static func sizeWords(_ job: GuardStatus.RunningJob) -> String? {
-        guard let g = job.memNeedGB, g.isFinite else { return nil }
-        var s = "Booked \(job.cores) cores and \(Shown.gb(g)) of RAM, \(sourceWords(job.memSource))."
-        if let now = job.memNowGB, now.isFinite { s += " Holding \(Shown.gb(now)) now" + (job.memPeakGB.flatMap { $0.isFinite ? ", peak \(Shown.gb($0))" : nil } ?? "") + "." }
+        guard let g = job.memNeedGB, Shown.valid(g, .gb) != nil else { return nil }
+        var s = "Booked \(Shown.count(job.cores)) cores and \(Shown.gb(g)) of RAM, \(sourceWords(job.memSource))."
+        if let now = job.memNowGB, Shown.valid(now, .gb) != nil { s += " Holding \(Shown.gb(now)) now" + (job.memPeakGB.flatMap { Shown.valid($0, .gb) != nil ? ", peak \(Shown.gb($0))" : nil } ?? "") + "." }
         return s
     }
 
     private static func secondsAway(_ iso: String?, now: Date) -> Int? {
         guard let iso, let d = Elapsed.date(iso) else { return nil }
-        return Whole.finite(d.timeIntervalSince(now))
+        return Shown.signedSeconds(d.timeIntervalSince(now))
     }
 
     static func startsIn(_ iso: String?, now: Date) -> String? {
@@ -113,8 +113,8 @@ enum JobText {
 
     static func heldUp(_ status: GuardStatus?, _ job: GuardStatus.WaitingJob) -> String? {
         guard let d = status?.backfillDelay, d.head == job.ticket else { return nil }
-        guard let seconds = Whole.finite(d.seconds), seconds >= 1 else { return nil }
-        return Elapsed.text(seconds: seconds) + ", by jobs that started beside the line"
+        guard let seconds = Shown.valid(d.seconds, .seconds), seconds >= 1 else { return nil }
+        return Elapsed.text(seconds: Int(seconds)) + ", by jobs that started beside the line"
     }
 
     static func headReason(_ status: GuardStatus?, _ job: GuardStatus.WaitingJob, now: Date) -> String? {
@@ -177,7 +177,7 @@ enum JobText {
     }
 
     static func linkedFree(_ status: GuardStatus?) -> Int {
-        Whole.finite((status?.peers.filter { $0.usable && $0.coresFree.isFinite }.reduce(0) { $0 + Shown.floorZero($1.coresFree) } ?? 0).rounded()) ?? 0
+        Whole.finite((status?.peers.filter { $0.usable }.reduce(0) { $0 + (Shown.valid($1.coresFree, .cores) ?? 0) } ?? 0).rounded()) ?? 0
     }
 
     static func sharesLine(_ job: GuardStatus.RunningJob) -> String? {

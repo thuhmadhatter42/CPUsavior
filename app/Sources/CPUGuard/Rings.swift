@@ -210,13 +210,13 @@ struct JobRamDetail: View {
     var body: some View {
         DetailCard(title: "Job RAM") {
             if let s = status, let j = JobRam(s) {
-                DetailLine(label: "Free for jobs", value: Shown.gb(Shown.floorZero(j.free)))
-                if let a = s.memAvailGB, a.isFinite { DetailLine(label: "Free on the Mac", value: Shown.gb(a)) }
+                DetailLine(label: "Free for jobs", value: Shown.gb(j.free))
+                if let a = s.memAvailGB { DetailLine(label: "Free on the Mac", value: Shown.gb(a)) }
                 if let r = j.reserve { DetailLine(label: "Kept for you", value: Shown.gb(r)) }
                 DetailLine(label: "Total", value: Shown.gb(j.total))
                 let needs = s.running.compactMap(\.memNeedGB)
                 let held = needs.reduce(0, +)
-                if !s.running.isEmpty, needs.allSatisfy(\.isFinite) { DetailLine(label: "Booked by jobs", value: Shown.gb(held)) }
+                if !s.running.isEmpty, needs.allSatisfy({ Shown.valid($0, .gb) != nil }) { DetailLine(label: "Booked by jobs", value: Shown.gb(held)) }
             } else {
                 Text("This cpu-guard sends no memory numbers yet.").font(Look.font(11)).foregroundColor(Look.dim)
             }
@@ -241,7 +241,7 @@ struct CPUDetail: View {
             }
             DetailLine(label: "Logical cores", value: "\(ProcessInfo.processInfo.activeProcessorCount)")
             if load.count >= 3 {
-                DetailLine(label: "Load 1 · 5 · 15m", value: load.prefix(3).map { Shown.number($0) }.joined(separator: " · "))
+                DetailLine(label: "Load 1 · 5 · 15m", value: load.prefix(3).map { Shown.load($0) }.joined(separator: " · "))
             }
             let top = CPUDetail.top(procs)
             if !top.isEmpty {

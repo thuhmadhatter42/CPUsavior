@@ -173,7 +173,7 @@ final class GuardModel: ObservableObject {
 
     var summary: [String] {
         var out = ["CLI: \(cli.path)"]
-        if let s = status { out.append("Host \(s.host), CLI \(s.version), pool \(s.pool), jobs use \(s.inUseText(pool: s.pool)), booked \(s.coresInUse), lanes \(s.lanes.count), running \(s.running.count), waiting \(s.queue.count)") }
+        if let s = status { out.append("Host \(s.host), CLI \(s.version), pool \(Shown.count(s.pool)), jobs use \(s.inUseText(pool: s.pool)), booked \(Shown.count(s.coresInUse)), lanes \(s.lanes.count), running \(s.running.count), waiting \(s.queue.count)") }
         if let e = error { out.append("Last CLI error: \(e.description)") }
         return out
     }

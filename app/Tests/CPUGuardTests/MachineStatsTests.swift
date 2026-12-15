@@ -83,7 +83,8 @@ final class MachineStatsTests: XCTestCase {
         XCTAssertEqual(Shown.bytes(250 * 1024 * 1024), "250M")
         XCTAssertEqual(Shown.rate(2048), "2.0K/s")
         XCTAssertEqual(Shown.percent(0.474), "47%")
-        XCTAssertEqual(Shown.percent(1.3), "100%")
+        XCTAssertEqual(Shown.percent(1.3), "130%")
+        XCTAssertEqual(Shown.percent(11), "–")
     }
 
     func testRingPressureLevels() {

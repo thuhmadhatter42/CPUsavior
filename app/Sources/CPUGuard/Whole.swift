@@ -7,6 +7,4 @@ enum Whole {
         guard x.isFinite else { return nil }
         return Int(max(-limit, min(limit, x)))
     }
-
-    static func clamped(_ x: Double) -> Int { finite(x) ?? 0 }
 }

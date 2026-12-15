@@ -97,7 +97,7 @@ struct WorkRowView: View {
         case "label":
             if let l = row.running?.label ?? row.head?.label, !l.isEmpty { Fact(text: l, mono: false) }
         case "memory": if !row.agents.isEmpty { Fact(text: Shown.memoryMB(row.rssMB)) }
-        case "procs": if !row.agents.isEmpty { Fact(text: "\(row.procs)p") }
+        case "procs": if !row.agents.isEmpty { Fact(text: "\(Shown.count(row.procs))p") }
         case "who": if let w = row.running?.who ?? row.head?.who, !w.isEmpty { Fact(text: w) }
         case "ticket": if let t = row.running?.ticket ?? row.head?.ticket { Fact(text: t) }
         default: EmptyView()
@@ -121,7 +121,7 @@ struct WorkRowView: View {
                 if let t = JobText.timing(r) { DetailLine(label: "Time", value: t) }
             }
             if let j = row.running, let s = JobText.sharesLine(j) { DetailLine(label: "Tools", value: s) }
-            if let j = row.running, let g = j.memNeedGB, g.isFinite {
+            if let j = row.running, let g = j.memNeedGB, Shown.valid(g, .gb) != nil {
                 DetailLine(label: "RAM", value: "\(Shown.gb(g)), \(JobText.sourceWords(j.memSource))")
             }
             if let h = row.head, let o = h.offload { DetailLine(label: "Other Mac", value: o == "eligible" ? "may run there" : o) }
@@ -162,7 +162,7 @@ struct WhyLabel: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            Text("#\(job.position)").font(Look.number(11, .medium)).foregroundColor(Look.label)
+            Text("#\(Shown.count(job.position))").font(Look.number(11, .medium)).foregroundColor(Look.label)
             Text("·").font(Look.font(11))
             if job.blockedBy == "door closed" { Image(systemName: "lock.fill").font(.system(size: 9)) }
             if job.blockedBy == "load" { Image(systemName: "gauge").font(.system(size: 9)) }

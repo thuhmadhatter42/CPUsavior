@@ -32,7 +32,7 @@ final class AgentsModel: ObservableObject {
     var agents: [ProcsSnapshot.Agent] { snapshot?.agents ?? [] }
 
     func start() {
-        AppLog.shared.info("procs", "reading \(cli.display(.procs)) every \(Whole.clamped(House.procsPollSeconds)) s")
+        AppLog.shared.info("procs", "reading \(cli.display(.procs)) every \(Shown.count(House.procsPollSeconds)) s")
         refresh()
         let t = Timer(timeInterval: House.procsPollSeconds, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
