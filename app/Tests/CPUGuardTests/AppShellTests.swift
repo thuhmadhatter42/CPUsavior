@@ -8,7 +8,7 @@ final class AppShellTests: XCTestCase {
     private func items(_ m: NSMenu) -> [NSMenuItem] { m.items.flatMap { [$0] + ($0.submenu.map(items) ?? []) } }
     private func controller() -> StatusController {
         _ = NSApplication.shared
-        return StatusController(model: GuardModel(cli: GuardCLI(path: "/nonexistent/cpu-guard")))
+        return StatusController(model: GuardModel(cli: Decoded.cli(path: "/nonexistent/cpu-guard")))
     }
 
     func testEveryMenuChordIsAQuickKeysRow() {

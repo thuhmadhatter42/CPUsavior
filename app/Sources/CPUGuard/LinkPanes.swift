@@ -141,8 +141,8 @@ struct EngineSection: View {
             HStack(spacing: 8) {
                 Text("For").font(Look.font(11)).foregroundColor(Look.dim)
                 ChoiceRow(choices: AppPrefs.reniceAfterChoices.map { Pick(Double($0)) }, current: Pick(Double(prefs.reniceAfter)),
-                          title: { "\(Int($0.value)) s" }, label: "Lower after") {
-                    prefs.setReniceAfter(Int($0.value))
+                          title: { "\(Whole.clamped($0.value)) s" }, label: "Lower after") {
+                    prefs.setReniceAfter(Whole.clamped($0.value))
                     if model.reniceOn { model.setRenice(on: true, cores: prefs.reniceCores, after: prefs.reniceAfter) }
                 }
             }

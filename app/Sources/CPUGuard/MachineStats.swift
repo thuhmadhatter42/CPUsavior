@@ -163,13 +163,13 @@ enum MachineText {
         let units = ["B", "K", "M", "G", "T"]
         var v = max(0, b), i = 0
         while v >= 1000 && i < units.count - 1 { v /= 1024; i += 1 }
-        if i == 0 { return "\(Int(v))B" }
-        return v >= 100 ? "\(Int(v.rounded()))\(units[i])" : String(format: "%.1f%@", v, units[i])
+        if i == 0 { return "\(Whole.clamped(v))B" }
+        return v >= 100 ? "\(Whole.clamped(v.rounded()))\(units[i])" : String(format: "%.1f%@", v, units[i])
     }
 
     static func rate(_ bytesPerSecond: Double) -> String { bytes(bytesPerSecond) + "/s" }
 
-    static func percent(_ f: Double) -> String { "\(Int((min(1, max(0, f)) * 100).rounded()))%" }
+    static func percent(_ f: Double) -> String { "\(Whole.clamped((min(1, max(0, f)) * 100).rounded()))%" }
 }
 
 enum MachineError: Error, Equatable, CustomStringConvertible {

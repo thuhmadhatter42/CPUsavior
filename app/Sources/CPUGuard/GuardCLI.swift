@@ -143,7 +143,7 @@ enum CLIError: Error, Equatable, CustomStringConvertible {
         case let .notFound(p): return "cpu-guard not found at \(p)"
         case let .launch(cmd, why): return "could not run \(cmd): \(why)"
         case let .exit(cmd, rc, err): return "\(cmd) exited \(rc)" + (err.isEmpty ? "" : ": \(err)")
-        case let .timeout(cmd, t): return "\(cmd) gave no answer in \(Int(t)) s"
+        case let .timeout(cmd, t): return "\(cmd) gave no answer in \(Whole.clamped(t)) s"
         case let .decode(cmd, why): return "\(cmd) printed something that does not read: \(why)"
         case let .reported(cmd, why): return "\(cmd) reported: \(why)"
         }
@@ -176,7 +176,11 @@ final class GuardCLI: @unchecked Sendable {
     static func expand(_ p: String) -> String { (p as NSString).expandingTildeInPath }
 
     let path: String
-    init(path: String = GuardCLI.resolvedPath()) { self.path = path }
+    private let log: AppLog
+    private let drops: RowDrops
+    init(path: String = GuardCLI.resolvedPath(), log: AppLog = .shared, drops: RowDrops = .shared) {
+        self.path = path; self.log = log; self.drops = drops
+    }
 
     func display(_ cmd: GuardCommand) -> String { Runner.shown(path, cmd.arguments) }
 
@@ -190,9 +194,9 @@ final class GuardCLI: @unchecked Sendable {
         }
     }
 
-    func status() -> Result<GuardStatus, CLIError> { read(.status) { try GuardStatus.decode($0) } }
+    func status() -> Result<GuardStatus, CLIError> { read(.status) { try GuardStatus.decode($0, log: log, drops: drops) } }
 
-    func procs() -> Result<ProcsSnapshot, CLIError> { read(.procs) { try ProcsSnapshot.decode($0) } }
+    func procs() -> Result<ProcsSnapshot, CLIError> { read(.procs) { try ProcsSnapshot.decode($0, log: log, drops: drops) } }
 
     private func read<T>(_ cmd: GuardCommand, _ decode: (Data) throws -> T) -> Result<T, CLIError> {
         switch run(cmd) {

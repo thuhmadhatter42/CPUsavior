@@ -32,10 +32,15 @@ enum LoginPlan {
         Rule(wanted: false, registered: false, recorded: .otherCopy, action: .none),
     ]
 
-    static func decide(wanted: Bool, runningPath: String, registered: Bool, registeredPath: String?) -> LoginAction {
+    static func decide(wanted: Bool, runningPath: String, registered: Bool, registeredPath: String?, log: AppLog = .shared) -> LoginAction {
         guard runningPath == home else { return .leaveAlone }
         let recorded: Recorded = registeredPath == nil ? .none : (registeredPath == runningPath ? .thisCopy : .otherCopy)
-        return rules.first { $0.wanted == wanted && $0.registered == registered && $0.recorded == recorded }?.action ?? .leaveAlone
+        guard let rule = rules.first(where: { $0.wanted == wanted && $0.registered == registered && $0.recorded == recorded }) else {
+            log.error("login", "no plan for wanted \(wanted), registered \(registered), recorded \(recorded); leaving start at login alone")
+            assertionFailure("LoginPlan.rules has no row for wanted \(wanted), registered \(registered), recorded \(recorded)")
+            return .leaveAlone
+        }
+        return rule.action
     }
 }
 

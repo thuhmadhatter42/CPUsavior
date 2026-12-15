@@ -11,4 +11,8 @@ enum Decoded {
     static func procs(_ data: Data) throws -> ProcsSnapshot {
         try ProcsSnapshot.decode(data, log: AppLog(directory: logDirectory), drops: RowDrops())
     }
+
+    static func cli(path: String = GuardCLI.resolvedPath()) -> GuardCLI {
+        GuardCLI(path: path, log: AppLog(directory: logDirectory), drops: RowDrops())
+    }
 }

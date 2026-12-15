@@ -25,7 +25,7 @@ final class SnapshotTests: XCTestCase {
         let fakeDir = FileManager.default.temporaryDirectory.appendingPathComponent("fake-cpu-guard-\(UUID().uuidString)")
         setenv("FAKE_CPU_GUARD_DIR", fakeDir.path, 1)
         defer { unsetenv("FAKE_CPU_GUARD_DIR"); try? FileManager.default.removeItem(at: fakeDir) }
-        let cli = GuardCLI(path: GuardTests.fakeDir.appendingPathComponent("cpu-guard").path)
+        let cli = Decoded.cli(path: GuardTests.fakeDir.appendingPathComponent("cpu-guard").path)
         let model = GuardModel(cli: cli)
         let agents = AgentsModel(cli: cli, guardModel: model)
         let machine = MachineModel()
@@ -129,7 +129,7 @@ final class SnapshotTests: XCTestCase {
             unsetenv("FAKE_CPU_GUARD_DIR"); unsetenv("FAKE_CPU_GUARD_SAMPLE"); unsetenv("FAKE_CPU_GUARD_PROCS_SAMPLE")
             try? FileManager.default.removeItem(at: fakeDir)
         }
-        let cli = GuardCLI(path: GuardTests.fakeDir.appendingPathComponent("cpu-guard").path)
+        let cli = Decoded.cli(path: GuardTests.fakeDir.appendingPathComponent("cpu-guard").path)
         let model = GuardModel(cli: cli)
         let agents = AgentsModel(cli: cli, guardModel: model)
         let machine = MachineModel()

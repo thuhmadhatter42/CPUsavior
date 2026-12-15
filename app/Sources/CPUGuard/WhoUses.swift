@@ -54,7 +54,7 @@ enum WhoUses {
 
     static func loweredWords(_ a: ProcsSnapshot.Agent, now: Date) -> String {
         guard let last = a.reniced.compactMap({ Elapsed.date($0.at) }).max() else { return "lowered" }
-        return "lowered " + Elapsed.short(seconds: max(0, Int(now.timeIntervalSince(last)))) + " ago"
+        return "lowered " + Elapsed.short(seconds: max(0, Whole.clamped(now.timeIntervalSince(last)))) + " ago"
     }
 
     static func loweredDetail(_ a: ProcsSnapshot.Agent) -> String {

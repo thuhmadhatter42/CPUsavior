@@ -48,7 +48,7 @@ enum MacNames {
 
 enum JobText {
     static func gb(_ v: Double, unit: Bool = true) -> String {
-        let n = v == v.rounded() ? String(Int(v)) : String(format: "%.1f", v)
+        let n = v == v.rounded() ? String(Whole.clamped(v)) : String(format: "%.1f", v)
         return unit ? "\(n) GB" : n
     }
 
@@ -102,12 +102,7 @@ enum JobText {
 
     private static func secondsAway(_ iso: String?, now: Date) -> Int? {
         guard let iso, let d = Elapsed.date(iso) else { return nil }
-        return whole(d.timeIntervalSince(now))
-    }
-
-    static func whole(_ seconds: Double) -> Int? {
-        guard seconds.isFinite else { return nil }
-        return Int(max(-1e9, min(1e9, seconds)))
+        return Whole.finite(d.timeIntervalSince(now))
     }
 
     static func startsIn(_ iso: String?, now: Date) -> String? {
@@ -123,7 +118,7 @@ enum JobText {
 
     static func heldUp(_ status: GuardStatus?, _ job: GuardStatus.WaitingJob) -> String? {
         guard let d = status?.backfillDelay, d.head == job.ticket else { return nil }
-        guard let seconds = whole(d.seconds), seconds >= 1 else { return nil }
+        guard let seconds = Whole.finite(d.seconds), seconds >= 1 else { return nil }
         return Elapsed.text(seconds: seconds) + ", by jobs that started beside the line"
     }
 
@@ -165,7 +160,7 @@ enum JobText {
     }
 
     static func timing(_ r: GuardStatus.Remote) -> String? {
-        let parts = [r.transferS.map { "copy " + Elapsed.text(seconds: Int($0)) }, r.runS.map { "run " + Elapsed.text(seconds: Int($0)) }]
+        let parts = [r.transferS.map { "copy " + Elapsed.text(seconds: Whole.clamped($0)) }, r.runS.map { "run " + Elapsed.text(seconds: Whole.clamped($0)) }]
             .compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -173,7 +168,7 @@ enum JobText {
     static func peerLine(_ p: GuardStatus.Peer) -> String {
         if let why = p.unusable { return why }
         if !p.reachable { return "not answering" }
-        return "\(Int(p.coresFree.rounded())) cores free · \(gb(p.memFreeGB)) free"
+        return "\(Whole.clamped(p.coresFree.rounded())) cores free · \(gb(p.memFreeGB)) free"
     }
 
     static func capLine(_ p: GuardStatus.Peer, capPct: Int?) -> String? {
@@ -187,7 +182,7 @@ enum JobText {
     }
 
     static func linkedFree(_ status: GuardStatus?) -> Int {
-        Int((status?.peers.filter(\.usable).reduce(0) { $0 + max(0, $1.coresFree) } ?? 0).rounded())
+        Whole.clamped((status?.peers.filter(\.usable).reduce(0) { $0 + max(0, $1.coresFree) } ?? 0).rounded())
     }
 
     static func sharesLine(_ job: GuardStatus.RunningJob) -> String? {

@@ -521,6 +521,6 @@ final class Ticker {
         t.tolerance = seconds * 0.1
         RunLoop.main.add(t, forMode: .common)
         timer = t
-        AppLog.shared.info("app", "refreshing every \(Int(seconds)) s")
+        AppLog.shared.info("app", "refreshing every \(Whole.clamped(seconds)) s")
     }
 }

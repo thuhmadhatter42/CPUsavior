@@ -84,7 +84,7 @@ final class SchemaTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fake-cpu-guard-\(UUID().uuidString)")
         setenv("FAKE_CPU_GUARD_DIR", dir.path, 1)
         defer { unsetenv("FAKE_CPU_GUARD_DIR"); try? FileManager.default.removeItem(at: dir) }
-        let cli = GuardCLI(path: GuardTests.fakeDir.appendingPathComponent("cpu-guard").path)
+        let cli = Decoded.cli(path: GuardTests.fakeDir.appendingPathComponent("cpu-guard").path)
         guard case .success = cli.run(.ruleAdd(comm: "Google Chrome", label: "t")) else { return XCTFail("rule add") }
         guard case let .success(r) = cli.run(.procs) else { return XCTFail("procs") }
         let schema = try XCTUnwrap(try json(Self.docs.appendingPathComponent("procs-schema.json")) as? [String: Any])

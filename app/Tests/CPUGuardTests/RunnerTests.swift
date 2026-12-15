@@ -38,6 +38,6 @@ final class RunnerTests: XCTestCase {
 
     func testACommandIsShownOneWay() {
         XCTAssertEqual(Runner.shown("/x/cpu-guard", ["lane", "set", "a b"]), "/x/cpu-guard lane set 'a b'")
-        XCTAssertEqual(GuardCLI(path: "/x/cpu-guard").display(.pool(3)), "/x/cpu-guard pool set 3")
+        XCTAssertEqual(Decoded.cli(path: "/x/cpu-guard").display(.pool(3)), "/x/cpu-guard pool set 3")
     }
 }

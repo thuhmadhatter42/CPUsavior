@@ -320,7 +320,7 @@ final class AgentsTests: XCTestCase {
             unsetenv("FAKE_CPU_GUARD_DIR"); for k in env.keys { unsetenv(k) }
             try? FileManager.default.removeItem(at: dir)
         }
-        try body(GuardCLI(path: fakeCLI), dir)
+        try body(Decoded.cli(path: fakeCLI), dir)
     }
 
     func testFakeProcsRuleAddAndPoolAuto() throws {

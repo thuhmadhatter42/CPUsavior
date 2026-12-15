@@ -114,7 +114,7 @@ final class GuardTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fake-cpu-guard-\(UUID().uuidString)")
         setenv("FAKE_CPU_GUARD_DIR", dir.path, 1)
         defer { unsetenv("FAKE_CPU_GUARD_DIR"); unsetenv("FAKE_CPU_GUARD_FAIL"); try? FileManager.default.removeItem(at: dir) }
-        try body(GuardCLI(path: Self.fakeDir.appendingPathComponent("cpu-guard").path), dir)
+        try body(Decoded.cli(path: Self.fakeDir.appendingPathComponent("cpu-guard").path), dir)
     }
 
     func testFakeRoundTripRecordsTheLaneSetCommand() throws {
@@ -157,7 +157,7 @@ final class GuardTests: XCTestCase {
     }
 
     func testAMissingCLIIsNotFound() {
-        let r = GuardCLI(path: "/nonexistent/cpu-guard").status()
+        let r = Decoded.cli(path: "/nonexistent/cpu-guard").status()
         guard case .failure(.notFound) = r else { return XCTFail("expected notFound, got \(r)") }
     }
 

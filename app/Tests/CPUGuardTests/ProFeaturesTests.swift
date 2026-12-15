@@ -17,7 +17,7 @@ final class ProFeaturesTests: XCTestCase {
         setenv("FAKE_CPU_GUARD_DIR", dir.path, 1)
         setenv("FAKE_CPU_GUARD_SAMPLE", Self.fake.appendingPathComponent(sample).path, 1)
         defer { unsetenv("FAKE_CPU_GUARD_DIR"); unsetenv("FAKE_CPU_GUARD_SAMPLE"); try? FileManager.default.removeItem(at: dir) }
-        try body(GuardCLI(path: Self.fake.appendingPathComponent("cpu-guard").path), dir)
+        try body(Decoded.cli(path: Self.fake.appendingPathComponent("cpu-guard").path), dir)
     }
 
     func testTheProSampleDecodesEveryNewField() throws {
@@ -321,7 +321,7 @@ final class ProFeaturesTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("upkeep-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let log = AppLog(directory: dir)
-        let up = UpkeepModel(cli: GuardCLI(), guardModel: nil, log: log)
+        let up = UpkeepModel(cli: Decoded.cli(), guardModel: nil, log: log)
         let good = CLIResult(stdout: Data(#"{"ticked":true}"#.utf8), stderr: "")
         func text() -> String { (try? String(contentsOf: log.fileURL, encoding: .utf8)) ?? "" }
 
@@ -342,7 +342,7 @@ final class ProFeaturesTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("upkeep-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let log = AppLog(directory: dir)
-        let up = UpkeepModel(cli: GuardCLI(), guardModel: nil, log: log)
+        let up = UpkeepModel(cli: Decoded.cli(), guardModel: nil, log: log)
         up.took(.meter, .success(CLIResult(stdout: Data(#"{"error":"table unreadable"}"#.utf8), stderr: "")), "cpu-guard meter tick")
         XCTAssertNotNil(up.problemLine)
         XCTAssertTrue((try? String(contentsOf: log.fileURL, encoding: .utf8))?.contains("table unreadable") == true)
@@ -396,6 +396,37 @@ final class ProFeaturesTests: XCTestCase {
         XCTAssertNil(JobText.endsIn(r[1], now: end), "no estimate: nothing claimed")
     }
 
+    func testHugeFiniteNumbersDecodeAndRenderWithoutTrapping() throws {
+        for huge in [1e30, -1e30] {
+            var doc = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.fake.appendingPathComponent("status-pro-sample.json"))) as? [String: Any])
+            for key in ["cores_busy", "load_limit", "mem_total_gb", "mem_avail_gb", "mem_reserve_gb", "mem_free_gb"] { doc[key] = huge }
+            doc["backfill_delay"] = ["head": "t-18", "seconds": huge]
+            var running = try XCTUnwrap(doc["running"] as? [[String: Any]])
+            for i in running.indices { for key in ["cores_used", "mem_need_gb", "mem_now_gb", "mem_peak_gb"] { running[i][key] = huge } }
+            doc["running"] = running
+            var peers = try XCTUnwrap(doc["peers"] as? [[String: Any]])
+            for i in peers.indices { for key in ["cores_free", "mem_free_gb", "cap_cores", "used_cores"] { peers[i][key] = huge } }
+            doc["peers"] = peers
+            let s = try Decoded.status(JSONSerialization.data(withJSONObject: doc))
+            _ = s.litCores(pool: 8)
+            _ = s.loadText
+            for r in s.running { _ = JobText.sizeWords(r); _ = JobText.endsIn(r, now: Date()); _ = r.useText; _ = r.useWords }
+            for q in s.queue { _ = JobText.heldUp(s, q) }
+            for p in s.peers { _ = JobText.peerLine(p); _ = JobText.capLine(p, capPct: 50) }
+            _ = JobText.linkedFree(s)
+            _ = JobText.gb(huge)
+
+            var procs = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: Self.fake.appendingPathComponent("procs-sample.json"))) as? [String: Any])
+            var other = try XCTUnwrap(procs["other"] as? [[String: Any]])
+            for i in other.indices { other[i]["cpu"] = huge; other[i]["rss_mb"] = huge }
+            procs["other"] = other
+            let p = try Decoded.procs(JSONSerialization.data(withJSONObject: procs))
+            for o in p.other { _ = ProcText.cores(o.cpu); _ = ProcText.memory(o.rssMB) }
+            _ = MachineText.bytes(huge)
+            _ = MachineText.percent(huge)
+        }
+    }
+
     @MainActor func testTheModelSendsEachControlAsOneCall() async throws {
         try await withFakeAsync { cli, dir in
             let model = GuardModel(cli: cli)
@@ -431,7 +462,7 @@ final class ProFeaturesTests: XCTestCase {
         setenv("FAKE_CPU_GUARD_DIR", dir.path, 1)
         setenv("FAKE_CPU_GUARD_SAMPLE", Self.fake.appendingPathComponent("status-pro-sample.json").path, 1)
         defer { unsetenv("FAKE_CPU_GUARD_DIR"); unsetenv("FAKE_CPU_GUARD_SAMPLE"); try? FileManager.default.removeItem(at: dir) }
-        try await body(GuardCLI(path: Self.fake.appendingPathComponent("cpu-guard").path), dir)
+        try await body(Decoded.cli(path: Self.fake.appendingPathComponent("cpu-guard").path), dir)
     }
 
     @MainActor private func until(_ cond: () -> Bool) async throws {

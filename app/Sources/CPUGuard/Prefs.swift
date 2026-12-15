@@ -88,7 +88,7 @@ final class AppPrefs: ObservableObject {
     static func loadRefresh(_ d: UserDefaults) -> TimeInterval {
         guard let raw = d.object(forKey: refreshKey) else { return House.pollSeconds }
         guard let v = raw as? Double, refreshChoices.contains(v) else {
-            AppLog.shared.error("prefs", "stored \(refreshKey) unreadable (\(raw)), using \(Int(House.pollSeconds)) s")
+            AppLog.shared.error("prefs", "stored \(refreshKey) unreadable (\(raw)), using \(Whole.clamped(House.pollSeconds)) s")
             return House.pollSeconds
         }
         return v
