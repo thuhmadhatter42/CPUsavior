@@ -2,6 +2,8 @@ import os
 import re
 import subprocess
 
+from cpuguard import log
+
 
 NINJA_JOINS_FIFO = (1, 13)
 _VERSIONS = {}
@@ -19,17 +21,18 @@ def grant_flags(tool, version, n):
     return ()
 
 
-def version_of(tool):
+def version_of(tool, program):
     if tool != "ninja":
         return None
-    if tool not in _VERSIONS:
+    if program not in _VERSIONS:
         try:
-            out = subprocess.run([tool, "--version"], capture_output=True, text=True, timeout=1).stdout
-        except (OSError, subprocess.TimeoutExpired):
+            out = subprocess.run([program, "--version"], capture_output=True, text=True, timeout=1).stdout
+        except (OSError, subprocess.TimeoutExpired) as e:
+            log.error("grants: %s --version failed: %s: %s" % (program, type(e).__name__, e))
             out = ""
         m = re.match(r"^\s*(\d+)\.(\d+)", out)
-        _VERSIONS[tool] = (int(m.group(1)), int(m.group(2))) if m else None
-    return _VERSIONS[tool]
+        _VERSIONS[program] = (int(m.group(1)), int(m.group(2))) if m else None
+    return _VERSIONS[program]
 
 
 def locate(argv):

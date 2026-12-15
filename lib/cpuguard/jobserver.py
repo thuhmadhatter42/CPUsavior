@@ -2,22 +2,64 @@ import contextlib
 import fcntl
 import os
 
-from cpuguard import errors, slotfiles
+from cpuguard import errors, log, proctable, slotfiles
 
 
 SLOT = b"+"
 
 
+def out_now(ticket):
+    held = {}
+    try:
+        with open(slotfiles.path(ticket, "out")) as f:
+            for line in f:
+                bits = line.split()
+                if len(bits) == 2 and bits[0].isdigit() and bits[1].isdigit():
+                    held[int(bits[0])] = int(bits[1])
+    except FileNotFoundError:
+        return 0
+    live = proctable.live_pids(list(held))
+    return sum(n for pid, n in held.items() if pid in live)
+
+
+def note_out(ticket, n):
+    fd = os.open(slotfiles.path(ticket, "out"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(fd, ("%d %d\n" % (os.getpid(), n)).encode())
+    finally:
+        os.close(fd)
+
+
+def empty(fd):
+    os.set_blocking(fd, False)
+    try:
+        while True:
+            try:
+                if not os.read(fd, 4096):
+                    break
+            except BlockingIOError:
+                break
+    finally:
+        os.set_blocking(fd, True)
+
+
 def create(ticket, cores):
     path = slotfiles.path(ticket, "fifo")
-    try:
-        os.unlink(path)
-    except FileNotFoundError:
-        pass
-    os.mkfifo(path, 0o600)
+    if not os.path.exists(path):
+        os.mkfifo(path, 0o600)
     fd = os.open(path, os.O_RDWR)
-    if cores > 1:
-        os.write(fd, SLOT * (cores - 1))
+    gather = os.open(gather_path(path), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(gather, fcntl.LOCK_EX)
+        empty(fd)
+        out = out_now(ticket)
+        fill = max(0, cores - 1 - out)
+        if fill:
+            os.write(fd, SLOT * fill)
+        if out:
+            log.info("jobserver FIFO for %s reused: %d slots out, %d refilled" % (ticket, out, fill))
+    finally:
+        os.close(gather)
     return fd, path
 
 
@@ -46,6 +88,7 @@ def gather_path(fifo):
 
 @contextlib.contextmanager
 def borrow(fifo, want):
+    ticket = os.path.basename(fifo)[:-len(".fifo")]
     gather = os.open(gather_path(fifo), os.O_RDWR | os.O_CREAT, 0o600)
     fd = None
     got = 0
@@ -57,6 +100,7 @@ def borrow(fifo, want):
                 if not os.read(fd, 1):
                     raise errors.GuardError("jobserver FIFO %s closed while gathering" % fifo)
                 got += 1
+                note_out(ticket, got)
         finally:
             os.close(gather)
         yield got
@@ -65,6 +109,7 @@ def borrow(fifo, want):
             try:
                 if got:
                     os.write(fd, SLOT * got)
+                    note_out(ticket, 0)
             finally:
                 os.close(fd)
 

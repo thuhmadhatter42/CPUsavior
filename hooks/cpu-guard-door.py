@@ -503,7 +503,7 @@ def build_edits(seg, hit):
     if kind in ("browser", "custom") or tool is None:
         return edits
     grants = cli_module().grants
-    inject = grants.grant_flags(kind, grants.version_of(kind), JOBS_TXT)
+    inject = grants.grant_flags(kind, grants.version_of(kind, seg[tool].val), JOBS_TXT)
     found = False
     k = tool + 1
     while k < len(seg):

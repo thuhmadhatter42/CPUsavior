@@ -75,6 +75,36 @@ class NestedRun(KeeperCase):
         self.assertNotIn("slot leak", self.log_text())
         self.assertEqual(self.status()["slot_leaks"], 0)
 
+    def test_a_respawned_keeper_refills_only_what_is_not_out(self):
+        body = ('"$JS_PY" "$JS_CLI" run --cores 2 -- sh -c \'touch "$0"; sleep 30\' "$JS_WORK/inside" &\n'
+                'while [ -e "$JS_WORK/hold" ]; do sleep 0.05; done\nkill %1 2>/dev/null; wait\n')
+        p, hold, fifo = self.outer(body)
+        self.wait_until(lambda: os.path.exists(os.path.join(self.work, "inside")) and fifo_bytes(fifo) == 1)
+        ticket = self.running()[0]["ticket"]
+        old = self.keeper_of(ticket)["pid"]
+        self.kill(old)
+        self.wait_until(lambda: not alive(old))
+        self.status()
+        self.wait_until(lambda: (self.running() and self.running()[0].get("keeper") or {}).get("pid") not in (None, old))
+        self.keepers.add(self.running()[0]["keeper"]["pid"])
+        self.assertEqual(self.running()[0]["keeper"]["fifo"], fifo)
+        self.assertEqual(fifo_bytes(fifo), 1, "grant 4, two slots out: three would be five slots against a grant of four")
+        os.remove(hold)
+        self.assertEqual(p.wait(timeout=15), 0)
+        self.assertNotIn("slot leak", self.log_text())
+
+    def test_nested_runs_without_cores_take_no_slot_and_do_not_serialize(self):
+        body = ('for i in 1 2 3; do "$JS_PY" "$JS_CLI" run -- sh -c \'echo s >> "$0"; sleep 0.6; echo e >> "$0"\' "$JS_WORK/log" & done\n'
+                'wait\ntouch "$JS_WORK/done"\nwhile [ -e "$JS_WORK/hold" ]; do sleep 0.05; done\n')
+        p, hold, fifo = self.outer(body)
+        self.wait_until(lambda: os.path.exists(os.path.join(self.work, "done")), timeout=30)
+        with open(os.path.join(self.work, "log")) as f:
+            marks = f.read().split()
+        self.assertEqual(marks[:3], ["s", "s", "s"], "three bare nested runs overlap")
+        self.assertEqual(fifo_bytes(fifo), 3)
+        os.remove(hold)
+        self.assertEqual(p.wait(timeout=10), 0)
+
     def test_a_killed_nested_run_is_caught_by_the_audit(self):
         body = ('"$JS_PY" "$JS_CLI" run --cores 1 -- sleep 30 &\necho $! > "$JS_WORK/nested"\n'
                 'while [ -e "$JS_WORK/hold" ]; do sleep 0.05; done\n')
@@ -208,6 +238,15 @@ class WhatEachToolGets(GuardCase):
         self.assertEqual(self.got("ninja", "all", FAKE_NINJA_VERSION="1.12.1"), "args=[-j 3 all] J=[3] CARGO=[3] CMAKE=[3] FIFO=[yes]")
         self.assertEqual(self.got("ninja", "all", FAKE_NINJA_VERSION="1.13.0"), "args=[all] J=[3] CARGO=[3] CMAKE=[3] FIFO=[yes]")
         self.assertEqual(self.got("ninja", "-j8", "all", FAKE_NINJA_VERSION="1.13.0"), "args=[-j3 all] J=[3] CARGO=[3] CMAKE=[3] FIFO=[yes]")
+
+    def test_ninja_version_comes_from_the_program_launched_not_the_path(self):
+        other = os.path.join(self.work, "other")
+        os.makedirs(other)
+        p = os.path.join(other, "ninja")
+        with open(p, "w") as f:
+            f.write(FAKE_TOOL.replace("${FAKE_NINJA_VERSION:-1.12.1}", "1.13.0"))
+        os.chmod(p, 0o755)
+        self.assertEqual(self.got(p, "all", FAKE_NINJA_VERSION="1.12.1"), "args=[all] J=[3] CARGO=[3] CMAKE=[3] FIFO=[yes]")
 
     def test_swift_and_xcodebuild_get_their_own_flag(self):
         self.assertIn("args=[build -j 3 -c release]", self.got("swift", "build", "-c", "release"))
