@@ -1,7 +1,7 @@
 import datetime
 import time
 
-from cpuguard import admission, home, knobs, lanes, log, machine, say, slots, store, usage
+from cpuguard import admission, cap, cleanup, home, knobs, lanes, log, machine, peers, say, slots, store, usage
 
 
 def inputs():
@@ -38,8 +38,20 @@ def queue_core(ctx, q):
             "needs": w["needs"], "asked": q.get("asked"), "reason": w["reason"], "behind": w["behind"]}
 
 
-RUNNING_FIELDS = [running_core]
-QUEUE_FIELDS = [queue_core]
+def running_host(ctx, r):
+    remote = r.get("remote")
+    if not remote:
+        return {"host": machine.host_name(), "remote": None}
+    return {"host": remote["peer"], "remote": {"peer": remote["peer"], "cores": remote["cores"], "phase": remote["phase"],
+                                              "transfer_s": remote.get("transfer_s", 0.0), "run_s": remote.get("run_s", 0.0)}}
+
+
+def queue_offload(ctx, q):
+    return {"offload": q.get("offload", "stays here: this job entered through enter")}
+
+
+RUNNING_FIELDS = [running_core, running_host]
+QUEUE_FIELDS = [queue_core, queue_offload]
 
 
 def machine_part(ctx):
@@ -70,7 +82,8 @@ def lanes_part(ctx):
         lc = lanes.lane_cfg(config, n)
         rows.append({"name": n, "cores": lc["cores"], "priority": lc["priority"], "door": lc["door"],
                      "running": len([r for r in state["running"] if r["lane"] == n]),
-                     "waiting": len([q for q in state["queue"] if q["lane"] == n])})
+                     "waiting": len([q for q in state["queue"] if q["lane"] == n]),
+                     "offload": lanes.lane_option(config, n, "offload"), "sofia": lanes.lane_option(config, n, "sofia")})
     return {"lanes": rows}
 
 
@@ -82,7 +95,32 @@ def queue_part(ctx):
     return {"queue": ctx["queue"]}
 
 
-STATUS_PARTS = [machine_part, pool_part, lanes_part, running_part, queue_part]
+def peer_row(config, state, name, link):
+    peer = peers.read(name)
+    row = {"name": name, "host": link["host"], "reachable": False, "arch": None, "os": None, "swift": None, "version": None, "pool": None, "cores_free": None,
+           "mem_free_gb": None, "running": None, "waiting": None, "checked_at": None, "unusable": "not looked at yet", "cap_cores": None, "used_cores": None, "busy_cores": None}
+    if peer is None:
+        return row
+    row.update(dict((k, peer.get(k)) for k in ("reachable", "arch", "os", "swift", "version", "pool", "cores_free", "running", "waiting", "checked_at", "unusable")))
+    if not link.get("enabled", True):
+        row["unusable"] = "switched off"
+    if peer.get("logical_cpus"):
+        row["cap_cores"] = cap.cap_cores(config, peer)
+        row["busy_cores"] = round(cap.committed_cores(peer, cap.unseen(state, peer)[0]), 1)
+        row["mem_free_gb"] = round(cap.ram_room_gb(config, state, peer), 1)
+        row["used_cores"] = float(sum(r["remote"]["cores"] for r in state["running"] if r.get("remote") and r["remote"]["peer"] == name))
+    return row
+
+
+def peers_part(ctx):
+    config, state = ctx["config"], ctx["state"]
+    link = knobs.link_settings(config)
+    return {"peers": [peer_row(config, state, n, l) for n, l in sorted(config["links"].items())],
+            "cleanup_pending": sum(cleanup.pending().values()),
+            "link": {"enabled": link["enabled"], "default": link["default"], "cap_pct": link["cap_pct"]}}
+
+
+STATUS_PARTS = [machine_part, pool_part, lanes_part, running_part, queue_part, peers_part]
 
 
 def snapshot():

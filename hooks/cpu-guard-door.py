@@ -676,6 +676,7 @@ def run():
         cli = cli_module()
 
         cwd = data.get("cwd") or os.getcwd()
+        start_cwd = cwd
         si, hit, env = hits[0]
         cwd = effective_cwd(segs, si, cwd)
         lane = cli.lanes.resolve_lane(env.get("CPU_GUARD_LANE"), cwd)
@@ -698,10 +699,20 @@ def run():
             line = None
 
         cores = "--cores %d " % line["place"]["needs"] if line else ""
-        gated = 'eval "$(%s enter --holder $$ --lane %s %s--who %s --label %s)" && %s' % (
-            display_path(cli_path()), shlex.quote(lane), cores, shlex.quote(who), shlex.quote(label), rewritten)
-        reason = ("CPU Savior: heavy command, so it waits its turn in line (lane %s). It goes in when the Mac has its cores free. "
-                  "Send exactly this instead%s:\n%s" % (lane, " (change --cores N if the job needs another size)" if line else "", gated))
+        try:
+            to_peer = cli.offload.door_wants_run(lane, cmd, start_cwd)
+        except Exception as e:
+            door_error("door: could not check the linked Mac (%s: %s); gated for this Mac" % (type(e).__name__, e))
+            to_peer = False
+        if to_peer:
+            gated = '%s run --lane %s %s--who %s --label %s -- /bin/sh -c %s' % (
+                display_path(cli_path()), shlex.quote(lane), cores, shlex.quote(who), shlex.quote(label), shlex.quote(rewritten))
+        else:
+            gated = 'eval "$(%s enter --holder $$ --lane %s %s--who %s --label %s)" && %s' % (
+                display_path(cli_path()), shlex.quote(lane), cores, shlex.quote(who), shlex.quote(label), rewritten)
+        reason = ("CPU Savior: heavy command, so it waits its turn in line (lane %s). It goes in when the Mac has its cores free%s. "
+                  "Send exactly this instead%s:\n%s" % (lane, "; it may run on Sofia if this Mac is still full in 15 s" if to_peer else "",
+                                                       " (change --cores N if the job needs another size)" if line else "", gated))
         if line is None:
             ctx = ("The line could not be read just now (logged). You are not in line until you send the gated command. "
                    "Use run_in_background: true; do not retry it once sent.")

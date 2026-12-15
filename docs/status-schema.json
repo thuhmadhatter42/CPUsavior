@@ -248,8 +248,7 @@
               "tests",
               "all"
             ],
-            "description": "What the lane may send to a peer. Lane C. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-            "x-pending": true
+            "description": "What the lane may send to a peer."
           },
           "sofia": {
             "type": "string",
@@ -258,8 +257,7 @@
               "yes",
               "no"
             ],
-            "description": "Per-lane Sofia setting (lane set --sofia). Lane C. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-            "x-pending": true
+            "description": "Per-lane Sofia setting (lane set --sofia)."
           }
         }
       }
@@ -422,8 +420,7 @@
           },
           "host": {
             "type": "string",
-            "description": "Mac the job runs on: this host, or a peer name for an offloaded job. Lane C. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-            "x-pending": true
+            "description": "Mac the job runs on: this host, or a peer name for an offloaded job."
           },
           "remote": {
             "type": [
@@ -457,8 +454,7 @@
                 "minimum": 0
               }
             },
-            "description": "Offload state of a job running on a peer, null for a local job. Lane C. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-            "x-pending": true
+            "description": "Offload state of a job running on a peer, null for a local job."
           }
         }
       }
@@ -542,8 +538,7 @@
           },
           "offload": {
             "type": "string",
-            "description": "eligible, or the reason the job cannot go to a peer, for people. Lane C. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-            "x-pending": true
+            "description": "eligible, or the reason the job cannot go to a peer, for people."
           }
         }
       }
@@ -681,7 +676,8 @@
             "type": [
               "number",
               "null"
-            ]
+            ],
+            "description": "RAM room left under the cap, in GB: cap_pct of its RAM minus what it is using."
           },
           "running": {
             "type": [
@@ -713,25 +709,30 @@
               "integer",
               "null"
             ],
-            "description": "Cores this Mac may use on the peer: cap_pct of its pool."
+            "description": "Cores jobs from this Mac may bring the peer to: cap_pct of its logical CPUs (never above 75%)."
           },
           "used_cores": {
             "type": [
               "number",
               "null"
             ],
-            "description": "Cores of the peer in use by jobs from this Mac."
+            "description": "Cores of the peer in use by jobs sent from this Mac."
+          },
+          "busy_cores": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Cores counted against the cap: the larger of the peer's measured busy plus starting and its booked cores, plus our jobs it has not shown yet."
           }
         }
       },
-      "description": "Linked Macs from config links, read from peers/<name>.json. Lane C. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-      "x-pending": true
+      "description": "Linked Macs from config links, read from peers/<name>.json."
     },
     "cleanup_pending": {
       "type": "integer",
       "minimum": 0,
-      "description": "Remote temp folders not yet cleaned (peers/<name>.cleanup.json). Lane C. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-      "x-pending": true
+      "description": "Remote temp folders not yet cleaned (peers/<name>.cleanup.json)."
     },
     "renice": {
       "type": "string",
@@ -768,8 +769,7 @@
           "maximum": 75
         }
       },
-      "description": "Sofia switch (config link): enabled = the global switch, default = jobs may go to Sofia unless told no, cap_pct = hard cap on the share of the peer's cores (75 at most, J's ruling, plan 11.8 item 1). Lane C. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-      "x-pending": true
+      "description": "Sofia switch (config link): enabled = the global switch, default = jobs may go to Sofia unless told no, cap_pct = hard cap on the share of the peer's cores (75 at most, J's ruling, plan 11.8 item 1)."
     }
   }
 }

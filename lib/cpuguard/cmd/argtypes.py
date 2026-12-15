@@ -1,6 +1,6 @@
 import argparse
 
-from cpuguard import store
+from cpuguard import knobs, store
 
 
 def posint(s):
@@ -71,3 +71,13 @@ def mem_arg(s):
     if v <= 0:
         raise argparse.ArgumentTypeError("RAM in GB, more than 0, or auto")
     return v
+
+
+def cap_arg(text):
+    try:
+        n = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("a percent from 1 to %d" % knobs.LINK_CAP_MAX)
+    if not 1 <= n <= knobs.LINK_CAP_MAX:
+        raise argparse.ArgumentTypeError("a percent from 1 to %d; Sofia never goes above %d%%" % (knobs.LINK_CAP_MAX, knobs.LINK_CAP_MAX))
+    return int(n) if n == int(n) else n

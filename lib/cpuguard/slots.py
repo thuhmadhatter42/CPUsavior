@@ -2,7 +2,7 @@ import os
 import signal
 import time
 
-from cpuguard import admission, errors, home, knobs, lanes, log, machine, proctable, reload, say, store, sweep
+from cpuguard import admission, errors, home, knobs, lanes, log, machine, offload, proctable, reload, say, store, sweep
 
 
 reap = sweep.reap
@@ -16,7 +16,7 @@ def running_entry(ticket, seq, lane, who, label, cores, pids, waited, adopted=Fa
     return run
 
 
-def acquire(lane, who, label, holder, asked=None, resume=None):
+def acquire(lane, who, label, holder, asked=None, resume=None, assessment=None):
     label = lanes.clean_label(label)
     poll = float(os.environ.get("CPU_GUARD_POLL", "2"))
     t0 = time.time()
@@ -43,6 +43,8 @@ def acquire(lane, who, label, holder, asked=None, resume=None):
                      "holder": holder, "waiter": me, "since": say.now_iso(), "since_ts": t0}
             if asked:
                 entry["asked"] = asked
+            if assessment is not None:
+                entry.update(route=assessment["route"], offload=assessment["offload"], returns=assessment["returns"])
             state["queue"].append(entry)
             log.info("queued %s lane=%s who=%s label=%r holder=%s asked=%s" % (ticket, lane, who, label, holder, asked or "lane"))
         store.atomic_write(home.path_of("state.json"), state)
@@ -56,6 +58,7 @@ def acquire(lane, who, label, holder, asked=None, resume=None):
                 seen = now_stamp
             reading = machine.cpu_reading()
             level = knobs.gate_memory(config)
+            mine_peers, note = offload.candidates(config, assessment, time.time() - t0)
             with store.locked():
                 config = store.load_config()
                 state = store.load_state()
@@ -78,6 +81,17 @@ def acquire(lane, who, label, holder, asked=None, resume=None):
                         ticket, lane, need, now - t0, view.cores_free, view.idle, reading["idle"], admission.booked(state), admission.ceiling(config, view.pool), len(state["running"])))
                     say.tell("CPU Savior: you're in — %s, lane %s, %s, waited %s.\n" % (ticket, lane, say.n_cores(need), say.fmt_dur(time.time() - t0)))
                     return run
+                routed = offload.route(config, state, ticket, mine_peers, now)
+                if routed:
+                    state["queue"] = [q for q in state["queue"] if q["ticket"] != ticket]
+                    run = running_entry(ticket, mine[0]["seq"], lane, who, label, 0, [holder], round(time.time() - t0, 2), asked=asked)
+                    run.update(host=routed["peer"]["name"], how="peer", remote={"peer": routed["peer"]["name"], "cores": routed["cores"], "mem_gb": routed["mem_gb"], "phase": "copying", "transfer_s": 0.0, "run_s": 0.0, "tmp": None, "rc": None})
+                    state["running"].append(run)
+                    store.atomic_write(home.path_of("state.json"), state)
+                    log.info("route %s lane=%s -> %s cores=%d mem=%.1fGB waited=%.1fs" % (ticket, lane, routed["peer"]["name"], routed["cores"], routed["mem_gb"], now - t0))
+                    return run
+                if note is not None:
+                    mine[0]["offload"] = note
                 place = decision.places[ticket]
                 store.atomic_write(home.path_of("state.json"), state)
             key = (place["position"], [e["ticket"] for e in place["ahead"]], None if place["wait"]["behind"] else place["wait"]["blocked_by"])
@@ -88,6 +102,15 @@ def acquire(lane, who, label, holder, asked=None, resume=None):
     except BaseException:
         drop_ticket(ticket)
         raise
+
+
+def patch_remote(ticket, **fields):
+    with store.locked(timeout=3.0):
+        state = store.load_state()
+        for r in state["running"]:
+            if r["ticket"] == ticket and r.get("remote"):
+                r["remote"].update(fields)
+        store.atomic_write(home.path_of("state.json"), state)
 
 
 def drop_ticket(ticket):

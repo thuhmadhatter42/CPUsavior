@@ -1,0 +1,151 @@
+import os
+import subprocess
+
+import helpers
+
+FAKE_SSH = r'''#!/usr/bin/env python3
+import os, signal, subprocess, sys
+args = sys.argv[1:]
+i = 0
+while i < len(args) and args[i] == "-o":
+    i += 2
+host, cmd = args[i], " ".join(args[i + 1:])
+home = os.environ["FAKE_REMOTE_HOME"]
+if os.path.exists(os.path.join(home, "unreachable")):
+    sys.stderr.write("ssh: connect to host %s port 22: Operation timed out\n" % host)
+    sys.exit(255)
+env = dict(os.environ, HOME=home, PATH=os.path.join(home, "fakebin") + os.pathsep + os.environ["PATH"])
+child = subprocess.Popen(["/bin/sh", "-c", cmd], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, start_new_session=True)
+def forward(signum, frame):
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+    except Exception:
+        pass
+for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signal.signal(s, forward)
+drop = os.path.exists(os.path.join(home, "drop-sentinel")) and "run --lane" in cmd
+for line in child.stdout:
+    if drop and line.startswith(b"__CPU_SAVIOR_RC="):
+        continue
+    sys.stdout.buffer.write(line)
+    sys.stdout.buffer.flush()
+child.wait()
+sys.exit(0)
+'''
+
+FAKE_RSYNC = r'''#!/usr/bin/env python3
+import os, shutil, sys
+args = sys.argv[1:]
+home = os.environ["FAKE_REMOTE_HOME"]
+if os.path.exists(os.path.join(home, "rsync-fails")):
+    sys.stderr.write("rsync: connection unexpectedly closed\n")
+    sys.exit(23)
+positional = []
+i = 0
+while i < len(args):
+    if args[i] == "-e":
+        i += 2
+        continue
+    if not args[i].startswith("-"):
+        positional.append(args[i])
+    i += 1
+def where(p):
+    if ":" in p and not p.startswith("/"):
+        return os.path.join(home, p.split(":", 1)[1].replace("\\ ", " "))
+    return p
+src, dest = where(positional[0]), where(positional[1])
+names = [n for n in sys.stdin.buffer.read().split(b"\0") if n]
+for n in names:
+    n = n.decode()
+    target = os.path.join(dest, n)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    shutil.copy2(os.path.join(src, n), target)
+'''
+
+FAKE_TRASH = r'''#!/bin/sh
+[ -e "$HOME/trash-fails" ] && { echo "trash: permission denied" >&2; exit 1; }
+mkdir -p "$HOME/.Trash"
+for p in "$@"; do mv "$p" "$HOME/.Trash/$(date +%s)-$(basename "$p")"; done
+'''
+
+
+FAKE_DF = "#!/bin/sh\necho '/dev/disk1s1 2000000000 1000 900000000 1% 1 1 1% /'\n"
+FAKE_VM = "#!/bin/sh\nprintf 'Mach Virtual Memory Statistics: (page size of 4096 bytes)\\nPages free: 8000000.\\nPages inactive: 1000000.\\nPages speculative: 0.\\nPages purgeable: 0.\\n'\n"
+FAKE_SYSCTL = "#!/bin/sh\ncase \"$*\" in *hw.memsize*) echo 34359738368;; *) exec /usr/sbin/sysctl \"$@\";; esac\n"
+
+
+def write_exec(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+    os.chmod(path, 0o755)
+
+
+def build_peer(root, peer_env):
+    rhome = os.path.join(root, "rhome")
+    write_exec(os.path.join(root, "fake-ssh"), FAKE_SSH)
+    write_exec(os.path.join(root, "fake-rsync"), FAKE_RSYNC)
+    write_exec(os.path.join(rhome, "fakebin", "trash"), FAKE_TRASH)
+    write_exec(os.path.join(rhome, "fakebin", "df"), FAKE_DF)
+    write_exec(os.path.join(rhome, "fakebin", "vm_stat"), FAKE_VM)
+    write_exec(os.path.join(rhome, "fakebin", "sysctl"), FAKE_SYSCTL)
+    guard_home = os.path.join(root, "peer-guard-home")
+    exports = "".join("export %s=%s\n" % (k, v) for k, v in sorted(peer_env.items()))
+    write_exec(os.path.join(rhome, ".claude", "scripts", "cpu-guard"),
+               "#!/bin/sh\nexport CPU_GUARD_HOME=%s\nexport CPU_GUARD_POLL=0.2\n%sexec %s %s \"$@\"\n" % (guard_home, exports, helpers.PY, helpers.CLI))
+    return {"CPU_GUARD_SSH": os.path.join(root, "fake-ssh"), "CPU_GUARD_RSYNC": os.path.join(root, "fake-rsync"), "FAKE_REMOTE_HOME": rhome}, rhome, guard_home
+
+
+def make_repo(path, files):
+    os.makedirs(path, exist_ok=True)
+    for name, text in files.items():
+        full = os.path.join(path, name)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as f:
+            f.write(text)
+    subprocess.run(["/usr/bin/git", "init", "-q", path], check=True)
+    subprocess.run(["/usr/bin/git", "-C", path, "add", "-A"], check=True)
+    subprocess.run(["/usr/bin/git", "-C", path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x"], check=True)
+
+
+class PeerCase(helpers.GuardCase):
+    peer_env = {"CPU_GUARD_FAKE_CPU": "0,0,100", "CPU_GUARD_FAKE_LOAD": "0", "CPU_GUARD_FAKE_MEMORY": "1"}
+
+    def setUp(self):
+        helpers.GuardCase.setUp(self)
+        import tempfile
+        self.peer_root = os.path.realpath(tempfile.mkdtemp(prefix="peer-", dir=helpers.TMPROOT))
+        extra, self.rhome, self.peer_home = build_peer(self.peer_root, self.peer_env)
+        self.env.update(extra)
+        self.env["CPU_GUARD_OFFLOAD_AFTER"] = "0"
+        self.env["CPU_GUARD_CLEANUP_GRACE"] = "0"
+        self.repo = os.path.join(self.work, "repo")
+        make_repo(self.repo, self.repo_files())
+        self.ok("link", "add", "sofia", "--host", "fakehost")
+        self.ok("pool", "set", "1")
+        self.ok("pool", "set-ceiling", "1.0")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.peer_root, ignore_errors=True)
+        helpers.GuardCase.tearDown(self)
+
+    def repo_files(self):
+        return {"Makefile": "check:\n\t@echo hello from $$(pwd)\n\t@mkdir -p out && echo report > out/report.txt && echo noise > out/other.txt && echo l > out/a.log\n"}
+
+    def ok(self, *args, **kw):
+        r = self.cli(*args, **kw)
+        self.assertEqual(r.returncode, 0, "%s: %s %s" % (args, r.stdout, r.stderr))
+        return r
+
+    def hog(self, secs=60):
+        p = self.popen_cli("run", "--sofia", "no", "--cores", "1", "--lane", "hog", "--", "sleep", str(secs), cwd=self.work)
+        self.wait_until(lambda: len(self.status()["running"]) == 1)
+        return p
+
+    def job(self, *extra, **kw):
+        return self.cli("run", "--cores", "1", "--lane", "repo", *(list(extra) + ["--", "make", "check"]), cwd=self.repo, **kw)
+
+    def remote_temp(self):
+        folder = os.path.join(self.rhome, "Downloads", "repo temp")
+        return os.listdir(folder) if os.path.isdir(folder) else []

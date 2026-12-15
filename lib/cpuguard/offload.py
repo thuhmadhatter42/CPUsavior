@@ -1,0 +1,104 @@
+from cpuguard import admission, cap, knobs, lanes, log, peers, qualify, store
+
+
+def enabled_links(config):
+    if not knobs.link_settings(config)["enabled"]:
+        return []
+    return [(n, l) for n, l in sorted(config.get("links", {}).items()) if l.get("enabled", True)]
+
+
+def wanted(config, lane, flag):
+    if flag == "no":
+        return False, "this job asked to stay here (--sofia no)"
+    if flag == "yes":
+        return True, None
+    mode = lanes.lane_option(config, lane, "sofia")
+    if mode == "no":
+        return False, "lane %s is set to stay here" % lane
+    if mode == "yes":
+        return True, None
+    if knobs.link_settings(config)["default"]:
+        return True, None
+    return False, "Sofia is off by default (link set-default off)"
+
+
+def stay(offload, flag):
+    return {"route": "local", "offload": offload, "job": None, "flag": flag, "returns": []}
+
+
+def assess(config, lane, argv, cwd, flag, returns):
+    if not knobs.link_settings(config)["enabled"]:
+        return stay("Sofia is switched off (link sofia off)", flag)
+    links = enabled_links(config)
+    if not links:
+        return stay("no linked Mac", flag)
+    go, why = wanted(config, lane, flag)
+    if not go:
+        return stay(why, flag)
+    job, why = qualify.job_reason(config, lane, argv, cwd, links[0][1].get("offer", "all"))
+    if why:
+        return stay(why, flag)
+    note = "eligible"
+    for name, link in links:
+        cached = peers.read(name)
+        reason = qualify.peer_reason(job, cached) if cached else None
+        if reason:
+            note = reason
+    return {"route": "auto", "offload": note, "job": job, "flag": flag, "returns": list(returns)}
+
+
+def door_wants_run(lane, command, cwd):
+    config = store.load_config(heal=False)
+    if not enabled_links(config):
+        return False
+    go, _ = wanted(config, lane, "auto")
+    if not go:
+        return False
+    job, why = qualify.job_reason(config, lane, ["/bin/sh", "-c", command], cwd, enabled_links(config)[0][1].get("offer", "all"))
+    return why is None
+
+
+def mem_need(config, entry, cores):
+    asked = entry.get("mem_asked") or lanes.lane_option(config, entry["lane"], "mem_gb")
+    return float(asked) if asked else knobs.MEM_PER_CORE_GB * cores
+
+
+def candidates(config, assessment, waited):
+    if assessment is None or assessment["route"] != "auto" or waited < knobs.offload_after_s():
+        return [], None
+    found, note = [], "eligible"
+    for name, link in enabled_links(config):
+        peer = peers.refresh(name, link["host"])
+        reason = qualify.peer_reason(assessment["job"], peer)
+        if reason:
+            note = reason
+            log.info("offload: %s not usable for this job: %s" % (name, reason))
+        else:
+            found.append(peer)
+    return found, ("eligible" if found else note)
+
+
+def usable_cached(config):
+    cached = [peers.read(n) for n, _ in enabled_links(config)]
+    return [p for p in cached if p and p.get("reachable") and not p.get("unusable")]
+
+
+def fitting(config, state, candidates, cores, mem):
+    for peer in candidates:
+        if not admission.peer_blocked_by(peer, cap.sent_cores(config, peer, cores)) and not cap.blocked_by(config, state, peer, cores, mem):
+            return peer
+    return None
+
+
+def route(config, state, ticket, mine_peers, now):
+    pool = knobs.pool_size(config)
+    for e in admission.service_order(config, state["queue"]):
+        mine = e["ticket"] == ticket
+        if e.get("route") != "auto" or now - e["since_ts"] < knobs.offload_after_s() or (not mine and e.get("offload") != "eligible"):
+            continue
+        cores = admission.need(config, e, pool)
+        mem = mem_need(config, e, cores)
+        peer = fitting(config, state, mine_peers if mine else usable_cached(config), cores, mem)
+        if peer is not None:
+            return {"peer": peer, "cores": cap.sent_cores(config, peer, cores), "mem_gb": mem} if mine else None
+    return None
