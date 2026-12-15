@@ -434,12 +434,21 @@ def shell_c_text(name, args):
     return args[k] if has_c and k < len(args) else None
 
 
+INFO_FLAGS = ("--help", "-h", "--version")
+
+
+def info_call(name, args):
+    return any(a in INFO_FLAGS for a in args) or (name != "ctest" and "-V" in args)
+
+
 def classify(seg, i, cwd="", rules=None):
     vals = [t.val for t in seg[i:]]
     inner = shell_c_text(os.path.basename(vals[0]), vals[1:]) if vals else None
     if inner is not None:
         hits = analyze(inner, rules)[1]
         return Hit(hits[0][1].kind, None, None, hits[0][1].rule) if hits else None
+    if vals and info_call(os.path.basename(vals[0]), vals[1:]):
+        return None
     hit = _classify_builtin(seg, i, cwd)
     if hit is None and rules:
         r = custom_rule(os.path.basename(vals[0]), " ".join(vals), rules) if vals else None

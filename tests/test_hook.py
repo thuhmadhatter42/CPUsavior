@@ -1,5 +1,6 @@
 import json
 import os
+import resource
 import shlex
 import shutil
 import subprocess
@@ -10,6 +11,21 @@ import helpers
 from helpers import GuardCase, HOOK, CLI, PY, ROOT, TMPROOT
 
 SESSION = "54a32719-1111-2222-3333-444455556666"
+
+
+def child_cpu():
+    u = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return u.ru_utime + u.ru_stime
+
+
+def start_cost():
+    best = None
+    for _ in range(3):
+        t0 = time.time()
+        subprocess.run([PY, "-c", "pass"], capture_output=True, timeout=60)
+        d = time.time() - t0
+        best = d if best is None else min(best, d)
+    return best
 
 
 class DoorCase(GuardCase):
@@ -26,11 +42,19 @@ class DoorCase(GuardCase):
         e.update(env or {})
         if path is not None:
             e["PATH"] = path
+        base = start_cost()
+        c0 = child_cpu()
         t0 = time.time()
-        r = subprocess.run(["/bin/sh", HOOK], input=stdin if stdin is not None else json.dumps(data), capture_output=True, text=True, env=e)
+        r = subprocess.run(["/bin/sh", HOOK], input=stdin if stdin is not None else json.dumps(data), capture_output=True, text=True, env=e, timeout=30)
         r.elapsed = time.time() - t0
+        r.cpu = child_cpu() - c0
+        r.wall_budget = 1.0 + 10 * base
         r.out = json.loads(r.stdout) if r.stdout.strip() else None
         return r
+
+    def assertFast(self, r):
+        self.assertLess(r.cpu, 0.5, "the door's own work must stay under half a CPU second")
+        self.assertLess(r.elapsed, r.wall_budget, "the door waited, not worked")
 
     def gated(self, command, **kw):
         r = self.door(command, **kw)
@@ -39,7 +63,7 @@ class DoorCase(GuardCase):
         h = r.out["hookSpecificOutput"]
         self.assertEqual(h["hookEventName"], "PreToolUse")
         self.assertEqual(h["permissionDecision"], "deny")
-        self.assertLess(r.elapsed, 1.0, "the door must finish in under a second")
+        self.assertFast(r)
         reason = h["permissionDecisionReason"]
         line = reason.split("\n", 1)[1]
         self.assertTrue(line.startswith('eval "$('), line)
@@ -49,7 +73,7 @@ class DoorCase(GuardCase):
     def passes(self, command, **kw):
         r = self.door(command, **kw)
         self.assertEqual((r.returncode, r.stdout), (0, ""), "%r should pass: %s" % (command, r.stdout))
-        self.assertLess(r.elapsed, 1.0)
+        self.assertFast(r)
 
 
 class Fixtures(DoorCase):
@@ -90,6 +114,19 @@ class Fixtures(DoorCase):
                     "cat %s/render.py" % rs, "timeout 100 echo render.py", "node server.js",
                     "node -e \"require('playwright')\"", "npm install playwright", "echo 'npx playwright test'"):
             self.passes(cmd)
+
+    def test_help_and_version_calls_pass(self):
+        rs = "~/.claude/skills/real-search/scripts"
+        for cmd in ("python3 %s/render.py --help" % rs, "python3 %s/render.py -h" % rs, "cd %s && python3 render.py --help" % rs,
+                    "python3 %s/render.py https://x.org --help" % rs, "python3 %s/search.py google --help" % rs,
+                    "npx playwright test --help", "node scripts/puppeteer-shot.js --version", "./build-app.sh --help",
+                    "swift build --version", "cargo build -h", "go test -h", "cmake --build build --help",
+                    "ninja --version", "sh /x/build.sh -h", "npm run build --help", "timeout 100 python3 %s/render.py -V" % rs,
+                    "python3 %s/render.py -V" % rs):
+            self.passes(cmd)
+        self.gated("python3 %s/render.py https://x.org" % rs)
+        self.gated("ctest -V")
+        self.gated("swift build -v")
 
     def test_already_gated_is_left_alone(self):
         self.passes('eval "$(~/.claude/scripts/cpu-guard enter --holder $$ --lane x --who a --label b)" && make -j"$CPU_GUARD_JOBS"')
@@ -524,6 +561,47 @@ class EndToEnd(DoorCase):
             self.assertIn("CPU Savior: you're in — t-", r.stderr)
             self.assertEqual(self.status()["running"], [], "%s: slot not released at exit" % shell)
             self.assertIn("release t-", self.log_text())
+
+    def test_wrapped_builds_are_gated_and_show_in_status(self):
+        d = self.fake_tools()
+        for tool in ("cargo",):
+            with open(os.path.join(d, tool), "w") as f:
+                f.write("#!/bin/sh\nsleep 60\n")
+            os.chmod(os.path.join(d, tool), 0o755)
+        for tool in ("make", "swift"):
+            with open(os.path.join(d, tool), "w") as f:
+                f.write("#!/bin/sh\nsleep 60\n")
+        with open(os.path.join(self.work, "build.sh"), "w") as f:
+            f.write("#!/bin/sh\nsleep 60\n")
+        os.makedirs(os.path.join(self.work, "sub"), exist_ok=True)
+        shapes = ['make -j8', 'bash -c "make -j8"', "sh build.sh", 'sh -c "swift build"', "cd sub && make", "env FOO=1 cargo build"]
+        for cmd in shapes:
+            self.assertEqual(self.status()["running"] + self.status()["queue"], [], cmd)
+            line, _ = self.gated(cmd)
+            env = dict(self.env)
+            env["PATH"] = d + os.pathsep + env["PATH"]
+            p = subprocess.Popen(["bash", "-c", line], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+                                 cwd=self.work, start_new_session=True)
+            self.addCleanup(self.reap, p)
+            self.wait_until(lambda: self.status()["running"] or self.status()["queue"])
+            s = self.status()
+            self.assertEqual(len(s["running"]) + len(s["queue"]), 1, (cmd, s))
+            self.reap(p)
+            self.wait_until(lambda: not self.status()["running"] and not self.status()["queue"])
+
+    def reap(self, p):
+        if p.poll() is None:
+            try:
+                os.killpg(p.pid, 9)
+            except OSError:
+                pass
+        try:
+            p.wait(timeout=10)
+        except Exception:
+            pass
+        for f in (p.stdout, p.stderr):
+            if f and not f.closed:
+                f.close()
 
     def test_xcodebuild_gets_its_jobs_flag(self):
         r = self.run_gated("xcodebuild -scheme X build")
