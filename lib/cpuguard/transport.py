@@ -45,21 +45,48 @@ def with_sentinel(script, nonce):
 
 
 ALIVE = ".cpu-savior.alive"
+RELAY_FILE = ".cpu-savior.relay.pl"
 RELAY = r'''
+use strict;
+use warnings;
 use POSIX qw(setsid WNOHANG);
+use Fcntl qw(F_GETFL F_SETFL O_NONBLOCK);
 my ($alive, $nonce, $script) = @ARGV;
+my $LIMIT = 1048576;
+pipe(my $rr, my $rw) or die "cpu-guard relay: pipe: $!\n";
 my $c = fork();
-defined $c or die "fork: $!";
-if ($c) { open(my $f, ">", $alive) or exit 1; print $f $c; close $f; exit 0; }
+die "cpu-guard relay: fork: $!\n" unless defined $c;
+if ($c) {
+    close $rw;
+    sysread($rr, my $x, 1);
+    exit 0;
+}
+close $rr;
 setsid();
 $SIG{PIPE} = "IGNORE";
 $SIG{HUP} = "IGNORE";
-pipe(my $or, my $ow) or die "pipe: $!";
-pipe(my $er, my $ew) or die "pipe: $!";
+sub refuse {
+    my $m = shift;
+    syswrite(STDERR, "cpu-guard relay: $m\n");
+    syswrite(STDOUT, "__CPU_SAVIOR_RC_${nonce}=126\n");
+    exit 0;
+}
+my $lstart = `/bin/ps -o lstart= -p $$ 2>/dev/null`;
+$lstart =~ s/^\s+|\s+$//g;
+refuse("ps could not read the relay's start time") unless length $lstart;
+open(my $af, ">", $alive) or refuse("cannot write $alive: $!");
+print $af "$$\n$lstart\n";
+close($af) or refuse("cannot write $alive: $!");
+pipe(my $or, my $ow) or refuse("pipe: $!");
+pipe(my $er, my $ew) or refuse("pipe: $!");
+for my $fh (\*STDOUT, \*STDERR) {
+    my $fl = fcntl($fh, F_GETFL, 0);
+    (defined $fl and fcntl($fh, F_SETFL, $fl | O_NONBLOCK)) or refuse("cannot make the ssh side non-blocking: $!");
+}
 my $pid = fork();
-defined $pid or die "fork: $!";
+refuse("fork: $!") unless defined $pid;
 if (!$pid) {
-    close $or; close $er;
+    close $or; close $er; close $rw;
     open(STDIN, "<", "/dev/null");
     open(STDOUT, ">&", $ow);
     open(STDERR, ">&", $ew);
@@ -70,42 +97,99 @@ if (!$pid) {
     exit 127;
 }
 close $ow; close $ew;
+syswrite($rw, "1");
+close $rw;
 my %in = (o => $or, e => $er);
-my %out = (o => \*STDOUT, e => \*STDERR);
+my %sink = (o => \*STDOUT, e => \*STDERR);
+my %q = (o => "", e => "");
+my %drop = (o => 0, e => 0);
+my %final;
 my $rc;
 sub pump {
     my $k = shift;
     my $n = sysread($in{$k}, my $b, 65536);
-    if (!$n) { close $in{$k}; delete $in{$k}; return; }
-    my $w = $out{$k} or return;
-    my $off = 0;
-    while ($off < $n) {
-        my $x = syswrite($w, $b, $n - $off, $off);
-        if (!defined $x) { next if $!{EINTR}; $out{$k} = undef; last; }
-        $off += $x;
+    if (!defined $n) {
+        return if $!{EINTR} || $!{EAGAIN};
+        $n = 0;
+    }
+    if ($n == 0) { close $in{$k}; delete $in{$k}; return; }
+    return unless $sink{$k} && !$final{$k};
+    $q{$k} .= $b;
+    my $over = length($q{$k}) - $LIMIT;
+    if ($over > 0) {
+        substr($q{$k}, 0, $over) = "";
+        $drop{$k} += $over;
+    }
+}
+sub note {
+    my $k = shift;
+    return "[cpu-guard: $drop{$k} bytes of output dropped while the link was slow]\n";
+}
+sub flush {
+    my $k = shift;
+    my $w = $sink{$k} or return;
+    if (!length($q{$k}) && $drop{$k}) {
+        $q{$k} = note($k);
+        $drop{$k} = 0;
+    }
+    while (length $q{$k}) {
+        my $x = syswrite($w, $q{$k});
+        if (!defined $x) {
+            next if $!{EINTR};
+            last if $!{EAGAIN};
+            $sink{$k} = undef;
+            $q{$k} = "";
+            return;
+        }
+        substr($q{$k}, 0, $x) = "";
+    }
+    if ($final{$k} && !length $q{$k}) {
+        close $w;
+        $sink{$k} = undef;
     }
 }
 sub ready {
     my $t = shift;
-    return () unless %in;
     my $r = "";
     vec($r, fileno($in{$_}), 1) = 1 for keys %in;
-    my $n = select(my $o = $r, undef, undef, $t);
-    return () unless $n > 0;
-    return grep { vec($o, fileno($in{$_}), 1) } keys %in;
+    my $w = "";
+    for my $k (qw(o e)) {
+        vec($w, fileno($sink{$k}), 1) = 1 if $sink{$k} && length $q{$k};
+    }
+    my $n = select(my $ro = $r, my $wo = $w, undef, $t);
+    return () unless defined $n && $n > 0;
+    return grep { vec($ro, fileno($in{$_}), 1) } keys %in;
 }
 sub finish {
     my $st = shift;
     $rc = ($st & 127) ? 128 + ($st & 127) : $st >> 8;
-    for (1 .. 256) { my @r = ready(0); last unless @r; pump($_) for @r; }
-    syswrite(STDOUT, "\n__CPU_SAVIOR_RC_${nonce}=$rc\n") if $out{o};
-    close STDOUT; close STDERR;
-    $out{o} = $out{e} = undef;
+    for (1 .. 256) {
+        my @r = ready(0);
+        last unless @r;
+        pump($_) for @r;
+    }
+    for my $k (qw(o e)) {
+        next unless $sink{$k};
+        $q{$k} .= note($k) if $drop{$k};
+        $drop{$k} = 0;
+    }
+    $q{o} .= "__CPU_SAVIOR_RC_${nonce}=$rc\n" if $sink{o};
+    $final{o} = $final{e} = 1;
 }
-while (%in || !defined $rc) {
-    if (!%in) { waitpid($pid, 0); finish($?); next; }
-    pump($_) for ready(0.2);
+while (%in || !defined $rc || $sink{o} || $sink{e}) {
+    if (!%in && !defined $rc) {
+        waitpid($pid, 0);
+        finish($?);
+        next;
+    }
+    if (%in) {
+        pump($_) for ready(0.2);
+    } else {
+        select(undef, undef, undef, 0.1);
+    }
+    flush($_) for qw(o e);
     if (!defined $rc && waitpid($pid, WNOHANG) == $pid) { finish($?); }
+    flush($_) for qw(o e);
 }
 '''
 
@@ -115,7 +199,8 @@ def remote_command(script, nonce):
 
 
 def stream_command(script, nonce, folder):
-    return "/bin/sh -c " + shlex.quote("exec /usr/bin/perl -e %s %s/%s %s %s" % (shlex.quote(RELAY), folder, ALIVE, shlex.quote(nonce), shlex.quote(script)))
+    relay = "%s/%s" % (folder, RELAY_FILE)
+    return "/bin/sh -c " + shlex.quote("cat > %s || exit 126\nexec /usr/bin/perl %s %s/%s %s %s" % (relay, relay, folder, ALIVE, shlex.quote(nonce), shlex.quote(script)))
 
 
 def interrupt(signum):
@@ -172,53 +257,62 @@ def ssh_capture(host, script):
     return rc, text
 
 
-def _lines(buf, final):
-    parts = buf.split(b"\n")
-    rest = parts.pop()
-    out = [p + b"\n" for p in parts]
-    if final and rest:
-        out.append(rest)
-        rest = b""
-    return out, rest
+def marker_prefix(nonce):
+    return ("__CPU_SAVIOR_RC_%s=" % nonce).encode()
+
+
+def _held_back(data, prefix):
+    for k in range(min(len(prefix) - 1, len(data)), 0, -1):
+        if data.endswith(prefix[:k]):
+            return k
+    return 0
 
 
 def ssh_stream(host, script, folder, out=None, abandon=None):
     out = out or sys.stdout.buffer
     nonce = new_nonce()
-    pattern = sentinel_pattern(nonce)
+    prefix = marker_prefix(nonce)
+    ending = re.compile(re.escape(prefix) + rb"(\d+)\n")
     argv = [ssh_bin()] + SSH_OPTIONS + [host, stream_command(script, nonce, folder)]
-    child = _spawn(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    child = _spawn(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        child.stdin.write(RELAY.encode())
+        child.stdin.close()
+    except OSError as e:
+        log.error("transport: could not hand the relay to ssh %s: %s: %s" % (host, type(e).__name__, e))
     fd = child.stdout.fileno()
-    held = None
     rc = None
-    buf = b""
+    pend = b""
     left = False
     try:
-        eof = False
-        while not eof and rc is None:
+        while rc is None:
             if abandon is not None and abandon.is_set():
                 left = True
                 break
             if not select.select([fd], [], [], 0.5)[0]:
                 continue
             chunk = os.read(fd, 65536)
-            eof = not chunk
-            buf += chunk
-            lines, buf = _lines(buf, eof)
-            for line in lines:
-                m = pattern.match(line.rstrip(b"\n"))
+            data = pend + chunk
+            at = data.find(prefix)
+            if at >= 0:
+                m = ending.match(data, at)
                 if m:
                     rc = int(m.group(1))
-                    held = None
-                    break
-                if held is not None:
-                    out.write(held)
-                    held = None
-                if line == b"\n":
-                    held = line
+                    if at:
+                        out.write(data[:at])
+                    pend = b""
                     continue
-                out.write(line)
-                out.flush()
+                if at:
+                    out.write(data[:at])
+                pend = data[at:]
+            else:
+                keep = _held_back(data, prefix)
+                if len(data) > keep:
+                    out.write(data[:len(data) - keep])
+                pend = data[len(data) - keep:]
+            out.flush()
+            if not chunk:
+                break
         if not left:
             try:
                 child.wait(timeout=WAIT_S)
@@ -227,8 +321,8 @@ def ssh_stream(host, script, folder, out=None, abandon=None):
     finally:
         child.stdout.close()
         _release(child)
-    if held is not None:
-        out.write(held)
+    if pend and rc is None and not left:
+        out.write(pend)
     out.flush()
     if left:
         threading.Thread(target=child.wait, daemon=True).start()

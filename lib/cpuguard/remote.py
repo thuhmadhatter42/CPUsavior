@@ -145,7 +145,7 @@ class Journey:
 
     def clean_up(self, grace):
         try:
-            cleanup.clean(self.name, self.host, self.tmp, grace)
+            cleanup.clean(self.name, self.host, self.tmp, grace, "mbp-" + self.ticket)
         except Exception as e:
             log.error("remote: cleanup of %s on %s failed, the job's exit code stands: %s: %s" % (self.tmp, self.name, type(e).__name__, e))
 

@@ -16,7 +16,7 @@ if os.path.exists(os.path.join(home, "unreachable")):
     sys.stderr.write("ssh: connect to host %s port 22: Operation timed out\n" % host)
     sys.exit(255)
 env = dict(os.environ, HOME=home, PATH=os.path.join(home, "fakebin") + os.pathsep + os.environ["PATH"])
-child = subprocess.Popen(["/bin/sh", "-c", cmd], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL if os.path.exists(os.path.join(home, "cut-early")) else None, start_new_session=True)
+child = subprocess.Popen(["/bin/sh", "-c", cmd], env=env, stdin=sys.stdin.buffer, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL if os.path.exists(os.path.join(home, "cut-early")) else None, start_new_session=True)
 def forward(signum, frame):
     open(os.path.join(home, "ssh-signalled"), "w").close()
     try:
@@ -34,15 +34,20 @@ drop = os.path.exists(os.path.join(home, "drop-sentinel")) and running
 cut = os.path.exists(os.path.join(home, "drop-connection")) and running
 dies = os.path.exists(os.path.join(home, "ssh-dies")) and running
 early = os.path.exists(os.path.join(home, "cut-early")) and running
-for line in child.stdout:
-    if (drop or cut) and real and line.startswith(real):
-        continue
+pattern = re.compile(real + rb"=\d+\n") if real else None
+fd = child.stdout.fileno()
+while True:
+    chunk = os.read(fd, 65536)
+    if not chunk:
+        break
+    if (drop or cut) and pattern:
+        chunk = pattern.sub(b"", chunk)
     try:
-        sys.stdout.buffer.write(line)
+        sys.stdout.buffer.write(chunk)
         sys.stdout.buffer.flush()
     except BrokenPipeError:
         os._exit(255)
-    if early and line.strip() == b"go":
+    if early and b"go\n" in chunk:
         os._exit(255)
 child.wait()
 sys.exit(255 if cut or dies else 0)

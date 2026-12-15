@@ -741,7 +741,7 @@
     },
     "cleanup_aged": {
       "type": "array",
-      "description": "Remote temp folders still waiting after 24 hours: the Mac, the folder, its age in hours and a one-line note.",
+      "description": "Remote temp folders still waiting after 24 hours, or kept at once because a leftover process of a finished job is still running: the Mac, the folder, its age in hours and a one-line note naming the reason.",
       "items": {
         "type": "object",
         "required": ["peer", "tmp", "age_h", "note"],

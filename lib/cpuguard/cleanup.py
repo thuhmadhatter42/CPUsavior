@@ -12,6 +12,12 @@ AGED_S = 24 * 3600.0
 ITEM_KEYS = ("tmp", "since_ts", "not_before")
 
 
+class Held(errors.GuardError):
+    def __init__(self, pid):
+        errors.GuardError.__init__(self, "a leftover process %s of the job is still running" % pid)
+        self.pid = pid
+
+
 def path_of(name):
     return peers.path_of(name, ".cleanup.json")
 
@@ -59,7 +65,23 @@ def safe_folder(tmp):
     return tmp
 
 
-def add(name, tmp, not_before, who=None):
+def leftover_text(item, name):
+    job = item.get("who") or "?"
+    if job.startswith("mbp-"):
+        job = job[len("mbp-"):]
+    return "folder kept: leftover process %s of finished job %s still running on %s" % (item["leftover"], job, name)
+
+
+def set_leftover(item, pid, name):
+    if pid is None:
+        item.pop("leftover", None)
+        return
+    if item.get("leftover") != pid:
+        item["leftover"] = pid
+        log.warning("cleanup on %s: %s" % (name, leftover_text(item, name)))
+
+
+def add(name, tmp, not_before, who=None, leftover=None):
     safe_folder(tmp)
     item = {"tmp": tmp, "since_ts": time.time(), "not_before": not_before}
     if who:
@@ -73,6 +95,9 @@ def add(name, tmp, not_before, who=None):
                     item["warned"] = True
                 if old.get("who") and not who:
                     item["who"] = old["who"]
+                if old.get("leftover"):
+                    item["leftover"] = old["leftover"]
+        set_leftover(item, leftover, name)
         items = [i for i in items if i["tmp"] != tmp]
         items.append(item)
         write(name, items)
@@ -85,7 +110,9 @@ def aged():
     for name in sorted(pending()):
         for item in load(name)[0]:
             age = now - item["since_ts"]
-            if age > AGED_S:
+            if item.get("leftover"):
+                out.append({"peer": name, "tmp": item["tmp"], "age_h": round(age / 3600.0, 1), "note": leftover_text(item, name)})
+            elif age > AGED_S:
                 out.append({"peer": name, "tmp": item["tmp"], "age_h": round(age / 3600.0, 1),
                             "note": "not cleaned yet: waiting for %s to be reachable and to show the job gone" % name})
     return out
@@ -119,21 +146,29 @@ def trash_folder(host, peer, tmp):
     safe_folder(tmp)
     quoted = "\"$HOME\"/" + shlex.quote(tmp)
     alive = quoted + "/" + transport.ALIVE
-    script = ("[ ! -e %s ] || { { [ ! -s %s ] || ! kill -0 \"$(cat %s)\" 2>/dev/null; } || exit 3; %s %s; }; [ ! -e %s ]"
-              % (quoted, alive, alive, shlex.quote(peer["trash"]), quoted, quoted))
+    script = ("[ ! -e %s ] || { a=%s; if [ -s \"$a\" ]; then p=$(sed -n 1p \"$a\"); s=$(sed -n 2p \"$a\"); "
+              "n=$(ps -o lstart= -p \"$p\" 2>/dev/null | sed 's/^ *//; s/ *$//'); "
+              "if [ -n \"$p\" ] && [ \"$n\" = \"$s\" ]; then echo \"leftover $p\"; exit 0; fi; fi; %s %s; }; [ ! -e %s ]"
+              % (quoted, alive, shlex.quote(peer["trash"]), quoted, quoted))
     rc, text = transport.ssh_capture(host, script)
+    if rc == 0 and text.startswith("leftover "):
+        raise Held(text.split()[1])
     return rc == 0
 
 
-def clean(name, host, tmp, grace=0.0):
+def clean(name, host, tmp, grace=0.0, who=None):
     peer = peers.read_safe(name)
     if not peer or not peer.get("trash"):
-        add(name, tmp, time.time() + grace)
+        add(name, tmp, time.time() + grace, who)
         return False
-    if trash_folder(host, peer, tmp):
-        log.info("cleanup done on %s: %s" % (name, tmp))
-        return True
-    add(name, tmp, time.time() + grace)
+    try:
+        if trash_folder(host, peer, tmp):
+            log.info("cleanup done on %s: %s" % (name, tmp))
+            return True
+    except Held as held:
+        add(name, tmp, time.time() + grace, who, leftover=held.pid)
+        return False
+    add(name, tmp, time.time() + grace, who)
     return False
 
 
@@ -157,16 +192,26 @@ def retry(name, host):
             log.info("cleanup waits on %s: %s still shows %s running" % (name, item["tmp"], item["who"]))
         due = [i for i in due if i.get("who") not in running]
     gone = []
+    held = {}
     for item in due:
         try:
             done = trash_folder(host, peer, item["tmp"])
+        except Held as h:
+            held[item["tmp"]] = h.pid
+            continue
         except errors.GuardError as e:
             log.error("cleanup retry on %s: %s" % (name, e))
             continue
         if done:
             gone.append(item["tmp"])
             log.info("cleanup retry done on %s: %s" % (name, item["tmp"]))
-    if gone:
+    if gone or held or any(i.get("leftover") for i in due):
         with store.locked(timeout=10.0, name=LOCK):
-            write(name, [i for i in read(name, repair=True) if i["tmp"] not in gone])
+            items = [i for i in read(name, repair=True) if i["tmp"] not in gone]
+            for i in items:
+                if i["tmp"] in held:
+                    set_leftover(i, held[i["tmp"]], name)
+                elif i.get("leftover") and i["tmp"] in [d["tmp"] for d in due]:
+                    set_leftover(i, None, name)
+            write(name, items)
     return len(gone)

@@ -695,12 +695,77 @@ class AbandonedStream(StreamCase):
         self.assertEqual(self.sent, [])
         self.assertFalse(os.path.exists(os.path.join(self.rhome, "ssh-signalled")))
 
+    def test_the_jobs_own_writes_and_exit_code_are_untouched_after_the_reader_is_gone(self):
+        flag = os.path.join(self.rhome, "own")
+        script = ("echo first; sleep 1; sh -c 'head -c 4000000 /dev/zero | tr \"\\\\0\" x; echo $? > %s.write; exit 7'; echo $? > %s.exit; echo done > %s"
+                  % (shlex.quote(flag), shlex.quote(flag), shlex.quote(flag)))
+        event = threading.Event()
+        self.assertIsNone(self.stream(script, Recorder(b"first", event), event))
+        self.wait_until(lambda: os.path.exists(flag))
+        with open(flag + ".write") as f:
+            self.assertEqual(f.read().strip(), "0")
+        with open(flag + ".exit") as f:
+            self.assertEqual(f.read().strip(), "7")
+
     def test_the_abandoned_ssh_is_reaped_without_a_signal(self):
         event = threading.Event()
         before = len(cg.transport._ACTIVE)
         self.stream("echo first; sleep 1", Recorder(b"first", event), event)
         self.assertEqual(len(cg.transport._ACTIVE), before)
         self.assertEqual(self.sent, [])
+
+
+class SlowLink(StreamCase):
+    def test_a_job_never_waits_on_a_reader_that_is_open_but_not_reading(self):
+        flag = os.path.join(self.rhome, "slow-done")
+        gate = threading.Event()
+
+        class Gated(Recorder):
+            def write(self, data):
+                gate.wait(60)
+                Recorder.write(self, data)
+        out = Gated()
+        result = []
+        t = threading.Thread(target=lambda: result.append(self.stream("head -c 6000000 /dev/zero | tr '\\0' x; echo done > %s; exit 0" % shlex.quote(flag), out)))
+        t.start()
+        self.wait_until(lambda: os.path.exists(flag))
+        self.assertTrue(t.is_alive())
+        gate.set()
+        t.join(30)
+        self.assertEqual(result, [0])
+        text = out.text()
+        self.assertEqual(text.count(b"bytes of output dropped while the link was slow]"), 1)
+        self.assertLess(len(text), 6000000)
+
+    def test_a_partial_line_arrives_at_once(self):
+        out = Recorder()
+        started = time.time()
+        rc = self.stream("printf abc; sleep 2; printf 'd\\n'", out)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.chunks[0][1], b"abc")
+        self.assertLess(out.chunks[0][0] - started, 1.0)
+        self.assertEqual(out.text(), b"abcd\n")
+
+    def test_a_relay_that_cannot_set_up_never_starts_the_job(self):
+        os.makedirs(os.path.join(self.folder, cg.transport.ALIVE))
+        started = os.path.join(self.rhome, "started")
+        out = Recorder()
+        rc = self.stream("touch %s" % shlex.quote(started), out)
+        self.assertEqual(rc, 126)
+        self.assertFalse(os.path.exists(started))
+
+    def test_the_relay_source_is_not_on_the_command_line(self):
+        out = Recorder()
+        seen = []
+
+        class Watch(Recorder):
+            def write(inner, data):
+                Recorder.write(inner, data)
+                if not seen:
+                    seen.append(subprocess.run(["/bin/ps", "-ax", "-o", "command="], capture_output=True, text=True).stdout)
+        self.stream("echo up; sleep 1", Watch())
+        self.assertNotIn("use strict", seen[0])
+        self.assertIn(cg.transport.RELAY_FILE, seen[0])
 
 
 class OutputNeverHoldsTheFolder(StreamCase):
@@ -717,11 +782,53 @@ class OutputNeverHoldsTheFolder(StreamCase):
         t = threading.Thread(target=lambda: done.append(self.stream(script, Recorder())))
         t.start()
         self.wait_until(lambda: os.path.exists(os.path.join(self.rhome, "job.pid")))
-        self.assertFalse(cg.cleanup.trash_folder("fakehost", self.peer(), tmp))
+        with self.assertRaises(cg.cleanup.Held):
+            cg.cleanup.trash_folder("fakehost", self.peer(), tmp)
         self.assertTrue(os.path.isdir(folder))
         t.join()
         self.wait_until(lambda: cg.cleanup.trash_folder("fakehost", self.peer(), tmp))
         self.assertFalse(os.path.exists(folder))
+
+
+class LeftoverProcess(StreamCase):
+    def test_a_leftover_process_gets_its_own_reason_logged_once_and_shown_in_status(self):
+        tmp = "Downloads/repo temp/t-9-mbp"
+        self.folder = os.path.join(self.rhome, tmp)
+        os.makedirs(self.folder)
+        t = threading.Thread(target=lambda: self.stream("echo $$ > %s; sleep 8" % shlex.quote(os.path.join(self.rhome, "job.pid")), Recorder()))
+        t.start()
+        self.wait_until(lambda: os.path.exists(os.path.join(self.rhome, "job.pid")))
+        self.ok("link", "refresh", "sofia")
+        self.assertFalse(cg.cleanup.clean("sofia", "fakehost", tmp, 0.0, "mbp-t-9"))
+        cg.cleanup.retry("sofia", "fakehost")
+        cg.cleanup.retry("sofia", "fakehost")
+        self.assertTrue(os.path.isdir(self.folder))
+        text = self.log_text()
+        self.assertEqual(text.count("folder kept: leftover process"), 1, text)
+        self.assertIn("of finished job t-9 still running on sofia", text)
+        row = json.loads(self.cli("status", "--json").stdout)["cleanup_aged"][0]
+        self.assertEqual(row["tmp"], tmp)
+        self.assertIn("leftover process", row["note"])
+        t.join()
+        self.wait_until(lambda: cg.cleanup.retry("sofia", "fakehost") == 1)
+        self.assertFalse(os.path.exists(self.folder))
+
+    def test_a_reused_pid_with_another_start_time_does_not_hold_a_folder(self):
+        tmp = "Downloads/repo temp/t-8-mbp"
+        folder = os.path.join(self.rhome, tmp)
+        os.makedirs(folder)
+        alive = os.path.join(folder, cg.transport.ALIVE)
+        peer = {"trash": os.path.join(self.rhome, "fakebin", "trash")}
+        started = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(os.getpid())], capture_output=True, text=True).stdout.strip()
+        with open(alive, "w") as f:
+            f.write("%d\nMon Jan  1 00:00:00 2001\n" % os.getpid())
+        self.assertTrue(cg.cleanup.trash_folder("fakehost", peer, tmp))
+        self.assertFalse(os.path.exists(folder))
+        os.makedirs(folder)
+        with open(alive, "w") as f:
+            f.write("%d\n%s\n" % (os.getpid(), started))
+        with self.assertRaises(cg.cleanup.Held):
+            cg.cleanup.trash_folder("fakehost", peer, tmp)
 
 
 class PerlMissing(PeerCase):
