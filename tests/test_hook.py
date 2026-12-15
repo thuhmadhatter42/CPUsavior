@@ -105,6 +105,19 @@ class Fixtures(DoorCase):
                     "node -e \"require('playwright')\"", "npm install playwright", "echo 'npx playwright test'"):
             self.passes(cmd)
 
+    def test_typescript_compiler_is_gated_through_every_runner(self):
+        for cmd in ("tsc", "tsc -p .", "tsc --build", "tsc --noEmit -p tsconfig.json", "npx tsc", "npx -y tsc --noEmit",
+                    "pnpm exec tsc", "yarn tsc", "bunx tsc", "npx vue-tsc --noEmit", "vue-tsc --noEmit", "pnpm dlx tsc",
+                    "npx -p typescript tsc", "./node_modules/.bin/tsc -p .", "timeout 600 npx tsc"):
+            line, _ = self.gated(cmd)
+            self.assertNotIn("CPU_GUARD_JOBS", line.split(")\" && ", 1)[1])
+
+    def test_typescript_help_and_version_calls_pass(self):
+        for cmd in ("tsc --help", "tsc --version", "tsc -v", "tsc -h", "npx tsc --help", "npx tsc -v", "pnpm exec tsc --version",
+                    "yarn tsc -v", "npx vue-tsc --help", "npm install typescript", "npx prettier --check ."):
+            self.passes(cmd)
+        self.gated("tsc -- --help")
+
     def test_help_and_version_calls_pass(self):
         rs = "~/.claude/skills/real-search/scripts"
         for cmd in ("python3 %s/render.py --help" % rs, "python3 %s/render.py -h" % rs, "cd %s && python3 render.py --help" % rs,

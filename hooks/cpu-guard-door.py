@@ -226,6 +226,9 @@ JVAL = re.compile(r"^(\d+|\$.*|`.*)$")
 BUILD = re.compile(r"^build([:\-].*)?$")
 TIMEOUT_DUR = re.compile(r"^(\d+(\.\d+)?[smhd]?|\$.*)$")
 PYTHON = re.compile(r"^python[0-9.]*$")
+RUNNERS = ("npx", "bunx", "pnpx", "npm", "pnpm", "yarn", "bun")
+TSC_TOOLS = ("tsc", "vue-tsc")
+TSC_LIGHT = ("-v", "-h", "--help", "--version")
 BROWSER_PW_SUB = ("test", "screenshot", "pdf", "open", "codegen", "cr", "ff", "wk")
 LIGHT = {
     "make": ("-n", "--dry-run", "--just-print", "--recon", "-p", "--print-data-base", "-v", "--version", "-h", "--help", "-q", "--question"),
@@ -295,8 +298,24 @@ def _in_real_search(path, cwd):
     return len(parts) == 1 and bool(cwd) and "real-search" in cwd.split("/")
 
 
+def _package_tool(name, args):
+    if name not in RUNNERS:
+        return name, args
+    k = 0
+    while k < len(args):
+        a = args[k]
+        if a in ("-p", "--package"):
+            k += 2
+        elif a.startswith("-") or a in ("exec", "dlx", "x", "run"):
+            k += 1
+        else:
+            break
+    if k < len(args):
+        return os.path.basename(args[k]), args[k + 1:]
+    return None, []
+
+
 def _browser_job(name, args, cwd):
-    """True when this command launches a headless browser (Playwright / Puppeteer / real-search render)."""
     if PYTHON.match(name):
         rest = [a for a in args if not a.startswith("-")]
         if not rest:
@@ -307,29 +326,16 @@ def _browser_job(name, args, cwd):
             return False
         if base == "render.py":
             return True
-        # search.py has no render flag; only its google / yandex engines always launch render.py
         return base == "search.py" and len(rest) > 1 and rest[1] in ("google", "yandex")
     if name in ("node", "nodejs"):
         if any(a in ("-e", "-p", "--eval", "--print") for a in args):
-            return False  # inline code, not a script path
+            return False
         rest = [a for a in args if not a.startswith("-")]
         return bool(rest) and re.search(r"puppeteer|playwright", rest[0], re.I) is not None
-    if name == "playwright":
-        sub = [a for a in args if not a.startswith("-")]
+    tool, rest = _package_tool(name, args)
+    if tool == "playwright":
+        sub = [a for a in rest if not a.startswith("-")]
         return bool(sub) and sub[0] in BROWSER_PW_SUB
-    if name in ("npx", "bunx", "pnpx", "npm", "pnpm", "yarn", "bun"):
-        k = 0
-        while k < len(args):
-            a = args[k]
-            if a in ("-p", "--package"):
-                k += 2
-            elif a.startswith("-") or a in ("exec", "dlx", "x", "run"):
-                k += 1
-            else:
-                break
-        if k < len(args) and os.path.basename(args[k]) == "playwright":
-            sub = [a for a in args[k + 1:] if not a.startswith("-")]
-            return bool(sub) and sub[0] in BROWSER_PW_SUB
     return False
 
 
@@ -479,6 +485,9 @@ def _classify_builtin(seg, i, cwd=""):
     args = vals[1:]
     if _browser_job(name, args, cwd):
         return _builtin("browser", i, i)
+    tool, rest = _package_tool(name, args)
+    if tool in TSC_TOOLS:
+        return None if any(a in TSC_LIGHT for a in own_flags(rest)) else _builtin("tsc", i, i)
     if PYTHON.match(name) and args and os.path.basename(args[0]) == "waf":
         return _builtin("waf", i + 1, i + 1) if not any(a in LIGHT["waf"] for a in own_flags(args[1:])) else None
     if name in ("sh", "bash", "zsh") and args and not args[0].startswith("-") and fnmatch.fnmatch(os.path.basename(args[0]), "build*.sh"):
@@ -519,7 +528,7 @@ JOBS_TXT = '"$CPU_GUARD_JOBS"'
 def build_edits(seg, hit):
     kind, tool, sub = hit.kind, hit.tool, hit.sub
     edits = []
-    if kind in ("browser", "custom") or tool is None:
+    if kind in ("browser", "tsc", "custom") or tool is None:
         return edits
     found = False
     k = tool + 1
