@@ -218,6 +218,10 @@ def tick(rows, config, state, now, mine, logical, dry_run=False):
             would.append(entry)
             continue
         why = "%.2f cores for %ds, limit %.2f cores for %ds" % (hot[pid]["cpu"] / 100.0, now - streaks[key], cfg["cores"], cfg["after_s"])
+        if pid not in owner:
+            log.error("meter: skipped pid %d (%s), no agent owner found for it, class %s" % (pid, hot[pid]["name"], cls[pid]))
+            streaks.pop(key)
+            continue
         who = who_of(owner[pid])
         again = read_identity(pid)
         if again != idents[pid]:
