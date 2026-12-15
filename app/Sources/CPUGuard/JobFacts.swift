@@ -171,6 +171,20 @@ enum JobText {
         Int((status?.peers.filter(\.usable).reduce(0) { $0 + max(0, $1.coresFree) } ?? 0).rounded())
     }
 
+    static func sharesLine(_ job: GuardStatus.RunningJob) -> String? {
+        guard job.jobserver == true else { return nil }
+        let n = job.remote?.cores ?? job.cores
+        return "shares \(n) core\(n == 1 ? "" : "s") across its tools"
+    }
+
+    static func leakLine(_ status: GuardStatus?) -> String? {
+        let lost = status?.keepersLost ?? 0, leaks = status?.slotLeaks ?? 0
+        var parts: [String] = []
+        if lost > 0 { parts.append("\(lost) job watcher\(lost == 1 ? "" : "s") lost") }
+        if leaks > 0 { parts.append("\(leaks) core slot leak\(leaks == 1 ? "" : "s")") }
+        return parts.isEmpty ? nil : "Today: " + parts.joined(separator: ", ") + ". Cores came back when each job ended."
+    }
+
     static func cleanupLine(_ status: GuardStatus?) -> String? {
         guard let n = status?.cleanupPending, n > 0 else { return nil }
         let who = status?.peers.first.map { MacNames.peer($0.name) } ?? "A linked Mac"

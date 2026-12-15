@@ -29,6 +29,8 @@ final class ProFeaturesTests: XCTestCase {
         XCTAssertEqual(s.renicedToday, 2)
         XCTAssertEqual(s.cleanupPending, 1)
         XCTAssertEqual(s.link, GuardStatus.Link(enabled: true, defaultOn: true, capPct: 75))
+        XCTAssertEqual(s.running.map(\.jobserver), [true, false, false])
+        XCTAssertEqual([s.keepersLost, s.slotLeaks], [2, 1])
         XCTAssertEqual(s.peers.map(\.name), ["sofia", "mini"])
         XCTAssertEqual(s.peers.map(\.usable), [true, false])
         XCTAssertEqual(s.peers[1].unusable, "away, Tailscale down")
@@ -55,11 +57,57 @@ final class ProFeaturesTests: XCTestCase {
             XCTAssertEqual(s.peers, [], name)
             XCTAssertTrue(s.running.allSatisfy { $0.how == nil && $0.keeper == nil && $0.remote == nil && $0.memNeedGB == nil }, name)
             XCTAssertNil(JobRam(s), name)
+            XCTAssertTrue(s.running.allSatisfy { $0.jobserver == nil && JobText.sharesLine($0) == nil }, name)
+            XCTAssertNil(s.keepersLost, name)
+            XCTAssertNil(s.slotLeaks, name)
+            XCTAssertNil(JobText.leakLine(s), name)
         }
         let p = try ProcsSnapshot.decode(Data(contentsOf: Self.fake.appendingPathComponent("procs-sample.json")))
         XCTAssertNil(p.classes)
         XCTAssertEqual(p.systemTop, [])
         XCTAssertTrue(p.agents.allSatisfy { $0.reniced.isEmpty && $0.session == nil })
+    }
+
+    func testTheSharedSlotsAndLeakLines() throws {
+        let s = try pro()
+        XCTAssertEqual(JobText.sharesLine(s.running[0]), "shares 4 cores across its tools")
+        XCTAssertNil(JobText.sharesLine(s.running[1]))
+        XCTAssertEqual(JobText.leakLine(s), "Today: 2 job watchers lost, 1 core slot leak. Cores came back when each job ended.")
+        var calm = s; calm.keepersLost = 0; calm.slotLeaks = 0
+        XCTAssertNil(JobText.leakLine(calm))
+        var one = s; one.keepersLost = 1; one.slotLeaks = 0
+        XCTAssertEqual(JobText.leakLine(one), "Today: 1 job watcher lost. Cores came back when each job ended.")
+    }
+
+    func testTheCapStepperNeverOffersMoreThan75() {
+        XCTAssertEqual(GuardStatus.Link.capRange, 25...75)
+        let src = (try? String(contentsOf: Self.sourceDir.appendingPathComponent("LinkPanes.swift"), encoding: .utf8)) ?? ""
+        XCTAssertTrue(src.contains("range: GuardStatus.Link.capRange"))
+        XCTAssertFalse(src.contains("25...100"))
+    }
+
+    @MainActor func testAFailedChangeShowsTheEnginesReason() {
+        let refused = CLIError.exit("cpu-guard link rm sofia", 1, "\nrefused while temp folders wait\nsecond line\n")
+        XCTAssertEqual(refused.short, "refused while temp folders wait.")
+        XCTAssertEqual(GuardModel.noteLine(.failure(refused)), "refused while temp folders wait.")
+        XCTAssertEqual(CLIError.exit("x", 1, "").short, "cpu-guard failed (exit 1).")
+        XCTAssertEqual(CLIError.exit("x", 2, "  \n").short, "cpu-guard failed (exit 2).")
+    }
+
+    func testUnlinkAsksFirst() throws {
+        let src = try String(contentsOf: Self.sourceDir.appendingPathComponent("LinkPanes.swift"), encoding: .utf8)
+        XCTAssertTrue(src.contains("confirmationDialog"))
+        XCTAssertEqual(src.components(separatedBy: "model.linkRemove").count - 1, 1, "only the dialog's button removes")
+        XCTAssertTrue(src.contains("Button { unlinking = p.name }"))
+    }
+
+    func testDuplicateProcessNamesKeepOwnRows() throws {
+        let p = try meter()
+        var twin = p
+        twin.systemTop.append(ProcsSnapshot.Busy(pid: 521, comm: "mds_stores", cores: 0.2, approx: true))
+        let ids = twin.readOnlyRows.map(\.id)
+        XCTAssertEqual(Set(ids).count, ids.count)
+        XCTAssertEqual(p.systemTop.map(\.pid), [412, 520])
     }
 
     func testTheRamRing() throws {
@@ -355,7 +403,7 @@ final class ProFeaturesTests: XCTestCase {
 
     func testTheNewCustomizeFieldsStartBare() throws {
         let display = try XCTUnwrap(CustomizeArea.all.first { $0.id == "display" })
-        XCTAssertEqual(display.field("jobram")?.on, false, "a new fact starts off")
+        XCTAssertEqual(display.field("jobram")?.on, true, "the RAM ring sits beside the cores ring (§11.1)")
         XCTAssertEqual(display.field("other")?.label, "Who's using the Mac")
         let rows = try XCTUnwrap(CustomizeArea.all.first { $0.id == "rows" })
         XCTAssertEqual(rows.field("mem")?.on, false)

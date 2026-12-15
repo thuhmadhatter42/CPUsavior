@@ -5,7 +5,7 @@ extension CustomizeArea {
         CustomizeField(id: "memory", label: "Memory ring", hint: "RAM in use; the ring fills with memory pressure.", on: true),
         CustomizeField(id: "cpu", label: "CPU ring", hint: "The whole Mac's CPU use right now.", on: true),
         CustomizeField(id: "network", label: "Network ring", hint: "Data in and out per second, as Activity Monitor shows it.", on: true),
-        CustomizeField(id: "jobram", label: "Job RAM ring", hint: "Memory free for guarded jobs, of the Mac's total."),
+        CustomizeField(id: "jobram", label: "Job RAM ring", hint: "Memory free for guarded jobs, of the Mac's total.", on: true),
         CustomizeField(id: "cores", label: "Guard cores", hint: "Cores the guarded jobs really use now, of the pool.", on: true),
         CustomizeField(id: "pool", label: "Pool controls", hint: "The pool stepper and Auto on the main view.", needs: "cores"),
         CustomizeField(id: "load", label: "Load averages", hint: "The Mac's load average over 1, 5 and 15 minutes, labelled."),

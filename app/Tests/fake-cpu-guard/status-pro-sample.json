@@ -236,6 +236,8 @@
   "default": true,
   "cap_pct": 75
  },
+ "keepers_lost": 2,
+ "slot_leaks": 1,
  "cleanup_pending": 1,
  "peers": [
   {

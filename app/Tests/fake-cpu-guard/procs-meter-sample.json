@@ -130,11 +130,13 @@
  },
  "system_top": [
   {
+   "pid": 412,
    "comm": "backupd",
    "cores": 0.6,
    "approx": true
   },
   {
+   "pid": 520,
    "comm": "mds_stores",
    "cores": 0.3,
    "approx": true
@@ -142,11 +144,13 @@
  ],
  "j_apps_top": [
   {
+   "pid": 7001,
    "comm": "Pro Tools",
    "cores": 1.8,
    "approx": false
   },
   {
+   "pid": 7002,
    "comm": "Shortcuts",
    "cores": 0.3,
    "approx": false

@@ -54,6 +54,7 @@ struct LinkedMacsPane: View {
     @ObservedObject var model: GuardModel
     @State private var name = ""
     @State private var host = ""
+    @State private var unlinking: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -65,7 +66,7 @@ struct LinkedMacsPane: View {
                       tip: HouseTips.linkDefault) { model.setLinkDefault(on: $0) }
             HStack(spacing: 8) {
                 Text("Cap").font(Look.font(12)).foregroundColor(Look.label)
-                CoreStepper(value: model.capPct, range: 25...100, unit: "%", step: 5) { model.setCap($0) }.tip(HouseTips.linkCap)
+                CoreStepper(value: model.capPct, range: GuardStatus.Link.capRange, unit: "%", step: 5) { model.setCap($0) }.tip(HouseTips.linkCap)
                 Text("of her cores and RAM, never crossed.").font(Look.font(11)).foregroundColor(Look.dim)
             }
             if let note = model.linkNote { Text(note).font(Look.font(11)).foregroundColor(Look.dim).lineLimit(2) }
@@ -89,6 +90,13 @@ struct LinkedMacsPane: View {
                 }
             }
         }
+        .confirmationDialog("Unlink \(MacNames.peer(unlinking ?? "this Mac"))?", isPresented: Binding(get: { unlinking != nil }, set: { if !$0 { unlinking = nil } }),
+                            titleVisibility: .visible, presenting: unlinking) { name in
+            Button("Unlink \(MacNames.peer(name))", role: .destructive) { model.linkRemove(name) }
+            Button("Keep it linked", role: .cancel) {}
+        } message: { name in
+            Text("Jobs will stop going to \(MacNames.peer(name)). You can link it again later.")
+        }
     }
 
     private func clean(_ s: String) -> String { s.trimmingCharacters(in: .whitespaces) }
@@ -101,7 +109,7 @@ struct LinkedMacsPane: View {
                 .font(Look.font(11)).foregroundColor(JobText.overCap(p) ? Look.alarm : Look.dim).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 4)
             Button("Check") { model.linkCheck(p.name) }.buttonStyle(.crisp).tip(HouseTips.linkCheck)
-            Button { model.linkRemove(p.name) } label: { Image(systemName: "trash") }.buttonStyle(.crisp).tip(HouseTips.linkRemove)
+            Button { unlinking = p.name } label: { Image(systemName: "trash") }.buttonStyle(.crisp).tip(HouseTips.linkRemove)
                 .accessibilityLabel("Unlink \(p.name)")
         }
     }

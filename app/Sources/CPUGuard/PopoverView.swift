@@ -185,6 +185,10 @@ struct Footer: View {
                 .padding(.horizontal, 12).padding(.top, 6)
                 .tip(HouseTips.inLog)
             }
+            if let leak = JobText.leakLine(model.status) {
+                Text(leak).font(Look.font(11)).foregroundColor(Look.dim).lineLimit(2)
+                    .padding(.horizontal, 12).padding(.top, 6).tip(HouseTips.full(leak))
+            }
             HStack(spacing: 6) {
                 Button(action: toggle) {
                     HStack(spacing: 4) {
