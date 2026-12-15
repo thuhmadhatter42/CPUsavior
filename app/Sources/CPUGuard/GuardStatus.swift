@@ -321,7 +321,7 @@ struct GuardStatus: Decodable, Equatable {
         pool = try c.decode(Int.self, forKey: .pool)
         coresInUse = try c.decode(Int.self, forKey: .coresInUse)
         load = try c.decode([Double].self, forKey: .load)
-        lanes = try c.decode([Lane].self, forKey: .lanes)
+        lanes = try RowDrops.rows(d, c, .lanes, "the lanes", idKey: "name", missing: "name")
         running = try RowDrops.rows(d, c, .running, "the running jobs", idKey: "ticket", missing: "ticket")
         queue = try RowDrops.rows(d, c, .queue, "the waiting jobs", idKey: "ticket", missing: "ticket")
         poolMode = try c.decodeIfPresent(String.self, forKey: .poolMode)

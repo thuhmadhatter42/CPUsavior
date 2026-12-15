@@ -21,6 +21,7 @@ final class LoginItemTests: XCTestCase {
             (false, false, trashed, .none),
         ]
         XCTAssertEqual(table.count, 12)
+        XCTAssertEqual(LoginPlan.rules.count, 12)
         for row in table {
             XCTAssertEqual(LoginPlan.decide(wanted: row.wanted, runningPath: home, registered: row.registered, registeredPath: row.recorded), row.plan,
                            "wanted \(row.wanted), registered \(row.registered), recorded \(row.recorded ?? "none")")

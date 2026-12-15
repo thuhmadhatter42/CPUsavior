@@ -4,7 +4,7 @@ import XCTest
 final class AgentsTests: XCTestCase {
     var fakeCLI: String { GuardTests.fakeDir.appendingPathComponent("cpu-guard").path }
     func procsSample() throws -> ProcsSnapshot {
-        try ProcsSnapshot.decode(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("procs-sample.json")))
+        try Decoded.procs(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("procs-sample.json")))
     }
 
     func testProcsSampleDecodes() throws {
@@ -26,7 +26,7 @@ final class AgentsTests: XCTestCase {
     }
 
     func testTheEnginesSampleDecodes() throws {
-        let p = try ProcsSnapshot.decode(Data(contentsOf: SchemaTests.docs.appendingPathComponent("procs-sample.json")))
+        let p = try Decoded.procs(Data(contentsOf: SchemaTests.docs.appendingPathComponent("procs-sample.json")))
         XCTAssertEqual(p.agents.first?.top.map(\.gateRule), [nil, "builtin:browser", nil])
         XCTAssertEqual(p.agents.first?.rssMB, 2900)
         XCTAssertEqual(ProcText.tail(p.agents[0].folder), "10-dev/CPUsavior")
@@ -35,19 +35,19 @@ final class AgentsTests: XCTestCase {
 
     func testAMissingRequiredKeyIsADecodeError() throws {
         let good = #"{"at":"t","logical_cpus":4,"load":[1,1,1],"agents":[{"claude_pid":7,"folder":"","lane":"","cpu":300,"rss_mb":1,"procs":2,"gated_cpu":100,"ungated_cpu":200,"top":[{"pid":8,"comm":"make","count":2,"cpu":200,"rss_mb":1,"kind":null,"gate_rule":null}]}],"other":[],"extra":true}"#
-        let p = try ProcsSnapshot.decode(Data(good.utf8))
+        let p = try Decoded.procs(Data(good.utf8))
         XCTAssertEqual(p.agents[0].ungatedCPU, 200)
         XCTAssertEqual(p.agents[0].name, "claude 7", "no lane, no folder: the pid")
         for drop in [#""ungated_cpu":200,"#, #","kind":null"#, #","gate_rule":null"#, #""logical_cpus":4,"#, #","other":[]"#] {
             let bad = good.replacingOccurrences(of: drop, with: "")
             XCTAssertNotEqual(bad, good, drop)
-            XCTAssertThrowsError(try ProcsSnapshot.decode(Data(bad.utf8)), "without \(drop)")
+            XCTAssertThrowsError(try Decoded.procs(Data(bad.utf8)), "without \(drop)")
         }
     }
 
     func testARowWithoutAPidIsDroppedAndTheRestDecode() throws {
         let doc = #"{"at":"t","logical_cpus":4,"load":[1,1,1],"agents":[{"folder":"x","lane":"","cpu":1,"rss_mb":1,"procs":1,"gated_cpu":0,"ungated_cpu":0,"top":[]},{"claude_pid":7,"folder":"","lane":"","cpu":300,"rss_mb":1,"procs":2,"gated_cpu":100,"ungated_cpu":200,"top":[{"comm":"gone","count":1,"cpu":1,"rss_mb":1,"kind":null,"gate_rule":null},{"pid":8,"comm":"make","count":2,"cpu":200,"rss_mb":1,"kind":null,"gate_rule":null}],"reniced":[{"comm":"nopid","at":"t"},{"pid":9,"comm":"cc","at":"t"}]}],"other":[{"comm":"nopid","cpu":1,"rss_mb":1},{"pid":3,"comm":"WindowServer","cpu":5,"rss_mb":1}],"system_top":[{"comm":"x","cores":1,"approx":false},{"pid":4,"comm":"y","cores":2,"approx":false}],"j_apps_top":null}"#
-        let p = try ProcsSnapshot.decode(Data(doc.utf8))
+        let p = try Decoded.procs(Data(doc.utf8))
         XCTAssertEqual(p.agents.map(\.claudePid), [7])
         XCTAssertEqual(p.agents[0].top.map(\.comm), ["make"])
         XCTAssertEqual(p.agents[0].reniced.map(\.pid), [9])
@@ -124,33 +124,38 @@ final class AgentsTests: XCTestCase {
         XCTAssertEqual(lines(log).count, 4)
     }
 
-    func testRunningQueueAndPeerRowsWithoutTheirKeyAreDroppedWithOneWarningEach() throws {
+    func testLaneRunningQueueAndPeerRowsWithoutTheirKeyAreDroppedWithOneWarningEach() throws {
         let (log, dir) = freshLog()
         defer { try? FileManager.default.removeItem(at: dir) }
         let drops = RowDrops()
         var doc = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("status-sample.json"))) as? [String: Any])
+        var lanes = try XCTUnwrap(doc["lanes"] as? [[String: Any]])
         var running = try XCTUnwrap(doc["running"] as? [[String: Any]])
         var queue = try XCTUnwrap(doc["queue"] as? [[String: Any]])
         var peers = (doc["peers"] as? [[String: Any]]) ?? []
         let kept = (running.count, queue.count, peers.count)
+        let keptLanes = lanes.count
+        lanes.append(["cores": 1]); doc["lanes"] = lanes
         running.append(["lane": "x"]); queue.append(["ticket": NSNull()]); peers.append(["host": "h"])
         doc["running"] = running; doc["queue"] = queue; doc["peers"] = peers
         let data = try JSONSerialization.data(withJSONObject: doc)
         for _ in 0..<3 {
             let s = try GuardStatus.decode(data, log: log, drops: drops)
+            XCTAssertEqual(s.lanes.count, keptLanes)
             XCTAssertEqual(s.running.count, kept.0)
             XCTAssertEqual(s.queue.count, kept.1)
             XCTAssertEqual(s.peers.count, kept.2)
         }
         let out = lines(log)
-        XCTAssertEqual(out.count, 3)
+        XCTAssertEqual(out.count, 4)
+        XCTAssertTrue(out.contains { $0.contains("no name from the lanes") })
         XCTAssertTrue(out.contains { $0.contains("no ticket from the running jobs") })
         XCTAssertTrue(out.contains { $0.contains("no ticket from the waiting jobs") })
         XCTAssertTrue(out.contains { $0.contains("no name from the peers") })
     }
 
     func testTheCLIsErrorDocumentIsItsMessage() {
-        XCTAssertThrowsError(try ProcsSnapshot.decode(Data(#"{"error":"ps failed"}"#.utf8))) { e in
+        XCTAssertThrowsError(try Decoded.procs(Data(#"{"error":"ps failed"}"#.utf8))) { e in
             XCTAssertEqual(e as? ProcsSnapshot.Reported, .init(message: "ps failed"))
         }
         withFake(["FAKE_CPU_GUARD_PROCS_ERROR": "ps failed"]) { cli, _ in
@@ -161,8 +166,8 @@ final class AgentsTests: XCTestCase {
     }
 
     func testNotTheProcsDocumentIsAnError() {
-        XCTAssertThrowsError(try ProcsSnapshot.decode(Data(#"{"pool":8}"#.utf8)))
-        XCTAssertThrowsError(try ProcsSnapshot.decode(Data("usage: cpu-guard".utf8)))
+        XCTAssertThrowsError(try Decoded.procs(Data(#"{"pool":8}"#.utf8)))
+        XCTAssertThrowsError(try Decoded.procs(Data("usage: cpu-guard".utf8)))
     }
 
     func testTexts() {
@@ -282,7 +287,7 @@ final class AgentsTests: XCTestCase {
     }
 
     func testStatusWithPoolAutoAndALoadReason() throws {
-        let s = try GuardStatus.decode(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("status-load-sample.json")))
+        let s = try Decoded.status(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("status-load-sample.json")))
         XCTAssertEqual(s.poolMode, "auto")
         XCTAssertEqual(s.poolAuto, true)
         XCTAssertEqual(s.poolCalculated, 10)
@@ -300,7 +305,7 @@ final class AgentsTests: XCTestCase {
         XCTAssertEqual(half.reason(bare), "CPU 75% busy, waits at 10.5%")
         var noCPU = s; noCPU.cpuIdle = nil
         XCTAssertEqual(noCPU.reason(bare), "CPU busy, waits at 11%")
-        let old = try GuardStatus.decode(Data(GuardTests.planExample.utf8))
+        let old = try Decoded.status(Data(GuardTests.planExample.utf8))
         XCTAssertNil(old.poolAuto, "an older CLI sends none of the three")
         XCTAssertNil(old.poolMode)
         XCTAssertNil(old.poolCalculated)

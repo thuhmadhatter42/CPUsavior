@@ -5,11 +5,11 @@ final class ProFeaturesTests: XCTestCase {
     static var fake: URL { GuardTests.fakeDir }
 
     private func pro() throws -> GuardStatus {
-        try GuardStatus.decode(Data(contentsOf: Self.fake.appendingPathComponent("status-pro-sample.json")))
+        try Decoded.status(Data(contentsOf: Self.fake.appendingPathComponent("status-pro-sample.json")))
     }
 
     private func meter() throws -> ProcsSnapshot {
-        try ProcsSnapshot.decode(Data(contentsOf: Self.fake.appendingPathComponent("procs-meter-sample.json")))
+        try Decoded.procs(Data(contentsOf: Self.fake.appendingPathComponent("procs-meter-sample.json")))
     }
 
     private func withFake(sample: String = "status-pro-sample.json", _ body: (GuardCLI, URL) throws -> Void) rethrows {
@@ -51,7 +51,7 @@ final class ProFeaturesTests: XCTestCase {
 
     func testAnOlderCLIDecodesWithNoneOfIt() throws {
         for name in ["status-sample.json", "status-idle-sample.json", "status-load-sample.json"] {
-            let s = try GuardStatus.decode(Data(contentsOf: Self.fake.appendingPathComponent(name)))
+            let s = try Decoded.status(Data(contentsOf: Self.fake.appendingPathComponent(name)))
             XCTAssertNil(s.memFreeGB, name)
             XCTAssertNil(s.link, name)
             XCTAssertEqual(s.peers, [], name)
@@ -62,7 +62,7 @@ final class ProFeaturesTests: XCTestCase {
             XCTAssertNil(s.slotLeaks, name)
             XCTAssertNil(JobText.leakLine(s), name)
         }
-        let p = try ProcsSnapshot.decode(Data(contentsOf: Self.fake.appendingPathComponent("procs-sample.json")))
+        let p = try Decoded.procs(Data(contentsOf: Self.fake.appendingPathComponent("procs-sample.json")))
         XCTAssertNil(p.classes)
         XCTAssertEqual(p.systemTop, [])
         XCTAssertTrue(p.agents.allSatisfy { $0.reniced.isEmpty && $0.session == nil })
@@ -361,7 +361,9 @@ final class ProFeaturesTests: XCTestCase {
         XCTAssertEqual(JobText.heldUp(s, head), "3s, by jobs that started beside the line")
         s.backfillDelay = .init(head: head.ticket, seconds: 7500)
         XCTAssertEqual(JobText.heldUp(s, head), "2h 5m, by jobs that started beside the line")
-        for hidden in [0.0, 0.9, -5] {
+        s.backfillDelay = .init(head: head.ticket, seconds: 1e30)
+        XCTAssertEqual(JobText.heldUp(s, head), "11574d 1h, by jobs that started beside the line")
+        for hidden in [0.0, 0.9, -5, -1e30, Double.nan, Double.infinity, -Double.infinity] {
             s.backfillDelay = .init(head: head.ticket, seconds: hidden)
             XCTAssertNil(JobText.heldUp(s, head), "\(hidden)")
         }
@@ -378,6 +380,19 @@ final class ProFeaturesTests: XCTestCase {
         XCTAssertEqual(JobText.endsIn(r[0], now: end.addingTimeInterval(1)), "running longer than expected")
         XCTAssertEqual(JobText.endsIn(r[0], now: end.addingTimeInterval(60)), "running longer than expected")
         XCTAssertEqual(JobText.endsIn(r[0], now: end.addingTimeInterval(3 * 3600)), "running longer than expected")
+        let ahead: [(Double, String)] = [
+            (29, "any moment now"), (30, "about 30s from now"), (59, "about 59s from now"), (60, "about 1m from now"),
+            (3599, "about 59m from now"), (3600, "about 1h from now"), (3 * 3600, "about 3h from now"),
+            (86399, "about 23h from now"), (86400, "about 1d from now"), (3 * 86400, "about 3d from now"),
+        ]
+        for (seconds, words) in ahead {
+            XCTAssertEqual(JobText.endsIn(r[0], now: end.addingTimeInterval(-seconds)), words, "\(seconds) s ahead")
+        }
+        XCTAssertEqual(JobText.endsIn(r[0], now: Date(timeIntervalSinceReferenceDate: 1e30)), "running longer than expected")
+        XCTAssertEqual(JobText.endsIn(r[0], now: Date(timeIntervalSinceReferenceDate: -1e30)), "about 11574d from now")
+        XCTAssertNil(JobText.endsIn(r[0], now: Date(timeIntervalSinceReferenceDate: .nan)))
+        XCTAssertNil(JobText.endsIn(r[0], now: Date(timeIntervalSinceReferenceDate: .infinity)))
+        XCTAssertNil(JobText.endsIn(r[0], now: Date(timeIntervalSinceReferenceDate: -.infinity)))
         XCTAssertNil(JobText.endsIn(r[1], now: end), "no estimate: nothing claimed")
     }
 

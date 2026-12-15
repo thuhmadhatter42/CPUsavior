@@ -102,7 +102,12 @@ enum JobText {
 
     private static func secondsAway(_ iso: String?, now: Date) -> Int? {
         guard let iso, let d = Elapsed.date(iso) else { return nil }
-        return Int(d.timeIntervalSince(now))
+        return whole(d.timeIntervalSince(now))
+    }
+
+    static func whole(_ seconds: Double) -> Int? {
+        guard seconds.isFinite else { return nil }
+        return Int(max(-1e9, min(1e9, seconds)))
     }
 
     static func startsIn(_ iso: String?, now: Date) -> String? {
@@ -118,8 +123,7 @@ enum JobText {
 
     static func heldUp(_ status: GuardStatus?, _ job: GuardStatus.WaitingJob) -> String? {
         guard let d = status?.backfillDelay, d.head == job.ticket else { return nil }
-        let seconds = Int(d.seconds)
-        guard seconds >= 1 else { return nil }
+        guard let seconds = whole(d.seconds), seconds >= 1 else { return nil }
         return Elapsed.text(seconds: seconds) + ", by jobs that started beside the line"
     }
 

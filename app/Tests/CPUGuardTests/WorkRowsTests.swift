@@ -3,11 +3,11 @@ import XCTest
 
 final class WorkRowsTests: XCTestCase {
     private func status() throws -> GuardStatus {
-        try GuardStatus.decode(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("status-sample.json")))
+        try Decoded.status(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("status-sample.json")))
     }
 
     private func procs() throws -> ProcsSnapshot {
-        try ProcsSnapshot.decode(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("procs-sample.json")))
+        try Decoded.procs(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("procs-sample.json")))
     }
 
     func testOneRowPerLaneNoMatterHowManyPlacesItShowsUp() throws {
@@ -33,7 +33,7 @@ final class WorkRowsTests: XCTestCase {
     }
 
     func testIdleLanesLeaveTheMainViewAndAgentOnlyLanesStay() throws {
-        let one = try GuardStatus.decode(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("status-idle-sample.json")))
+        let one = try Decoded.status(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("status-idle-sample.json")))
         let agents = [ProcsSnapshot.Agent(claudePid: 7, lane: "beat-key", cpu: 120), ProcsSnapshot.Agent(claudePid: 8, folder: "~/x/scratch")]
         let (rows, hidden) = WorkRows.build(status: one, agents: agents)
         XCTAssertEqual(rows.map(\.id), ["Jtools", "beat-key", "claude-8"])
@@ -83,7 +83,7 @@ final class WorkRowsTests: XCTestCase {
         let run = running.map { #"{"ticket":"\#($0.ticket)","lane":"\#($0.lane)","who":"","label":"","cores":2,"pids":[1],"since":"\#($0.since)"}"# }
         let wait = queue.map { #"{"ticket":"\#($0.ticket)","lane":"\#($0.lane)","who":"","label":"","position":\#($0.position),"blocked_by":"door closed","since":"2026-12-12T10:00:00-08:00"}"# }
         let json = #"{"version":"0.1.9","host":"h","pool":8,"cores_in_use":0,"load":[1,1,1],"lanes":[\#(names.map(lane).joined(separator: ","))],"running":[\#(run.joined(separator: ","))],"queue":[\#(wait.joined(separator: ","))]}"#
-        return try GuardStatus.decode(Data(json.utf8))
+        return try Decoded.status(Data(json.utf8))
     }
 
     private let early = "2026-12-12T10:00:00-08:00"
@@ -151,7 +151,7 @@ final class WorkRowsTests: XCTestCase {
 
     func testAHeldJobBlockedByMemoryReadsMemoryPressure() throws {
         let json = #"{"version":"0.1.9","host":"h","pool":8,"cores_in_use":0,"load":[1,1,1],"lanes":[],"running":[],"queue":[{"ticket":"t-1","lane":"a","who":"","label":"","position":1,"blocked_by":"memory","since":"2026-12-12T10:00:00-08:00"}]}"#
-        let s = try GuardStatus.decode(Data(json.utf8))
+        let s = try Decoded.status(Data(json.utf8))
         XCTAssertEqual(try XCTUnwrap(s.queue.first).why, "memory pressure")
     }
 

@@ -13,19 +13,29 @@ enum LoginAction: Equatable {
 enum LoginPlan {
     static let home = "/Applications/CPU Savior.app"
 
+    enum Recorded { case none, thisCopy, otherCopy }
+
+    struct Rule { let wanted: Bool; let registered: Bool; let recorded: Recorded; let action: LoginAction }
+
+    static let rules: [Rule] = [
+        Rule(wanted: true, registered: true, recorded: .none, action: .reregister),
+        Rule(wanted: true, registered: true, recorded: .thisCopy, action: .none),
+        Rule(wanted: true, registered: true, recorded: .otherCopy, action: .reregister),
+        Rule(wanted: true, registered: false, recorded: .none, action: .register),
+        Rule(wanted: true, registered: false, recorded: .thisCopy, action: .userTurnedOff),
+        Rule(wanted: true, registered: false, recorded: .otherCopy, action: .register),
+        Rule(wanted: false, registered: true, recorded: .none, action: .unregister),
+        Rule(wanted: false, registered: true, recorded: .thisCopy, action: .unregister),
+        Rule(wanted: false, registered: true, recorded: .otherCopy, action: .unregister),
+        Rule(wanted: false, registered: false, recorded: .none, action: .none),
+        Rule(wanted: false, registered: false, recorded: .thisCopy, action: .none),
+        Rule(wanted: false, registered: false, recorded: .otherCopy, action: .none),
+    ]
+
     static func decide(wanted: Bool, runningPath: String, registered: Bool, registeredPath: String?) -> LoginAction {
         guard runningPath == home else { return .leaveAlone }
-        switch (wanted, registered) {
-        case (true, false):
-            switch registeredPath {
-            case nil: return .register
-            case runningPath?: return .userTurnedOff
-            default: return .register
-            }
-        case (true, true): return registeredPath == runningPath ? .none : .reregister
-        case (false, true): return .unregister
-        case (false, false): return .none
-        }
+        let recorded: Recorded = registeredPath == nil ? .none : (registeredPath == runningPath ? .thisCopy : .otherCopy)
+        return rules.first { $0.wanted == wanted && $0.registered == registered && $0.recorded == recorded }?.action ?? .leaveAlone
     }
 }
 
