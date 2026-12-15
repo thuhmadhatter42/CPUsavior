@@ -66,8 +66,12 @@ class Admission(unittest.TestCase):
 
     def test_the_ceiling_holds_the_head_whatever_the_cpu(self):
         c = cfg(pool=8, A={"cores": 4})
-        self.assertEqual(cg.ceiling(8), 10)
-        st = state(running=[run("r1", "A", 4), run("r2", "A", 4)], queue=[job("a", "A", 1), job("b", "A", 2, asked=2)])
+        self.assertEqual(cg.ceiling(c, 8), 16)
+        self.assertEqual(cg.CEILING_FACTOR_DEFAULT, 2.0)
+        self.assertEqual(cg.ceiling(dict(c, ceiling_factor=1.25), 8), 10)
+        st = state(running=[run("r%d" % i, "A", 4) for i in range(3)], queue=[job("a", "A", 1), job("b", "A", 2, asked=2)])
+        self.assertEqual(cg.blocked_by(c, st, st["queue"][0], 8, free=8.0), None)
+        st = state(running=[run("r%d" % i, "A", 4) for i in range(3)] + [run("r3", "A", 2)], queue=[job("a", "A", 1), job("b", "A", 2, asked=2)])
         self.assertEqual(cg.blocked_by(c, st, st["queue"][0], 8, free=8.0), "ceiling")
         w = cg.wait_reasons(c, st, 8, free=8.0)
         self.assertEqual((w["a"]["blocked_by"], w["a"]["reason"]), ("cores", "needs 4 cores, ceiling reached"))
@@ -212,19 +216,25 @@ class RealUse(unittest.TestCase):
         self.assertEqual(cg.pick_head(full, st, 8, free=4.0)["ticket"], "a")
         self.assertEqual(cg.wait_reasons(full, st, 8, free=3.0)["a"]["reason"], "needs 4 cores (4.0 to start), 3.0 free")
 
-    def test_the_17_41_numbers_pass_the_free_check_and_meet_the_ceiling(self):
+    def test_the_17_41_line_lets_the_head_in(self):
         now = 1000.0
         c = dict(cfg(pool=8, Artemis={"cores": 4}, thekitchen={"cores": 4}), reserve=2)
         st = state(running=[self.running("t-1094", 4, 1200, now), self.running("t-1095", 4, 900, now)],
                    queue=[job("t-1096", "thekitchen", 1), job("t-1097", "Artemis", 2)])
         free = cg.free_cores(c, st, 58.0, now)
         self.assertAlmostEqual(free, 3.8)
-        self.assertTrue(4 * cg.start_fraction(c) <= free)
+        self.assertEqual(cg.pick_head(c, st, 8, free=free)["ticket"], "t-1096")
+        self.assertIsNone(cg.pick_head(dict(c, start_fraction=1.0), st, 8, free=free))
+
+    def test_four_4_core_jobs_running_meet_the_ceiling(self):
+        now = 1000.0
+        c = dict(cfg(pool=8, A={"cores": 4}), reserve=2)
+        st = state(running=[self.running("r%d" % i, 4, 600, now) for i in range(4)], queue=[job("a", "A", 1)])
+        free = cg.free_cores(c, st, 90.0, now)
+        self.assertAlmostEqual(free, 7.0)
         self.assertEqual(cg.blocked_by(c, st, st["queue"][0], 8, free=free), "ceiling")
-        self.assertEqual(cg.wait_reasons(c, st, 8, free=free)["t-1096"]["reason"], "needs 4 cores, ceiling reached")
-        one = state(running=[self.running("t-1094", 4, 1200, now)], queue=[job("t-1096", "thekitchen", 1)])
-        self.assertEqual(cg.pick_head(c, one, 8, free=cg.free_cores(c, one, 58.0, now))["ticket"], "t-1096")
-        self.assertIsNone(cg.pick_head(dict(c, start_fraction=1.0), one, 8, free=cg.free_cores(c, one, 58.0, now)))
+        self.assertEqual(cg.wait_reasons(c, st, 8, free=free)["a"]["reason"], "needs 4 cores, ceiling reached")
+        self.assertEqual(cg.pick_head(dict(c, ceiling_factor=2.5), st, 8, free=free)["ticket"], "a")
 
     def test_one_admission_per_tick(self):
         st = state()

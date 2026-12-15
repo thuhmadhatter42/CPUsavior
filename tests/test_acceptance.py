@@ -175,14 +175,15 @@ class Acceptance(GuardCase):
             kind, name = m.split()[:2]
             if kind == "start":
                 live.add(name)
-                self.assertLessEqual(sum(cores[n] for n in live), 10, "over the ceiling: %s" % sorted(live))
+                self.assertLessEqual(sum(cores[n] for n in live), 10, "more booked than the Mac has: %s" % sorted(live))
             elif kind == "end":
                 live.discard(name)
         names = {"t-1": "A1", "t-2": "B1", "t-3": "D1", "t-4": "A2", "t-5": "C1"}
         self.assertEqual([names[t] for t, _ in self.admits_in_log()], ["A1", "B1", "C1", "A2", "D1"])
 
     def test_nobody_jumps_ahead_of_a_head_that_does_not_fit(self):
-        for name, cores in (("H", 4), ("E", 7), ("F", 2)):
+        self.busy_mac()
+        for name, cores in (("H", 4), ("E", 6), ("F", 2)):
             self.cli("lane", "set", name, "--cores", str(cores))
         h = self.launch("H", "H1", 1, 31, hold=True)
         self.wait_until(lambda: "start H1" in self.marks_list())

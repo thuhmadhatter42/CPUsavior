@@ -109,8 +109,9 @@ must not retry.
     share, smoothed (exponential, `IDLE_TAU_S` 6 s) over every poll and kept in `state.json` (`cpu_idle`) so it survives
     between CLI calls (one 0.25 s sample swung 7.9% to 31.8% idle in 4 s on this Mac); `reserve` = J's cores
     (`pool reserve`, default 2); `starting` = the full size of every job let in less than `RAMP_S` (30 s) ago.
-  - `booked + needs <= ceiling`, `booked` = the cores of every running job, `ceiling` = floor(1.25 x pool)
-    (cores+1/+2 is the proven compile oversubscription).
+  - `booked + needs <= ceiling`, `booked` = the cores every running job declared, `ceiling` = floor(ceiling_factor x pool),
+    `ceiling_factor` default 2.0 (`pool set-ceiling 1.0..3.0`): a bound on how many jobs start at once; real use is the
+    free check above.
   - the load gate (when on) and the memory gate, as before.
   - at most one job goes in per poll tick (`last_admit_ts` in `state.json`), so a line of waiters cannot all go
     in on one stale reading.
@@ -191,6 +192,7 @@ cpu-guard pool auto                                               back to calcul
 cpu-guard pool reserve N                                          cores held back for J (default 2)
 cpu-guard pool set-load off|N|auto                                CPU busy % the head waits under while a job runs (default off)
 cpu-guard pool set-memory off|warn|critical                       memory pressure the head waits under while a job runs (default warn)
+cpu-guard pool set-ceiling F                                      most cores running jobs book together, F x pool, 1.0-3.0 (default 2.0)
 cpu-guard pool set-start-fraction F                               share of a job's cores that must be free to start, 0.5-1.0 (default 0.5)
 cpu-guard adopt PID --lane L [--label T]                          count a running process against the pool
 cpu-guard procs [--json]                                          every process linked to the agent that started it

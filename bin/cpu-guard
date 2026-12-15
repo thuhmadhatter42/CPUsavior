@@ -34,13 +34,14 @@ MEMORY_GATES = ("off", "warn", "critical")
 MEMORY_GATE_DEFAULT = "warn"
 START_FRACTION_DEFAULT = 0.5
 START_FRACTION_RANGE = (0.5, 1.0)
+CEILING_FACTOR_DEFAULT = 2.0
+CEILING_FACTOR_RANGE = (1.0, 3.0)
 MEMORY_HOLD_AT = {"warn": 2, "critical": 4}
 LABEL_MAX = 60
 CPU_WINDOW = 0.25
 CPU_WINDOW_MAX = 1.5
 RAMP_S = 30
 IDLE_TAU_S = 6.0
-CEILING = 1.25
 AHEAD_NAMED = 5
 SELF_PATH = os.path.realpath(__file__)
 
@@ -174,7 +175,7 @@ def atomic_write(path, obj):
 
 
 def default_config():
-    return {"version": 1, "pool": None, "reserve": RESERVE_DEFAULT, "load_gate": None, "memory_gate": MEMORY_GATE_DEFAULT, "start_fraction": START_FRACTION_DEFAULT, "lanes": {}, "rules": [], "rule_seq": 0}
+    return {"version": 1, "pool": None, "reserve": RESERVE_DEFAULT, "load_gate": None, "memory_gate": MEMORY_GATE_DEFAULT, "start_fraction": START_FRACTION_DEFAULT, "ceiling_factor": CEILING_FACTOR_DEFAULT, "lanes": {}, "rules": [], "rule_seq": 0}
 
 
 def default_state():
@@ -189,8 +190,16 @@ def _is_percent(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) and 1 <= v <= 100
 
 
+def _in_range(v, lo_hi):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and lo_hi[0] <= v <= lo_hi[1]
+
+
 def _is_fraction(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and START_FRACTION_RANGE[0] <= v <= START_FRACTION_RANGE[1]
+    return _in_range(v, START_FRACTION_RANGE)
+
+
+def ceiling_factor(config):
+    return config.get("ceiling_factor", CEILING_FACTOR_DEFAULT)
 
 
 def start_fraction(config):
@@ -210,6 +219,8 @@ def _check_config(c):
         raise ValueError("load_gate %r" % (gate,))
     if not _is_fraction(c.get("start_fraction", START_FRACTION_DEFAULT)):
         raise ValueError("start_fraction %r" % (c["start_fraction"],))
+    if not _in_range(c.get("ceiling_factor", CEILING_FACTOR_DEFAULT), CEILING_FACTOR_RANGE):
+        raise ValueError("ceiling_factor %r" % (c["ceiling_factor"],))
     if c.get("memory_gate", MEMORY_GATE_DEFAULT) not in MEMORY_GATES:
         raise ValueError("memory_gate %r" % (c["memory_gate"],))
     if not isinstance(c.get("lanes", {}), dict):
@@ -527,8 +538,8 @@ def free_cores(config, state, idle, now):
     return idle_cores(idle) - config["reserve"] - sum(r["cores"] for r in ramping(state, now))
 
 
-def ceiling(pool):
-    return int(CEILING * pool)
+def ceiling(config, pool):
+    return int(ceiling_factor(config) * pool)
 
 
 def booked(state):
@@ -545,7 +556,7 @@ def blocked_by(config, state, entry, pool, busy=None, level=None, free=None):
     if not state["running"]:
         return None
     need = job_need(config, entry, pool)
-    if booked(state) + need > ceiling(pool):
+    if booked(state) + need > ceiling(config, pool):
         return "ceiling"
     if free is not None and need * start_fraction(config) > free:
         return "cores"
@@ -922,7 +933,7 @@ def acquire(lane, who, label, holder, asked=None, resume=None):
                     state["last_admit_ts"] = now
                     atomic_write(path_of("state.json"), state)
                     info("admit %s lane=%s cores=%d waited=%.1fs free=%.1f idle=%.1f%% raw=%.1f%% booked=%d/%d running=%d" % (
-                        ticket, lane, need, now - t0, free, idle, reading["idle"], booked(state), ceiling(pool), len(state["running"])))
+                        ticket, lane, need, now - t0, free, idle, reading["idle"], booked(state), ceiling(config, pool), len(state["running"])))
                     tell("CPU Savior: you're in — %s, lane %s, %s, waited %s.\n" % (ticket, lane, n_cores(need), fmt_dur(time.time() - t0)))
                     return run
                 place = line_place(config, state, mine[0], pool, busy, level, free)
@@ -1158,7 +1169,7 @@ def snapshot():
             "default_cores": LANE_DEFAULTS["cores"],
             "cores_in_use": sum(r["cores"] for r in running), "load": [round(x, 2) for x in load],
             "cores_busy": round(busy_cores(idle), 1), "cores_free": round(free, 1), "cpu_idle_smoothed": round(idle, 1),
-            "ceiling": ceiling(pool),
+            "ceiling": ceiling(config, pool), "ceiling_factor": ceiling_factor(config),
             "cores_starting": sum(r["cores"] for r in running if r["starting"]), "ramp_s": RAMP_S,
             "lanes": lanes, "running": running, "queue": queue}
 
@@ -1184,7 +1195,7 @@ def cmd_status(args):
     c = s["cpu"]
     starting = (" and %d starting" % s["cores_starting"]) if s["cores_starting"] else ""
     out.append("in use %.1f of %d cores, %.1f free after J's %d%s" % (s["cores_busy"], s["logical_cpus"], max(0.0, s["cores_free"]), s["reserve"], starting))
-    out.append("pool %d (%s) · booked %d, ceiling %d · a job starts with %g of its cores free" % (s["pool"], held, s["cores_in_use"], s["ceiling"], s["start_fraction"]))
+    out.append("pool %d (%s) · booked %d, ceiling %d (%g x pool) · a job starts with %g of its cores free" % (s["pool"], held, s["cores_in_use"], s["ceiling"], s["ceiling_factor"], s["start_fraction"]))
     out.append("CPU %.0f%% user, %.0f%% system, %.0f%% idle · load %s · load gate %s" % (
         c["user"], c["system"], c["idle"], " ".join("%.1f" % x for x in s["load"]), gate))
     out.append("memory pressure %s (level %d) · memory gate %s" % (s["memory"]["pressure"], s["memory"]["level"], memory_gate))
@@ -1263,6 +1274,11 @@ def cmd_pool(args):
             config["load_gate"] = None if args.n == "off" else args.n
             atomic_write(path_of("config.json"), config)
             info("load gate set %s (%s)" % (load_gate_mode(config), busy_limit(config)))
+            return 0
+        if args.pool_cmd == "set-ceiling":
+            config["ceiling_factor"] = args.f
+            atomic_write(path_of("config.json"), config)
+            info("ceiling set %g x pool (%d)" % (ceiling_factor(config), ceiling(config, pool_size(config))))
             return 0
         if args.pool_cmd == "set-start-fraction":
             config["start_fraction"] = args.f
@@ -1705,14 +1721,16 @@ def _load_arg(s):
     return int(v) if v == int(v) else v
 
 
-def _fraction_arg(s):
-    try:
-        v = float(s)
-    except ValueError:
-        v = None
-    if v is None or not _is_fraction(v):
-        raise argparse.ArgumentTypeError("a fraction from %g to %g" % START_FRACTION_RANGE)
-    return v
+def _range_arg(lo_hi, what):
+    def parse(s):
+        try:
+            v = float(s)
+        except ValueError:
+            v = None
+        if v is None or not _in_range(v, lo_hi):
+            raise argparse.ArgumentTypeError("%s from %g to %g" % ((what,) + lo_hi))
+        return v
+    return parse
 
 
 def _reserve_arg(s):
@@ -1773,7 +1791,9 @@ def build_parser():
     pm = psub.add_parser("set-memory", help="Set the memory gate", description="Default warn. While a job is running the head of the line waits while macOS memory pressure (kern.memorystatus_vm_pressure_level) is at the chosen level or worse: warn = warn and critical, critical = only critical, off = never. With nothing running it goes in at any pressure. Running jobs are never touched.")
     pm.add_argument("mode", choices=MEMORY_GATES, metavar="MODE", help="off, warn or critical")
     pf = psub.add_parser("set-start-fraction", help="Free share a job needs to start", description="Default 0.5. With a job running, the head of the line goes in when this share of its cores is free (idle cores minus the reserve minus the cores of jobs started in the last 30 s). 1.0 = all of its cores.")
-    pf.add_argument("f", type=_fraction_arg, metavar="F", help="0.5 to 1.0")
+    pf.add_argument("f", type=_range_arg(START_FRACTION_RANGE, "a fraction"), metavar="F", help="0.5 to 1.0")
+    pc = psub.add_parser("set-ceiling", help="Most cores running jobs book together", description="Default 2.0. With a job running, the head of the line waits while the cores booked by running jobs plus its own would pass this many times the pool. A bound on how many jobs start at once; real use is the free-cores check.")
+    pc.add_argument("f", type=_range_arg(CEILING_FACTOR_RANGE, "a factor"), metavar="F", help="1.0 to 3.0")
     pv = psub.add_parser("reserve", help="Cores held back for J", description="Cores the auto pool keeps free for J (default 2). The auto pool is the calculated pool minus this. A pool set by hand is taken as given.")
     pv.add_argument("n", type=_reserve_arg, metavar="N", help="Cores, 0 or more")
     ad = sub.add_parser("adopt", help="Count a running process against the pool",

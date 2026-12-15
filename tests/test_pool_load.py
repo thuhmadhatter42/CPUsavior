@@ -201,6 +201,26 @@ class LoadGate(PoolCase):
         self.assertIn("export CPU_GUARD_TICKET=t-2", out)
         self.assertIn("waiting: CPU 90% busy, the load gate waits at 70%", err)
 
+    def test_set_ceiling_takes_1_to_3_and_is_kept(self):
+        s = self.status()
+        self.assertEqual((s["ceiling_factor"], s["ceiling"]), (2.0, 16))
+        for good, want, cap in (("1.0", 1.0, 8), ("2.5", 2.5, 20), ("3", 3.0, 24)):
+            r = self.cli("pool", "set-ceiling", good)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            s = self.status()
+            self.assertEqual((s["ceiling_factor"], s["ceiling"]), (want, cap))
+            self.assertIn("ceiling set %g x pool (%d)" % (want, cap), self.log_text())
+        for bad in ("0.9", "3.1", "x", "-1"):
+            r = self.cli("pool", "set-ceiling", bad)
+            self.assertEqual(r.returncode, 2, bad)
+            self.assertIn("a factor from 1 to 3", r.stderr)
+        with open(os.path.join(self.home, "config.json")) as f:
+            self.assertEqual(json.load(f)["ceiling_factor"], 3.0)
+        with open(os.path.join(self.home, "config.json"), "w") as f:
+            json.dump({"ceiling_factor": 9, "lanes": {"X": {}}}, f)
+        self.assertEqual(self.status()["lanes"], [])
+        self.assertIn("ceiling_factor 9", self.log_text())
+
     def test_set_start_fraction_takes_half_to_whole_and_is_kept(self):
         self.assertEqual(self.status()["start_fraction"], 0.5)
         for good, want in (("1.0", 1.0), ("0.75", 0.75), ("0.5", 0.5)):
