@@ -1,6 +1,7 @@
 import fcntl
 import json
 import os
+import shlex
 import signal
 import subprocess
 import time
@@ -62,6 +63,22 @@ class NonFinite(GuardCase):
             self.assertNotEqual(cg.store.load_config()["mem_reserve_gb"], float("inf"))
         finally:
             os.environ.pop("CPU_GUARD_HOME", None)
+
+    def test_a_state_entry_with_a_non_finite_since_ts_is_refused(self):
+        entry = {"ticket": "t-1", "seq": 1, "lane": "A", "who": "", "label": "", "cores": 1, "pids": [os.getpid()], "since": "x", "since_ts": 1.0}
+        self.assertEqual(cg.store._check_state({"running": [entry], "queue": []})["running"][0]["ticket"], "t-1")
+        for bad in (float("nan"), float("inf"), "1", True):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                cg.store._check_state({"running": [dict(entry, since_ts=bad)], "queue": []})
+        with open(os.path.join(self.home, "state.json"), "w") as f:
+            f.write(json.dumps({"version": 1, "running": [dict(entry, since_ts=1.0)], "queue": []}).replace('"since_ts": 1.0', '"since_ts": NaN'))
+        os.environ["CPU_GUARD_HOME"] = self.home
+        try:
+            self.assertEqual(cg.store.load_state()["running"], [])
+        finally:
+            os.environ.pop("CPU_GUARD_HOME", None)
+        self.assertEqual(len([n for n in os.listdir(self.home) if n.startswith("state.json.corrupt-")]), 1)
+        self.assertIn("state.json is corrupt", self.log_text())
 
 
 class DoorSizes(GuardCase):
@@ -243,9 +260,6 @@ class Cause(GuardCase):
         fcntl.flock(fd, fcntl.LOCK_EX)
         return fd
 
-    def release_lock(self, fd):
-        os.close(fd)
-
     def rows_after_leave(self, p, want):
         p.wait(timeout=15)
         deadline = time.time() + 15
@@ -264,7 +278,7 @@ class Cause(GuardCase):
             time.sleep(1.0)
             os.kill(p.pid, signal.SIGTERM)
             time.sleep(0.5)
-            self.release_lock(fd)
+            os.close(fd)
             rows = self.rows_after_leave(p, before + 1)
             self.assertEqual(len(rows), before + 1, shell)
             self.assertEqual(rows[-1]["cause"], "failed", shell)
@@ -280,7 +294,7 @@ class Cause(GuardCase):
             time.sleep(1.0)
             os.kill(p.pid, signal.SIGINT)
             time.sleep(0.5)
-            self.release_lock(fd)
+            os.close(fd)
             rows = self.rows_after_leave(p, before + 1)
             self.assertEqual(len(rows), before + 1, shell)
             self.assertEqual(rows[-1]["cause"], "killed", shell)
@@ -305,6 +319,19 @@ class Cause(GuardCase):
             enter = "%s enter --holder $$ --lane A --cores 1" % os.path.join(ROOT, "bin", "cpu-guard")
             subprocess.run([shell, "-c", 'eval "$(%s)"; exit %d' % (enter, code)], env=self.env, capture_output=True, text=True, timeout=30)
             self.assertEqual(self.rows()[-1]["cause"], cause, shell)
+
+    def test_the_exit_trap_leaves_no_variable_behind_and_still_passes_the_status(self):
+        for shell in ("/bin/sh", "/bin/bash", "/bin/zsh"):
+            if not os.path.exists(shell):
+                continue
+            h = self.holder()
+            out = self.cli("enter", "--holder", str(h.pid), "--lane", "A", "--cores", "1").stdout
+            handler = shlex.split(out.splitlines()[1])[1]
+            before = len(self.rows())
+            r = subprocess.run([shell, "-c", '(exit 3); %s\necho "var=${__cg_rc-unset}"' % handler], env=self.env, capture_output=True, text=True, timeout=30)
+            self.assertIn("var=unset", r.stdout, (shell, r.stdout, r.stderr))
+            self.assertEqual(len(self.rows()), before + 1, shell)
+            self.assertEqual(self.rows()[-1]["cause"], "failed", shell)
 
     def test_run_records_the_real_cause(self):
         self.assertEqual(self.cli("run", "--lane", "A", "--", "true").returncode, 0)

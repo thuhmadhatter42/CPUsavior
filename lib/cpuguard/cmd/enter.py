@@ -30,7 +30,7 @@ def run(args, tail):
             prefix = "CPU_GUARD_HOME=%s " % shlex.quote(os.environ["CPU_GUARD_HOME"])
         leave_cmd = "%s%s leave --ticket %s" % (prefix, shlex.quote(home.entry_path()), granted["ticket"])
         disarm = "trap - EXIT %s" % " ".join(name for name, _ in leave.SIGNAL_TRAPS)
-        lines = ["trap %s EXIT" % shlex.quote("__cg_rc=$?; %s; %s --rc $__cg_rc" % (disarm, leave_cmd))]
+        lines = ["trap %s EXIT" % shlex.quote("__cg_rc=$?; %s; %s --rc $__cg_rc; unset __cg_rc" % (disarm, leave_cmd))]
         for name, rc in leave.SIGNAL_TRAPS:
             lines.append("trap %s %s" % (shlex.quote("%s; %s --rc %d; exit %d" % (disarm, leave_cmd, rc, rc)), name))
         trap = "\n".join(lines)

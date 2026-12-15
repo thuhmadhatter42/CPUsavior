@@ -66,7 +66,7 @@ def is_percent(v):
 
 
 def in_range(v, lo_hi):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and lo_hi[0] <= v <= lo_hi[1]
+    return is_number(v) and lo_hi[0] <= v <= lo_hi[1]
 
 
 def is_number(v):
@@ -172,7 +172,7 @@ def is_pid(v):
     return isinstance(v, int) and not isinstance(v, bool) and v > 1
 
 
-_ENTRY = {"ticket": str, "lane": str, "who": str, "label": str, "since": str, "seq": int, "since_ts": (int, float)}
+_ENTRY = {"ticket": str, "lane": str, "who": str, "label": str, "since": str, "seq": int}
 _FIELDS = {"running": dict(_ENTRY, cores=int, pids=list), "queue": dict(_ENTRY, holder=int, waiter=int)}
 _STATE_OPTIONAL = {
     "mem_avail": _nullable(_object_of(gb=_is_gb, at=is_number)),
@@ -231,6 +231,8 @@ def _check_state(s):
             for k, t in fields.items():
                 if not isinstance(e.get(k), t) or isinstance(e.get(k), bool):
                     raise ValueError("%s entry %s: %s %r" % (part, e.get("ticket"), k, e.get(k)))
+            if not is_number(e.get("since_ts")):
+                raise ValueError("%s entry %s: since_ts %r" % (part, e.get("ticket"), e.get("since_ts")))
             if part == "running" and not isinstance(e.get("adopted", False), bool):
                 raise ValueError("running entry %s: adopted %r" % (e["ticket"], e.get("adopted")))
             if e.get("asked") is not None and not _is_count(e["asked"]):
