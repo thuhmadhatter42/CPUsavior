@@ -113,7 +113,11 @@ class Fixtures(DoorCase):
                     "yarn workspace app tsc", "npm --prefix app exec tsc", "npm --workspace app exec tsc", "npm -w app exec tsc",
                     "pnpm --dir app exec tsc", "pnpm -C app exec tsc", "pnpm --filter app exec vue-tsc --noEmit",
                     "node node_modules/typescript/bin/tsc", "node ./node_modules/vue-tsc/bin/vue-tsc.js --noEmit",
-                    "corepack pnpm exec tsc", "corepack yarn tsc", "bun --cwd app x tsc"):
+                    "corepack pnpm exec tsc", "corepack yarn tsc", "bun --cwd app x tsc",
+                    "node --require x node_modules/typescript/bin/tsc", "node -r ts-node/register node_modules/typescript/bin/tsc -p .",
+                    "node --import ./reg.mjs node_modules/typescript/bin/tsc", "node --loader ts-node/esm node_modules/typescript/bin/tsc",
+                    "node --experimental-loader x node_modules/vue-tsc/bin/vue-tsc.js", "node --require=x node_modules/typescript/bin/tsc",
+                    "yarn workspaces foreach exec tsc", "yarn workspaces foreach -A exec tsc", "yarn workspaces foreach --include app exec tsc"):
             line, _ = self.gated(cmd)
             self.assertNotIn("CPU_GUARD_JOBS", line.split(")\" && ", 1)[1])
 
@@ -127,6 +131,19 @@ class Fixtures(DoorCase):
     def test_typescript_help_flag_after_the_pass_through_marker_stays_gated(self):
         for cmd in ("tsc -- --help", "npm exec tsc -- --help", "npm run tsc -- --help", "pnpm exec tsc -- -v"):
             self.gated(cmd)
+
+    def test_builds_are_found_after_runner_value_flags(self):
+        for cmd in ("npm run build", "pnpm --filter app build", "pnpm --filter app run build", "yarn build", "yarn --cwd app build",
+                    "yarn workspace app build", "npm --prefix app run build", "npm run --workspace app build",
+                    "yarn workspaces foreach run build", "yarn workspaces foreach -A --include app run build:prod", "bun run build"):
+            self.gated(cmd)
+
+    def test_value_flag_values_are_not_read_as_builds_or_tools(self):
+        for cmd in ("pnpm --filter app list", "pnpm --filter build list", "yarn --cwd build install", "yarn --cwd app install",
+                    "npm --prefix build install", "npm run test", "pnpm --filter app test", "node -e \"1\"", "node -p \"1\"",
+                    "node --eval \"tsc\"", "node --require x server.js", "node -r ts-node/register server.js",
+                    "yarn workspaces list", "yarn workspaces foreach run test"):
+            self.passes(cmd)
 
     def test_value_flags_of_runners_do_not_hide_the_tool(self):
         self.gated("pnpm --filter app exec playwright test")

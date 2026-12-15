@@ -227,7 +227,9 @@ BUILD = re.compile(r"^build([:\-].*)?$")
 TIMEOUT_DUR = re.compile(r"^(\d+(\.\d+)?[smhd]?|\$.*)$")
 PYTHON = re.compile(r"^python[0-9.]*$")
 RUNNERS = ("npx", "bunx", "pnpx", "npm", "pnpm", "yarn", "bun")
-RUNNER_VALUE_FLAGS = {
+NODES = ("node", "nodejs")
+NODE_INLINE = ("-e", "-p", "--eval", "--print")
+VALUE_FLAGS = {
     "npx": ("-p", "--package"),
     "bunx": ("-p", "--package"),
     "pnpx": ("-p", "--package"),
@@ -235,7 +237,11 @@ RUNNER_VALUE_FLAGS = {
     "pnpm": ("--filter", "-F", "--dir", "-C", "--workspace", "-p", "--package"),
     "yarn": ("--cwd", "-p", "--package"),
     "bun": ("--cwd", "-p", "--package"),
+    "node": ("-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions") + NODE_INLINE,
+    "nodejs": ("-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions") + NODE_INLINE,
 }
+FOREACH_VALUE_FLAGS = ("--include", "--exclude", "--from", "-j", "--jobs")
+RUNNER_WORDS = ("exec", "dlx", "x", "run")
 NODE_EXT = (".js", ".mjs", ".cjs")
 TSC_TOOLS = ("tsc", "vue-tsc")
 TSC_LIGHT = ("-v", "-h", "--help", "--version")
@@ -308,37 +314,57 @@ def _in_real_search(path, cwd):
     return len(parts) == 1 and bool(cwd) and "real-search" in cwd.split("/")
 
 
-def _package_tool(name, args):
-    if name == "corepack":
-        k = 0
-        while k < len(args) and args[k].startswith("-"):
-            k += 1
-        return _package_tool(os.path.basename(args[k]), args[k + 1:]) if k < len(args) else (None, [])
-    if name in ("node", "nodejs"):
-        if any(a in ("-e", "-p", "--eval", "--print") for a in args):
-            return None, []
-        rest = [a for a in args if not a.startswith("-")]
-        if not rest:
-            return None, []
-        script = os.path.basename(rest[0])
-        return os.path.splitext(script)[0] if script.endswith(NODE_EXT) else script, args[args.index(rest[0]) + 1:]
-    if name not in RUNNERS:
-        return name, args
-    valued = RUNNER_VALUE_FLAGS[name]
-    k = 0
+def _arg_start(name, args, words=()):
+    valued = VALUE_FLAGS.get(name, ())
+    k, inline = 0, False
     while k < len(args):
         a = args[k]
         if a in valued:
+            inline = inline or (name in NODES and a in NODE_INLINE)
             k += 2
         elif name == "yarn" and a == "workspace":
             k += 2
-        elif a.startswith("-") or a in ("exec", "dlx", "x", "run"):
+        elif name == "yarn" and a == "workspaces":
+            k += 1
+            if k < len(args) and args[k] == "foreach":
+                k += 1
+                valued = valued + FOREACH_VALUE_FLAGS
+        elif a.startswith("-") or a in words:
+            inline = inline or (name in NODES and a.startswith(("--eval=", "--print=")))
             k += 1
         else:
             break
+    return k, inline
+
+
+def _package_tool(name, args):
+    if name == "corepack":
+        k, _ = _arg_start(name, args)
+        return _package_tool(os.path.basename(args[k]), args[k + 1:]) if k < len(args) else (None, [])
+    if name in NODES:
+        k, inline = _arg_start(name, args)
+        if inline or k >= len(args):
+            return None, []
+        script = os.path.basename(args[k])
+        return (os.path.splitext(script)[0] if script.endswith(NODE_EXT) else script), args[k + 1:]
+    if name not in RUNNERS:
+        return name, args
+    k, _ = _arg_start(name, args, RUNNER_WORDS)
     if k < len(args):
         return os.path.basename(args[k]), args[k + 1:]
     return None, []
+
+
+def _builds_script(name, args):
+    k, _ = _arg_start(name, args)
+    if k >= len(args):
+        return False
+    sub = args[k]
+    if sub in ("run", "run-script"):
+        j, _ = _arg_start(name, args[k + 1:])
+        script = args[k + 1 + j:k + 2 + j]
+        return bool(script) and BUILD.match(script[0]) is not None
+    return name != "npm" and BUILD.match(sub) is not None
 
 
 def _browser_job(name, args, cwd):
@@ -353,11 +379,9 @@ def _browser_job(name, args, cwd):
         if base == "render.py":
             return True
         return base == "search.py" and len(rest) > 1 and rest[1] in ("google", "yandex")
-    if name in ("node", "nodejs"):
-        if any(a in ("-e", "-p", "--eval", "--print") for a in args):
-            return False
-        rest = [a for a in args if not a.startswith("-")]
-        return bool(rest) and re.search(r"puppeteer|playwright", rest[0], re.I) is not None
+    if name in NODES:
+        k, inline = _arg_start(name, args)
+        return not inline and k < len(args) and re.search(r"puppeteer|playwright", args[k], re.I) is not None
     tool, rest = _package_tool(name, args)
     if tool == "playwright":
         sub = [a for a in rest if not a.startswith("-")]
@@ -534,15 +558,7 @@ def _classify_builtin(seg, i, cwd=""):
     if name == "go":
         return _builtin("go", i, i + 1) if args and args[0] in ("build", "test") else None
     if name in ("npm", "pnpm", "yarn", "bun"):
-        for k, a in enumerate(args):
-            if a in ("run", "run-script"):
-                nxt = [b for b in args[k + 1:] if not b.startswith("-")]
-                if nxt and BUILD.match(nxt[0]):
-                    return _builtin("node", i, i)
-                return None
-            if name != "npm" and BUILD.match(a) and a.split(":")[0].split("-")[0] == "build":
-                return _builtin("node", i, i)
-        return None
+        return _builtin("node", i, i) if _builds_script(name, args) else None
     if fnmatch.fnmatch(name, "build*.sh"):
         return _builtin("script", i, i)
     return None
