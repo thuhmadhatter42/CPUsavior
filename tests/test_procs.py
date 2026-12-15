@@ -46,9 +46,12 @@ def synthetic(holder=101):
     ]
 
 
+CENSUS = {"mine": 501, "sessions": {}, "meter": {"streaks": {}, "reniced": [], "at": None, "refused": [], "day": "", "count": 0}, "now": 1000.0}
+
+
 def build(rows, running=(), rules=(), cwds=None):
     return cg.procs.build_procs(cg.proctable.parse_ps(table(rows)), cwds if cwds is not None else {100: "/Users/x/proj", 200: "/Users/x/other", 500: "/Users/x/other/sub"},
-                          list(running), list(rules), 10, [9.1, 8.0, 7.5], lambda f: os.path.basename(f), cg.rules.load_door(), at="2026-12-08T21:20:00-08:00")
+                          list(running), list(rules), 10, [9.1, 8.0, 7.5], lambda f: os.path.basename(f), cg.rules.load_door(), CENSUS, at="2026-12-08T21:20:00-08:00")
 
 
 class Attribution(GuardCase):
@@ -140,10 +143,11 @@ class Attribution(GuardCase):
     def test_matches_the_schema_and_the_sample(self):
         d = build(synthetic(), running=[{"ticket": "t-1", "lane": "p", "cores": 4, "pids": [101]}], rules=[{"id": "r-1", "comm": "ffmpeg", "label": ""}])
         self.assertEqual(validate(d, schema()), [], d)
-        with open(os.path.join(ROOT, "docs", "procs-sample.json")) as f:
+        with open(os.path.join(ROOT, "docs", "procs-sample-2.json")) as f:
             sample = json.load(f)
         self.assertEqual(validate(sample, schema()), [])
         self.assertEqual(set(d), set(sample))
+        self.assertEqual(set(d["classes"]), set(sample["classes"]))
         self.assertEqual(set(d["agents"][0]), set(sample["agents"][0]))
         self.assertEqual(set(d["agents"][0]["top"][0]), set(sample["agents"][0]["top"][0]))
         self.assertEqual(set(d["other"][0]), set(sample["other"][0]))
@@ -280,11 +284,11 @@ class VersionedBinary(GuardCase):
         rows = cg.proctable.parse_ps(table(self.rows()))
         by = dict((r["pid"], r) for r in rows)
         self.assertEqual(by[701]["name"], "claude")
-        self.assertTrue(cg.procs.is_agent_row(by[701]))
-        self.assertFalse(cg.procs.is_agent_row(by[700]))
+        self.assertTrue(cg.proctable.is_agent_row(by[701]))
+        self.assertFalse(cg.proctable.is_agent_row(by[700]))
         self.assertEqual(cg.proctable.readable_name("2.1.335", "/opt/tool/2.1.335 --x"), "tool")
         self.assertEqual(cg.proctable.readable_name("Google Chrome Helper", "/Applications/Google Chrome.app/x --y"), "Google Chrome Helper")
-        d = cg.procs.build_procs(rows, {701: "/Users/x/vault/proj"}, [], [], 10, [1.0, 1.0, 1.0], lambda f: os.path.basename(f), cg.rules.load_door())
+        d = cg.procs.build_procs(rows, {701: "/Users/x/vault/proj"}, [], [], 10, [1.0, 1.0, 1.0], lambda f: os.path.basename(f), cg.rules.load_door(), CENSUS)
         self.assertEqual([a["claude_pid"] for a in d["agents"]], [701])
         a = d["agents"][0]
         self.assertEqual((a["procs"], a["lane"]), (8, "proj"))
@@ -305,7 +309,7 @@ class VersionedBinary(GuardCase):
     def test_a_custom_rule_never_offers_the_runtime(self):
         rules = [{"id": "r-1", "comm": "node", "label": ""}]
         rows = cg.proctable.parse_ps(table(self.rows()))
-        d = cg.procs.build_procs(rows, {701: "/Users/x/p"}, [], rules, 10, [1.0, 1.0, 1.0], lambda f: "p", cg.rules.load_door())
+        d = cg.procs.build_procs(rows, {701: "/Users/x/p"}, [], rules, 10, [1.0, 1.0, 1.0], lambda f: "p", cg.rules.load_door(), CENSUS)
         for t in d["agents"][0]["top"]:
             if t["kind"] == "agent-runtime":
                 self.assertIsNone(t["gate_rule"])

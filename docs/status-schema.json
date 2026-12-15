@@ -719,14 +719,12 @@
         "on",
         "off"
       ],
-      "description": "Meter renice knob (meter set --renice). Lane D. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-      "x-pending": true
+      "description": "Meter renice knob (meter set --renice): on lowers hot agent processes that skip the door to nice 10."
     },
     "reniced_today": {
       "type": "integer",
       "minimum": 0,
-      "description": "Processes lowered to nice 10 today. Lane D. Frozen by lane 0 of 0.2.0; sent once its lane merges.",
-      "x-pending": true
+      "description": "Processes the meter lowered to nice 10 since local midnight."
     },
     "link": {
       "type": "object",

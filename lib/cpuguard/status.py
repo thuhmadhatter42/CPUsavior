@@ -2,7 +2,7 @@ import datetime
 import os
 import time
 
-from cpuguard import admission, cap, cleanup, history, home, knobs, lanes, log, machine, peers, say, slots, store, tally, usage
+from cpuguard import admission, cap, cleanup, history, home, knobs, lanes, log, machine, meter, peers, say, slots, store, tally, usage
 
 
 def inputs():
@@ -173,7 +173,12 @@ def peers_part(ctx):
             "link": {"enabled": link["enabled"], "default": link["default"], "cap_pct": link["cap_pct"]}}
 
 
-STATUS_PARTS = [machine_part, pool_part, ram_part, lanes_part, keeper_part, running_part, queue_part, peers_part]
+def meter_part(ctx):
+    cfg = dict(knobs.RENICE_DEFAULT, **ctx["config"].get("renice", {}))
+    return {"renice": cfg["mode"], "reniced_today": meter.today_count(meter.meter_of(ctx["state"]), ctx["now"])}
+
+
+STATUS_PARTS = [machine_part, pool_part, ram_part, lanes_part, keeper_part, running_part, queue_part, peers_part, meter_part]
 
 
 def snapshot():

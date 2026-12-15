@@ -103,3 +103,23 @@ def cap_arg(text):
     if not 1 <= n <= knobs.LINK_CAP_MAX:
         raise argparse.ArgumentTypeError("a percent from 1 to %d; Sofia never goes above %d%%" % (knobs.LINK_CAP_MAX, knobs.LINK_CAP_MAX))
     return int(n) if n == int(n) else n
+
+
+def renice_cores_arg(s):
+    try:
+        v = float(s)
+    except ValueError:
+        v = 0.0
+    if not 0 < v <= 64:
+        raise argparse.ArgumentTypeError("cores of CPU use, more than 0 and at most 64")
+    return v
+
+
+def renice_after_arg(s):
+    try:
+        v = int(s)
+    except ValueError:
+        v = -1
+    if not 0 <= v <= 86400:
+        raise argparse.ArgumentTypeError("seconds, 0 to 86400")
+    return v

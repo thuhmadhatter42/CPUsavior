@@ -180,15 +180,15 @@ class SchemaFreeze(GuardCase):
     def test_procs_schema_two_is_frozen_with_its_own_sample(self):
         schema, sample = doc("procs-schema.json"), doc("procs-sample-2.json")
         self.assertEqual(validate(sample, schema), [])
-        pending = set(k for k, v in schema["properties"].items() if v.get("x-pending"))
-        self.assertEqual(pending, {"schema", "classes", "system_top", "j_apps_top"})
-        self.assertEqual(set(sample) - set(doc("procs-sample.json")), pending)
+        self.assertEqual(set(k for k, v in schema["properties"].items() if v.get("x-pending")), set())
+        self.assertEqual(set(sample) - set(doc("procs-sample.json")), {"schema", "classes", "system_top", "j_apps_top"})
         agent = schema["properties"]["agents"]["items"]["properties"]
-        self.assertEqual(set(k for k, v in agent.items() if v.get("x-pending")), {"session", "outside_cores", "hot_since", "reniced"})
+        self.assertEqual(set(k for k, v in agent.items() if v.get("x-pending")), set())
+        self.assertEqual(set(sample["agents"][0]) - set(doc("procs-sample.json")["agents"][0]), {"session", "outside_cores", "hot_since", "reniced"})
         self.assertAlmostEqual(sum(sample["classes"].values()), sample["logical_cpus"], places=6)
 
     def test_the_status_frame_lists_its_parts_and_each_part_returns_its_keys(self):
-        self.assertEqual([p.__name__ for p in cg.status.STATUS_PARTS], ["machine_part", "pool_part", "ram_part", "lanes_part", "keeper_part", "running_part", "queue_part", "peers_part"])
+        self.assertEqual([p.__name__ for p in cg.status.STATUS_PARTS], ["machine_part", "pool_part", "ram_part", "lanes_part", "keeper_part", "running_part", "queue_part", "peers_part", "meter_part"])
         s = self.status()
         for key in ("version", "host", "cpu", "memory", "pool", "ceiling", "lanes", "running", "queue"):
             self.assertIn(key, s)

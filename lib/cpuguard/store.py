@@ -173,7 +173,7 @@ _STATE_OPTIONAL = {
     "backfill_strikes": _map_of(lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0),
     "keepers_lost": _object_of(day=_is_text, n=_is_count),
     "slot_leaks": _object_of(day=_is_text, n=_is_count),
-    "meter": _object_of(streaks=_map_of(_is_number), reniced=_list_of(lambda v: isinstance(v, dict))),
+    "meter": _object_of(streaks=_map_of(_is_number), reniced=_list_of(lambda v: isinstance(v, dict)), at=_nullable(_is_number), refused=_list_of(is_pid), day=lambda v: isinstance(v, str), count=lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0),
 }
 
 

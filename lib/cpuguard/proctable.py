@@ -1,5 +1,7 @@
 import ctypes
 import errno
+import glob
+import json
 import os
 import re
 import subprocess
@@ -95,7 +97,7 @@ def rusage(pid):
     raise errors.GuardError("process usage could not be read for pid %d: %s" % (pid, os.strerror(err)))
 
 
-_SHELLS = ("sh", "bash", "zsh", "dash", "ksh")
+SHELLS = ("sh", "bash", "zsh", "dash", "ksh")
 
 
 def _ps_parent(pid):
@@ -110,7 +112,7 @@ def default_holder():
     cur = pid
     for _ in range(3):
         ppid, comm = _ps_parent(cur)
-        if os.path.basename(comm).lstrip("-") not in _SHELLS:
+        if os.path.basename(comm).lstrip("-") not in SHELLS:
             break
         best = cur
         cur = ppid
@@ -219,3 +221,75 @@ def held_tree(rows, running):
         seen.add(p)
         stack.extend(kids.get(p, ()))
     return seen
+
+
+_RUNTIME_ARGS = re.compile(r"/claude/versions/|ClaudeCode\.app|modelcontextprotocol|chrome-devtools|(^|[\s/@-])mcp([@\s/.-]|$)|mcp-server|claude-in-chrome")
+
+
+def is_claude_binary(r):
+    exe = r["args"].split(" ", 1)[0]
+    if r["name"] == "claude" or os.path.basename(exe) == "claude" or "/claude/versions/" in exe:
+        return True
+    if r["name"] in ("node", "bun", "nodejs"):
+        words = r["args"].split()
+        return len(words) > 1 and os.path.basename(words[1]) == "claude"
+    return False
+
+
+def is_agent_row(r):
+    if "--chrome-native-host" in r["args"] or "--bg-pty-host" in r["args"]:
+        return False
+    return is_claude_binary(r)
+
+
+def is_runtime_row(r):
+    return is_claude_binary(r) or _RUNTIME_ARGS.search(r["args"]) is not None
+
+
+def cpu_times(pids):
+    if os.environ.get("CPU_GUARD_FAKE_PS"):
+        return {}
+    out = {}
+    for pid in pids:
+        used = rusage(pid)
+        if used is not None:
+            out[pid] = used["cpu_ns"] / 1e9
+    return out
+
+
+def parse_uids(text):
+    res = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            res[int(parts[0])] = int(parts[1])
+    return res
+
+
+def read_uids():
+    fake = os.environ.get("CPU_GUARD_FAKE_UIDS")
+    if fake:
+        with open(fake) as f:
+            return parse_uids(f.read())
+    return dict((pid, v["uid"]) for pid, v in table().items())
+
+
+def session_dirs():
+    fake = os.environ.get("CPU_GUARD_SESSION_DIRS")
+    if fake is not None:
+        return [d for d in fake.split(os.pathsep) if d]
+    return sorted(glob.glob(os.path.expanduser("~/.claude*/sessions")))
+
+
+def read_sessions(pids):
+    found = {}
+    for d in session_dirs():
+        for pid in pids:
+            try:
+                with open(os.path.join(d, "%d.json" % pid)) as f:
+                    sid = json.load(f)["sessionId"]
+            except (OSError, ValueError, KeyError):
+                continue
+            if isinstance(sid, str) and sid:
+                found[pid] = sid[:8]
+    return found

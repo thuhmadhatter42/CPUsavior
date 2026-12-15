@@ -28,17 +28,17 @@ class Surface(GuardCase):
 
     def test_help_exists_for_every_command_and_follows_board_talk(self):
         for args in ([], ["enter"], ["leave"], ["run"], ["status"], ["lane"], ["lane", "set"], ["lane", "rm"], ["pool"], ["pool", "set"], ["pool", "auto"], ["pool", "set-load"], ["pool", "set-memory"], ["pool", "set-start-fraction"], ["pool", "set-ceiling"], ["pool", "reserve"], ["adopt"],
-                     ["procs"], ["rule"], ["rule", "add"], ["rule", "ls"], ["rule", "rm"]):
+                     ["procs"], ["rule"], ["rule", "add"], ["rule", "ls"], ["rule", "rm"], ["meter"], ["meter", "tick"], ["meter", "set"]):
             r = self.cli(*(args + ["--help"]))
             self.assertEqual(r.returncode, 0, "%s: %s" % (args, r.stderr))
             low = r.stdout.lower()
             for w in BANNED:
                 self.assertNotIn(w, low, "%s help says %r" % (args, w))
         out = self.cli("--help").stdout
-        for sub in ("enter", "leave", "run", "status", "lane", "pool", "procs", "rule", "adopt"):
+        for sub in ("enter", "leave", "run", "status", "lane", "pool", "procs", "rule", "adopt", "meter"):
             self.assertIn(sub, out)
-        sub_lines = [l for l in out.splitlines() if re.match(r"^    (enter|leave|run|status|lane|pool|procs|rule|adopt|link) ", l)]
-        self.assertEqual(len(sub_lines), 10)
+        sub_lines = [l for l in out.splitlines() if re.match(r"^    (enter|leave|run|status|lane|pool|procs|rule|adopt|link|meter) ", l)]
+        self.assertEqual(len(sub_lines), 11)
         for l in sub_lines:
             self.assertLessEqual(len(l.split(None, 1)[1].strip()), 60, l)
 
@@ -326,7 +326,7 @@ class FailOpen(GuardCase):
                 os.rename(os.path.join(self.home, n), os.path.join(self.work, n + str(time.time())))
         with open(os.path.join(self.home, "config.json"), "w") as f:
             json.dump({"lanes": {"X": {"cores": 2}}}, f)
-        self.assertEqual(self.status()["lanes"][0], {"name": "X", "cores": 2, "priority": "normal", "door": "open", "mem_gb": None, "running": 0, "waiting": 0})
+        self.assertEqual(self.status()["lanes"][0], {"name": "X", "cores": 2, "priority": "normal", "door": "open", "mem_gb": None, "running": 0, "waiting": 0, "offload": "tests", "sofia": "auto"})
 
     def test_a_state_entry_missing_a_field_is_corrupt_never_counted_as_zero(self):
         live = self.holder().pid

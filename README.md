@@ -191,11 +191,12 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | files | store.py | `locked`, `atomic_write`, `default_config`, `default_state`, `_check_config`, `_check_state`, `load_config`, `load_state` | lock, atomic write, check, self-heal; every 0.2.0 field is checked when present and defaulted when absent |
 | machine | machine.py | `sysctl_int`, `logical_cpus`, `ram_gb`, `cpu_ticks`, `cpu_reading`, `cpu_busy`, `memory_reading`, `mem_avail_gb`, `vm_pages`, `load_avg`, `host_name` | the one CPU reading (host_statistics, 0.25 s window), the one pressure reading, the one available-RAM reading (host_statistics64: free + inactive + purgeable pages), the one libSystem handle |
 | knobs | knobs.py | `pool_size`, `auto_pool`, `busy_limit`, `memory_holds`, `gate_memory`, `start_fraction`, `ceiling_factor`, `mem_reserve_gb`, `backfill_mode` | pool, reserve, load gate, memory gate, start fraction, ceiling, RAM kept for J, backfill mode: the settings admission reads |
-| lanes | lanes.py | `lane_cfg`, `ensure_lane`, `lane_need`, `lane_mem`, `derive_lane`, `resolve_lane`, `clean_label` | a lane's settings and optional fields; the lane of a folder; a job's size from its lane |
+| lanes | lanes.py | `lane_cfg`, `ensure_lane`, `lane_need`, `lane_option`, `derive_lane`, `resolve_lane`, `clean_label` | a lane's settings and optional fields; the lane of a folder; a job's size from its lane |
 | admission | admission.py | `need`, `mem_need`, `charge`, `headroom`, `view`, `View`, `decide`, `settle`, `preview`, `blocked_by`, `line_head`, `wait_reasons`, `mem_needs`, `line_place`, `shadow`, `fits_beside`, `holds_head`, `backfill_pick`, `beside_notes`, `head_eta`, `first_fit_after`, `smooth_idle`, `smooth_mem`, `free_cores`, `ceiling`, `booked`, `paced` | who goes in next (the head, a job passed over a stalled head, or a backfill that cannot delay the head), why the rest wait, where a job stands |
 | history | history.py | `record`, `load`, `estimates`, `learned_mem`, `trim` | one line per finished job in `history.jsonl`; what a lane and kind usually take in time and RAM |
 | words | say.py | `n_cores`, `n_gb`, `wait_text`, `place_text`, `admit_text`, `fmt_dur`, `now_iso`, `tell` | every sentence people read: the one message, durations, stderr that cannot end the wait |
-| processes | proctable.py | `libproc`, `live_pids`, `table`, `rusage`, `default_holder`, `parse_ps`, `read_ps`, `read_cwds`, `held_tree` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers |
+| processes | proctable.py | `libproc`, `live_pids`, `table`, `rusage`, `default_holder`, `parse_ps`, `read_ps`, `read_cwds`, `read_uids`, `read_sessions`, `cpu_times`, `held_tree`, `is_agent_row`, `is_runtime_row` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers, uids, Claude session files, exact CPU time per pid (`proc_pid_rusage`) |
+| meter | meter.py | `read_rows`, `measure`, `classify`, `owners`, `tally`, `top_of`, `is_protected`, `tick`, `report`, `set_nice` | every process's CPU, named by who started it (in line, agent, Claude itself, J's apps, system, other); the one place that lowers a priority (nice 10, never a signal) |
 | use | usage.py | `job_cores_used`, `sample_job`, `measure` | the cores each running job really uses; its RAM footprint now and at peak |
 | reload | reload.py | `code_stamp`, `module_files`, `reexec`, `resume_argv`, `remember_argv` | a waiter moves onto newly installed code (entry, release pointer or any module file) with its ticket and place |
 | slots | slots.py | `acquire`, `running_entry`, `drop_ticket`, `patch_remote`, `reap`, `caps_env` (with the jobserver exports), `install_signal_raiser` | wait in line, admit or route, release, clear dead holders |
@@ -208,7 +209,7 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | counters | tally.py | `today`, `bump` | per-day counters in state (`keepers_lost`, `slot_leaks`) |
 | grants | grants.py | `grant_flags`, `version_of`, `locate` | how the grant reaches make, ninja, swift, xcodebuild, cargo, cmake: one table for the door and for `run` |
 | view | status.py | `snapshot`, `STATUS_PARTS`, `RUNNING_FIELDS`, `QUEUE_FIELDS`, `render` | status JSON (cpu, reserve, real use per job and for the Mac) and text |
-| agents | procs.py | `build_procs`, `collect_procs`, `classify_proc`, `is_agent_row`, `is_runtime_row` | every process linked to the agent that started it |
+| agents | procs.py | `build_procs`, `collect_procs`, `classify_proc` | every process linked to the agent that started it (schema 2: session, outside cores, hot since, lowered; classes; system and J's apps tops) |
 | rules | rules.py | `load_door`, `config_rules`, `door_path` | the door's classifier, loaded once; the custom rules |
 | link | peers.py | `refresh`, `read`, `parse`, `trash_megabytes` | read a linked Mac (probe + its `status --json`) into `peers/<name>.json`, single flight, 15 s TTL |
 | link | qualify.py | `job_reason`, `peer_reason`, `classify` | which jobs may go (tests by default; never Xcode, signing, arm64), and whether this peer can take this one |
@@ -218,7 +219,7 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | link | cleanup.py | `clean`, `retry`, `pending`, `add` | trash the remote temp folder and verify; a failed one is queued and retried by `link refresh` |
 | link | transport.py | `ssh_capture`, `ssh_stream`, `push`, `pull`, `interrupt` | the one place ssh and rsync run (env `CPU_GUARD_SSH`, `CPU_GUARD_RSYNC` for tests); the exit-code sentinel |
 | link | tree.py | `root_of`, `files`, `size_bytes` | the git tree a job copies |
-| commands | cmd/*.py | `add`, `run` in `enter`, `leave`, `run`, `status`, `lane`, `pool`, `adopt`, `procs`, `rule`, `keep` (hidden), `link` | one command each: its parser and its run; `cmd/jobargs`, `cmd/argtypes` hold the shared flags and types |
+| commands | cmd/*.py | `add`, `run` in `enter`, `leave`, `run`, `status`, `lane`, `pool`, `adopt`, `procs`, `rule`, `keep` (hidden), `link`, `meter` | one command each: its parser and its run; `cmd/jobargs`, `cmd/argtypes` hold the shared flags and types |
 | routing | main.py | `COMMANDS`, `build_parser`, `main` | args -> command; imports every module so one process never mixes two versions |
 | door | hooks/cpu-guard-door.py | `classify`, `shell_c_text`, `build_edits`, `gated_command`, `size_flags` | gate heavy commands (also inside `sh -c`); the deny text and the gated command it hands back |
 
@@ -246,6 +247,8 @@ cpu-guard link set-default on|off                                 do eligible jo
 cpu-guard link set-cap N                                          hard cap, 1-75 percent of her cores and RAM, her own work counted (default 75)
 cpu-guard adopt PID --lane L [--label T]                          count a running process against the pool
 cpu-guard procs [--json]                                          every process linked to the agent that started it
+cpu-guard meter tick [--json] [--dry-run]                         sample the Mac, name the users, lower hot agent processes
+cpu-guard meter set [--renice on|off] [--cores X] [--after S]     the renice knob (default on, 0.8 cores, 60 s)
 cpu-guard rule add --comm NAME | --match GLOB [--label T]         gate one more command
 cpu-guard rule ls [--json]  |  rule rm ID
 cpu-guard --help | --version
@@ -264,6 +267,26 @@ biggest processes that belong to no agent. Schema: `docs/procs-schema.json` (sam
 It takes about 0.2 s. On any failure it still exits 0 and prints `{"error": "..."}` and logs the cause, so a
 poller never crashes. The app suggests gating a runaway group with `rule add --comm <name>` (never a `kind`
 `agent-runtime` group: Claude Code itself); nothing is gated until J says so.
+
+### meter: who uses the whole Mac, and the renice pass
+
+`meter tick` is the one actor (the app calls it every 10 s; with no app nothing is lowered). It samples every
+process twice 0.5 s apart: J's own by exact CPU-time deltas (`proc_pid_rusage`), other users' (root,
+`_spotlight`) by `ps` %cpu, flagged `approx` (libproc refuses them without sudo). Classes, first match:
+`in_line` (inside an admitted job), `agent_runtime` (Claude Code and its MCP servers), `agents_outside` (a `claude`
+process is an ancestor; attributed by `procs` to that session id and folder), `j_apps` (J's uid, inside a `.app`
+or a shell J started), `system` (another uid, or under `/System`, `/usr/libexec`, `/usr/sbin`, `/Library/Apple`),
+`other`. `procs --json` schema 2 sends them as `classes` (cores, summing to the logical CPUs; scaled down when approximate
+readings overshoot, `idle` never negative), plus `system_top`, `j_apps_top`, and per agent `session`, `outside_cores`,
+`hot_since`, `reniced`; `status --json` sends `renice` and `reniced_today`.
+
+Renice: on by default. A process of class `agents_outside`, J's uid, at or above `cores` (0.8) on every tick for `after`
+seconds (60) gets `setpriority(2, pid, 10)`, once. Never a signal, never `taskpolicy`, never background QoS, never sudo.
+Protected whatever the class: anything with no `claude` ancestor, a job inside the door, the guard's own waiters and
+`cpu-guard` processes, Pro Tools, Avid, `coreaudiod`, `WindowServer`, `Finder`, `Dock`, or a child of one. A pid that
+exits is skipped; EPERM is logged once and never retried. A priority cannot be raised back without root, so every renice
+is logged and listed. `--dry-run` reads and reports `would_lower`, writes and lowers nothing. State: `state.meter`
+(`streaks` since-times, `reniced`, `refused`, `at`, `day`, `count`); a gap over 35 s between ticks restarts every streak.
 
 ### rule: gate more than the built-in list
 
