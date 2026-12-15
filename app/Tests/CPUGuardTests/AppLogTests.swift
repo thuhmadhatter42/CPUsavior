@@ -1,5 +1,5 @@
 import XCTest
-@testable import CPUGuard   // CHANGE: the app's module name
+@testable import CPUGuard
 
 final class AppLogTests: XCTestCase {
     private var dir: URL!
@@ -18,7 +18,6 @@ final class AppLogTests: XCTestCase {
         log.error("export", "could not write /tmp/x: disk full")
         let line = text(log)
         XCTAssertTrue(line.contains(" ERROR [export] could not write /tmp/x: disk full\n"), line)
-        // local time with an offset, never a bare Z-less stamp: 2026-11-18T20:52:01.123-08:00
         XCTAssertNotNil(line.range(of: #"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}([+-]\d\d:\d\d|Z) "#, options: .regularExpression), line)
     }
 

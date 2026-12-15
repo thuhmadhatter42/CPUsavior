@@ -268,7 +268,6 @@ final class AccentPanel: NSObject {
     }
 }
 
-
 private struct AccentKey: EnvironmentKey {
     static let defaultValue: Accent = .house
 }
@@ -303,7 +302,6 @@ struct AccentRoot: ViewModifier {
 extension View {
     func accentRoot() -> some View { modifier(AccentRoot()) }
 }
-
 
 struct AccentPickerRow: View {
     @ObservedObject private var settings = AccentSettings.shared

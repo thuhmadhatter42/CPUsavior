@@ -1,35 +1,17 @@
 import Foundation
 
-/// The ONE file of per-app values. Every house-kit module reads its app-specific values from here,
-/// so pasting a module never means hunting for strings inside it.
-/// Copy this file into the app, then change every line marked CHANGE.
 enum House {
-    /// The app's name as the menus and sheets print it.                                   CHANGE
     static let appName = "CPU Savior"
-    /// The bundle identifier (also the OSLog subsystem and the UserDefaults domain).     CHANGE
     static let bundleID = "com.jshriver.cpusavior"
-    /// Where a Report goes. One constant, two legal values:                               CHANGE
-    ///   an app other people use  -> "contact@fourletterrecords.com"
-    ///   an internal app (J only) -> "js-claude@agentmail.to"
     static let reportTo = "js-claude@agentmail.to"
-    /// The folder name under ~/Library/Logs (and the log file's stem, lower-cased).      CHANGE if not appName
     static let logFolder = appName
-    /// Environment variable that points the log somewhere else (tests, a second copy).   CHANGE
     static let logDirEnv = "CPU_GUARD_APP_LOG_DIR"
-    /// CPU SAVIOR (the CLI keeps its name, cpu-guard): the one writer of ~/.cpu-guard/ is this CLI. The app only runs it
-    /// (status --json, procs --json, lane set, pool set|auto, rule add).
-    /// Override for tests and a fake: env CPU_GUARD_CLI, or `defaults write com.jshriver.cpusavior cliPath <path>`.
     static let cliDefault = "~/.claude/scripts/cpu-guard"
     static let cliEnv = "CPU_GUARD_CLI"
-    /// How often the popover and the status item re-read `cpu-guard status --json` (J's spec: every 2 s).
     static let pollSeconds: TimeInterval = 2
-    /// How often the Agents section re-reads `cpu-guard procs --json` (plan §9 brief: every 3 s; the CLI's read is < 300 ms).
     static let procsPollSeconds: TimeInterval = 3
-    /// Who made it, on the About panel.
     static let maker = "Four Letter Records"
 
-    /// The version on screen: Info.plist (a built app), else the bundled VERSION file, else "0.0.0".
-    /// The build writes VERSION into Info.plist; nothing else in the app carries a version string.
     static var version: String { version(in: .main) }
 
     static func version(in bundle: Bundle) -> String {
@@ -42,8 +24,6 @@ enum House {
         return "0.0.0"
     }
 
-    /// The values above that are still placeholders. Doctor and ConfigTests fail on any.
-    /// (The placeholder words are built from two halves so a search-and-replace over this file cannot break the check.)
     static var unfilled: [String] {
         let name = "APP" + "_NAME", id = "BUNDLE" + "_ID"
         var out: [String] = []

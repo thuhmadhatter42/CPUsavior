@@ -1,6 +1,5 @@
 import Foundation
 
-
 struct GuardStatus: Decodable, Equatable {
     var version: String = ""
     var host: String = ""

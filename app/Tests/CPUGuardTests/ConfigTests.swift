@@ -1,5 +1,5 @@
 import XCTest
-@testable import CPUGuard   // CHANGE: the app's module name
+@testable import CPUGuard
 
 final class ConfigTests: XCTestCase {
     func testNoPlaceholderLeft() {

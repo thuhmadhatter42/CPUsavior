@@ -1,19 +1,9 @@
 import AppKit
 import SwiftUI
 
-// REPORT: one button on screen + Help > Send Report…, one sheet with a text box, one email with the logs
-// attached. Generalised from Artemis (app/src/shell/shell.m "THE ONE DOOR TO THE REPORT SHEET", the report
-// section around art_shell_report_folder_write / artShellRealReportDeliver).
-//   Send                 -> the macOS Mail compose sheet, addressed to House.reportTo, logs attached
-//   no Mail on this Mac  -> the same report as a folder on the Desktop + a mailto: asking to attach it
-//   Save Log to Desktop  -> the folder only
-// The destination is ONE constant: House.reportTo (HouseConfig.swift).
-
 enum HouseReport {
-    /// Attached logs stop at this many bytes (Mail refuses large messages); this launch's log always goes.
     static let logCapBytes: UInt64 = 15 * 1024 * 1024
 
-    /// What a delivery did, for the log and the sheet.
     enum Outcome: Equatable {
         case composed(logs: Int)
         case savedToDesktop(folder: URL, problems: Int)
@@ -25,7 +15,6 @@ enum HouseReport {
         "\(House.appName) \(version) report"
     }
 
-    /// The email body: the user's words first, then what a reader needs to place the report.
     static func body(text: String, version: String = House.version,
                      macOS: String = ProcessInfo.processInfo.operatingSystemVersionString,
                      extra: [String] = [], when: Date = Date()) -> String {
@@ -33,14 +22,11 @@ enum HouseReport {
         f.dateStyle = .medium; f.timeStyle = .medium
         let said = text.trimmingCharacters(in: .whitespacesAndNewlines)
         var lines = [said.isEmpty ? "(no description given)" : said, "", "\(House.appName) \(version)", "macOS \(macOS)"]
-        lines += extra                        // app facts worth having in every report (interface, sample rate, ...)
+        lines += extra
         lines.append(f.string(from: when))
         return lines.joined(separator: "\n") + "\n"
     }
 
-    /// Which logs ride along: the newest (this launch's) always, then the rest newest-first while they fit the cap.
-    /// `sizes` = path -> bytes, `newestFirst` = the order to consider them in. Returns the chosen paths and how
-    /// many were left out.
     static func logSelection(_ newestFirst: [URL], sizes: [URL: UInt64], cap: UInt64 = logCapBytes) -> (chosen: [URL], leftOut: Int) {
         var chosen: [URL] = [], total: UInt64 = 0, leftOut = 0
         for (i, url) in newestFirst.enumerated() {
@@ -50,7 +36,6 @@ enum HouseReport {
         return (chosen, leftOut)
     }
 
-    /// The app's log files with their sizes, newest first (AppLog.logFiles: live file, then .1, .2, .3).
     static func currentLogs(_ log: AppLog = .shared) -> (urls: [URL], sizes: [URL: UInt64]) {
         var sizes: [URL: UInt64] = [:]
         let urls = log.logFiles()
@@ -61,9 +46,6 @@ enum HouseReport {
         return (urls, sizes)
     }
 
-    /// THE FOLDER: "<App> report <yyyy-MM-dd HH-mm-ss>" under `parent` (nil = the Desktop, else the home folder),
-    /// holding report.txt and a copy of each chosen log. EVERY write and copy is checked: each failure is logged,
-    /// returned in `problems`, and written into the folder as "NOT SAVED - read me.txt". nil = it could not be made.
     static func writeFolder(body: String, logs: [URL], parent: URL? = nil, now: Date = Date()) -> (folder: URL?, problems: [String]) {
         let fm = FileManager.default
         let stamp = DateFormatter()
@@ -92,11 +74,8 @@ enum HouseReport {
         return (folder, bad)
     }
 
-    /// THE SEAM. Every side effect (Mail, Finder, the Desktop) is behind this, so a test swaps it and nothing
-    /// real happens. Arguments: subject, body, log URLs, toDesktop.
     @MainActor static var deliver: (String, String, [URL], Bool) -> Outcome = realDeliver
 
-    /// The one entry: the sheet's Send and Save Log to Desktop both come here.
     @MainActor @discardableResult
     static func send(text: String, toDesktop: Bool, extra: [String] = []) -> Outcome {
         let (urls, sizes) = currentLogs()
@@ -120,7 +99,6 @@ enum HouseReport {
             let (folder, bad) = writeFolder(body: body, logs: logs)
             guard let folder else { return nil }
             let note = folder.appendingPathComponent("NOT SAVED - read me.txt")
-            // the reveal selects the note about anything missing, so the reveal itself says so
             NSWorkspace.shared.activateFileViewerSelecting([!bad.isEmpty && FileManager.default.fileExists(atPath: note.path) ? note : folder])
             return (folder, bad.count)
         }
@@ -146,20 +124,16 @@ enum HouseReport {
     }
 }
 
-/// Opens the sheet from anywhere (the on-screen button, the Help menu).
 @MainActor
 final class ReportCenter: ObservableObject {
     static let shared = ReportCenter()
     @Published var showing = false
-    /// What the user has typed; kept while the sheet is closed so a slip of the hand loses nothing.
     @Published var draft = ""
     func open() { showing = true }
 }
 
-/// The sheet: a headline, one line, the text box, three buttons.
 struct ReportSheet: View {
     @ObservedObject var center: ReportCenter
-    /// App facts for every report ("Interface: Apollo x8", "Sample rate: 48000 Hz"). Optional.
     var extra: () -> [String] = { [] }
     @Environment(\.accent) private var theme
 
@@ -191,13 +165,12 @@ struct ReportSheet: View {
 
     func finish(toDesktop: Bool) {
         let outcome = HouseReport.send(text: center.draft, toDesktop: toDesktop, extra: extra())
-        if case .failed = outcome { return }          // the sheet stays with the words in it; the log says why
+        if case .failed = outcome { return }
         center.draft = ""
         center.showing = false
     }
 }
 
-/// The on-screen button. Put one where the user's eye already is (a header, a footer).
 struct ReportButton: View {
     var body: some View {
         Button("Report") { ReportCenter.shared.open() }
@@ -206,7 +179,6 @@ struct ReportButton: View {
     }
 }
 
-/// Help > Send Report… (added after the Help menu's own items).
 struct ReportCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .help) {
@@ -216,7 +188,6 @@ struct ReportCommands: Commands {
 }
 
 extension View {
-    /// Put this on the main window's root view: the Report sheet is its sheet.
     func reportSheet(extra: @escaping () -> [String] = { [] }) -> some View { modifier(ReportSheetModifier(extra: extra)) }
 }
 

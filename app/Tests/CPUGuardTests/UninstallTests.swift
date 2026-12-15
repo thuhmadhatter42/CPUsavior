@@ -1,17 +1,13 @@
 import SwiftUI
 import XCTest
-@testable import CPUGuard   // CHANGE: the app's module name
+@testable import CPUGuard
 
-/// Runs the REAL uninstall.sh, but only ever against a fixture tree in a temp folder (--root / --home).
-/// The script comes from the test bundle's resources (the app target bundles the same file).
 final class UninstallTests: XCTestCase {
     private var root: URL!
     private var home: URL!
     private var manifest: URL!
     private var realRunner: ((URL, [String], Bool) -> (Int32, String))!
 
-    /// uninstall.sh as the tests find it: UNINSTALL_SH (set by a runner), else the test bundle's resource, else the
-    /// copy in the source tree (walking up from this file: Resources/, uninstall/, scripts/).
     private func script() throws -> URL {
         let fm = FileManager.default
         if let p = ProcessInfo.processInfo.environment["UNINSTALL_SH"], !p.isEmpty { return URL(fileURLWithPath: p) }
@@ -63,7 +59,6 @@ final class UninstallTests: XCTestCase {
         XCTAssertFalse(HouseUninstall.arguments(keepSettings: false, manifest: m, home: "/Users/j", user: "j").contains("--keep-data"))
     }
 
-    /// The admin run hands every argument to AppleScript as argv; no path is ever written into AppleScript source.
     func testAdminArgvNeverSplicesAPathIntoTheScriptSource() throws {
         let evil = URL(fileURLWithPath: "/Apps/My \"App\"; rm -rf ~/uninstall.sh")
         let argv = HouseUninstall.adminArgv(script: evil, args: ["--home", "/Users/a b"])
@@ -101,7 +96,6 @@ final class UninstallTests: XCTestCase {
         XCTAssertFalse(exists("Users/u/Library/Logs/Fixture"), "logs are not settings")
     }
 
-    /// Something the user cannot move -> the run is handed to the admin path (here a stub: no password box in a test).
     func testSomethingOutsideTheUsersReachIsRunAsAdmin() throws {
         let s = try script()
         let apps = root.appendingPathComponent("Applications")
@@ -156,7 +150,6 @@ final class UninstallTests: XCTestCase {
         render(UninstallSheet(center: c))
     }
 
-    /// Lay the view out in an off-screen hosting view (no window): its body really runs.
     @MainActor private func render<V: View>(_ view: V) {
         let host = NSHostingView(rootView: view.accentRoot())
         host.frame = NSRect(x: 0, y: 0, width: 600, height: 600)

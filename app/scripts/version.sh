@@ -1,18 +1,4 @@
 #!/bin/sh
-# version.sh: the ONE version of a project. J's rule (global CLAUDE.md §5):
-#   - one VERSION file per project; every build reads it; nothing else carries a version string
-#   - 0.x.y until the first real ship = 1.0.0
-#   - every SHIP bumps the last number by one (not every edit); the middle or first number only when J says
-#   - tag = <PROJECT>-<version>; a shipped version is never re-used or overwritten
-#
-#   version.sh show                      print the version (fails if VERSION is missing or not N.N.N)
-#   version.sh bump                      last number + 1, written back to VERSION
-#   version.sh tag <PROJECT>             git tag <PROJECT>-<version> (refused if the tag exists)
-#   version.sh plist <Info.plist>        write it into CFBundleShortVersionString (CFBundleVersion = commit count)
-#   version.sh web <house-config.js>     write it into the web config's  version: '...'  line
-#   version.sh cli <cpu-guard-file>      write it into the CLI's  __version__ = "..."  line (so VERSION drives the CLI too)
-#   --file FILE                          the VERSION file (default: VERSION in the current folder)
-# Exit 0 = done, 2 = bad arguments or a bad VERSION, 1 = the step failed.
 set -eu
 FILE=VERSION
 [ "${1:-}" = "--file" ] && { FILE=${2:?--file needs a path}; shift 2; }

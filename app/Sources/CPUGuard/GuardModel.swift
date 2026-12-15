@@ -97,7 +97,6 @@ final class GuardModel: ObservableObject {
     var poolRange: ClosedRange<Int> { 1...max(physicalCores, status?.pool ?? 1, 1) }
     func coresRange() -> ClosedRange<Int> { 1...max(pool, 1) }
 
-
     func setCores(_ lane: String, _ n: Int) { pendingCores[lane] = n; send(.laneCores(lane, n)) }
     func setPriority(_ lane: String, _ p: GuardStatus.Priority) { pendingPriority[lane] = p; send(.lanePriority(lane, p)) }
     func setDoor(_ lane: String, open: Bool) { pendingDoor[lane] = open; send(.laneDoor(lane, open: open)) }

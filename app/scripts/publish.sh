@@ -36,7 +36,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# release.conf owns APP_NAME, TAG_PREFIX, GITHUB_REPO, SPARKLE_ACCOUNT, SPARKLE_PUBLIC_KEY
 # shellcheck disable=SC1091
 . "$HERE/release.conf"
 for v in APP_NAME TAG_PREFIX GITHUB_REPO SPARKLE_ACCOUNT SPARKLE_PUBLIC_KEY; do
@@ -56,7 +55,6 @@ DONE=""; CUR=""; NOTES=()
 trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "FAILED (exit $rc). Public steps completed:${DONE:- none}. Stopped during: ${CUR:-the checks, the appcast, or the final check (no public step in progress)}. Log: $LOG"; fi' EXIT
 fail() { echo "FAIL: $1"; exit 1; }
 ok() { echo "ok: $1"; }
-# a git-state refusal: real run stops, dry run notes it and goes on
 gitfail() { if [ "$DRY" = 1 ]; then NOTES+=("$1"); echo "DRY-RUN NOTE (a real run refuses): $1"; else fail "$1"; fi; }
 pub() { CUR=$1; shift; "$@"; DONE="$DONE [$CUR]"; echo "step done: $CUR"; CUR=""; }
 
@@ -75,7 +73,6 @@ echo "== phase 1: checks (read-only)"
 [ -f "$PKG" ] || fail "no package at $PKG: run app/build-pkg.sh"
 ok "package: $PKG"
 
-# --- the git state
 [ -z "$(git -C "$REPO" status --porcelain)" ] || gitfail "the tree has uncommitted or untracked files; commit them, then rebuild the package"
 HEAD_SHA="$(git -C "$REPO" rev-parse HEAD)" || fail "git rev-parse HEAD failed"
 if TAG_SHA="$(git -C "$REPO" rev-parse -q --verify "refs/tags/$TAG^{commit}" 2>/dev/null)"; then
@@ -90,7 +87,6 @@ elif [ "$REMOTE_SHA" != "$HEAD_SHA" ]; then gitfail "origin's tag $TAG is at $RE
 [ "${#NOTES[@]}" -gt 0 ] || ok "tree clean, HEAD = tag $TAG = origin's tag ($HEAD_SHA)"
 BUILD_NO="$(git -C "$REPO" rev-list --count HEAD)" || fail "git rev-list --count failed"
 
-# --- the app inside the package
 rm -rf "$WORK"; mkdir -p "$WORK"
 pkgutil --expand-full "$PKG" "$WORK/expanded" >"$WORK/expand.log" 2>&1 || fail "pkgutil --expand-full failed on $PKG (see $WORK/expand.log)"
 APP="$(find "$WORK/expanded" -type d -name "$APP_NAME.app" -path '*Payload/Applications/*' -prune | head -1)"
@@ -107,7 +103,7 @@ MIN_OS="$(pl LSMinimumSystemVersion)"; [ -n "$MIN_OS" ] || fail "the app has no 
 ok "the app in the package: $V, build $APP_BUILD (this commit), feed and public key as release.conf says"
 ASSET_BOM="$(find "$WORK/expanded" -name Bom | head -1)"
 [ -n "$ASSET_BOM" ] || fail "no Bom in the expanded package"
-AU="$(lsbom -p MUGf "$ASSET_BOM" | grep -E 'Sparkle\.framework/Versions/[^/]+/Autoupdate$' | head -1 || true)"   # mode, owner, group, path
+AU="$(lsbom -p MUGf "$ASSET_BOM" | grep -E 'Sparkle\.framework/Versions/[^/]+/Autoupdate$' | head -1 || true)"
 [ -n "$AU" ] || fail "the package holds no Sparkle.framework/Versions/*/Autoupdate"
 [ "$(printf '%s' "$AU" | cut -f2)" = root ] || fail "Sparkle's Autoupdate would not be owned by root after installing the package ($(printf '%s' "$AU" | cut -f2- | tr '\t' ' ')): Sparkle refuses a .pkg update for an unsigned app then"
 ok "Autoupdate is root-owned in the package"
@@ -125,13 +121,11 @@ PYEOF
 case "$NOTES_HTML" in *']]>'*) fail "the $V What's New text contains ']]>'" ;; esac
 ok "What's New $V found"
 
-# --- the signing key
 [ -x "$SPARKLE_BIN/sign_update" ] && [ -x "$SPARKLE_BIN/generate_keys" ] || fail "no sign_update / generate_keys in $SPARKLE_BIN (build the app once so SwiftPM fetches Sparkle, or set SPARKLE_BIN)"
 KEYCHAIN_PUB="$("$SPARKLE_BIN/generate_keys" --account "$SPARKLE_ACCOUNT" -p 2>&1)" || fail "could not read the public key of keychain account '$SPARKLE_ACCOUNT': $KEYCHAIN_PUB"
 [ "$KEYCHAIN_PUB" = "$SPARKLE_PUBLIC_KEY" ] || fail "the keychain account '$SPARKLE_ACCOUNT' holds public key '$KEYCHAIN_PUB', the app embeds '$SPARKLE_PUBLIC_KEY': updates signed now would never validate"
 ok "keychain account '$SPARKLE_ACCOUNT' is the key the app embeds"
 
-# --- GitHub's view of the release (a read)
 GH_JSON=""
 if GH_JSON="$(gh release view "$TAG" -R "$GITHUB_REPO" --json assets,isDraft 2>&1)"; then
   GH_EXISTS=1
@@ -139,7 +133,6 @@ else
   case "$GH_JSON" in *"release not found"*) GH_EXISTS=0 ;; *) fail "could not ask GitHub about release $TAG: $GH_JSON" ;; esac
 fi
 
-# --- stage the one installer under a space-free name, and sign it
 cp -p "$PKG" "$WORK/$ASSET" && cmp -s "$PKG" "$WORK/$ASSET" || fail "could not stage $ASSET"
 PKG_SIZE="$(stat -f%z "$WORK/$ASSET")"
 PKG_SHA="$(shasum -a 256 "$WORK/$ASSET" | awk '{print $1}')"
@@ -199,7 +192,6 @@ if [ "$GH_EXISTS" = 0 ]; then
   echo "== phase 3: publish (public)"
   pub "draft release $TAG" gh release create "$TAG" -R "$GITHUB_REPO" --draft --verify-tag --title "$APP_NAME $V" \
       --notes "$APP_NAME $V. Installed copies update through Check for Updates." "$WORK/$ASSET" "$WORK/appcast.xml"
-  # GitHub keeps names with spaces only by renaming them: the names, sizes and digests must be exactly ours
   CHECK="$(gh release view "$TAG" -R "$GITHUB_REPO" --json assets)" || fail "could not read the draft release back"
   if ! GH_J="$CHECK" ASSET="$ASSET" SIZE="$PKG_SIZE" SHA="$PKG_SHA" AC_SIZE="$(stat -f%z "$WORK/appcast.xml")" python3 -I -c '
 import json, os, sys
@@ -216,7 +208,7 @@ for n, (size, dig) in want.items():
 fi
 
 echo "== phase 4: final check (what an installed copy sees)"
-try_get() { # <command...>: up to 5 tries (GitHub's "latest" can lag a few seconds); prints the output, or the last error with return 1
+try_get() {
   local i out
   for i in 1 2 3 4 5; do
     if out="$("$@" 2>&1)"; then printf '%s' "$out"; return 0; fi
@@ -230,7 +222,7 @@ grep -qF "url=\"$ENCL_URL\"" <<<"$FEED_XML" || fail "the feed $FEED_URL does not
 ok "the feed names $V and points at $ENCL_URL"
 for u in "$ENCL_URL" "$FEED_URL"; do
   CODE=""
-  for i in 1 2 3 4 5; do   # a just-published release can answer 404 for a few seconds
+  for i in 1 2 3 4 5; do
     CODE="$(curl -sIL -o /dev/null -w '%{http_code}' "$u")" || CODE="curl failed"
     [ "$CODE" = 200 ] && break
     sleep "${PUBLISH_RETRY_SLEEP:-3}"

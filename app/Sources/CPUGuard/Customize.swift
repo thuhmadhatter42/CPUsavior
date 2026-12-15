@@ -2,7 +2,6 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
-
 struct CustomizeField: Identifiable, Hashable, Sendable {
     let id: String
     let label: String
@@ -137,7 +136,6 @@ enum CustomizeError: Error, CustomStringConvertible, Equatable {
     var description: String { switch self { case .refused(let s), .server(let s): return s } }
 }
 
-
 protocol CustomizeBackend: Sendable {
     func load(_ view: String) async throws -> CustomizeEntry
     func save(_ view: String, _ change: CustomizeChange) async throws -> CustomizeEntry
@@ -199,7 +197,6 @@ struct ServerCustomizeBackend: CustomizeBackend {
         return .decode(o)
     }
 }
-
 
 @MainActor
 final class CustomizeStore: ObservableObject, Identifiable {
@@ -318,7 +315,6 @@ final class CustomizeCenter: ObservableObject {
     func close() { openArea = nil }
     func refreshAll() async { for s in stores { await s.refresh() } }
 }
-
 
 struct CustomizeSheet: View {
     @ObservedObject var center: CustomizeCenter

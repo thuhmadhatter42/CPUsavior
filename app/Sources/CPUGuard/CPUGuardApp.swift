@@ -73,7 +73,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
 
     init(model: GuardModel) { self.model = model }
 
-
     func install() {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let b = item.button {
@@ -117,7 +116,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         if item.length != w { item.length = w }
     }
 
-
     @objc private func clicked(_ sender: NSStatusBarButton) {
         let e = NSApp.currentEvent
         if e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true {
@@ -146,7 +144,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         let m = buildMenu()
         m.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
-
 
     private func mi(_ title: String, _ action: Selector, qk: String? = nil, own: Bool = true) -> NSMenuItem {
         let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -248,7 +245,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         if let m = NSApp.mainMenu { QuickKeys.shared.apply(to: m) }
     }
 
-
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let c = ConnectModel.shared
         switch item.action {
@@ -258,7 +254,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         default: return true
         }
     }
-
 
     @objc func refreshNow() { model.refresh() }
     @objc func about() { popover.performClose(nil); HouseAbout.show() }
@@ -331,7 +326,6 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         w.setFrameOrigin(NSPoint(x: v.midX - f.width / 2, y: v.midY - f.height / 2 + v.height * 0.1))
     }
 
-
     private func buildHouseWindow() {
         let root = HouseHost(model: model)
             .accentRoot()
@@ -378,11 +372,9 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
         }.store(in: &bag)
     }
 
-
     nonisolated func popoverDidClose(_ notification: Notification) {
         Task { @MainActor in RingClock.shared.live = false }
     }
-
 
     static func doctorChecks() -> [DoctorCheck] {
         [

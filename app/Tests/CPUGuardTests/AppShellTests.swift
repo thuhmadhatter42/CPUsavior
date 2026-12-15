@@ -3,22 +3,18 @@ import SwiftUI
 import XCTest
 @testable import CPUGuard
 
-/// The AppKit shell: menus take every chord from Quick Keys and decide enabled state in one place; the house window
-/// goes away when its last sheet has ended; the status item follows the label's own width. No status item is
-/// created here and no window is ever on screen (the test window sits far off every display, never key).
 @MainActor
 final class AppShellTests: XCTestCase {
     private func items(_ m: NSMenu) -> [NSMenuItem] { m.items.flatMap { [$0] + ($0.submenu.map(items) ?? []) } }
     private func controller() -> StatusController {
-        _ = NSApplication.shared                                      // the app menu sets NSApp.windowsMenu / helpMenu
+        _ = NSApplication.shared
         return StatusController(model: GuardModel(cli: GuardCLI(path: "/nonexistent/cpu-guard")))
     }
 
-    /// Every chord in both menus comes from a Quick Keys row (identifier qk.<id>); none is a literal.
     func testEveryMenuChordIsAQuickKeysRow() {
         let c = controller()
         let appMenu = c.buildMainMenu()
-        QuickKeys.shared.apply(to: appMenu)                    // what install() does after building it
+        QuickKeys.shared.apply(to: appMenu)
         let all = items(appMenu) + items(c.buildMenu())
         let ids = Set(QuickKeys.shared.rows.map(\.id))
         for i in all where !i.isSeparatorItem && i.submenu == nil {
@@ -36,8 +32,6 @@ final class AppShellTests: XCTestCase {
         }
     }
 
-    /// Both menus ask validateMenuItem: the app menu's Check for Updates was always enabled (auto-enable ignored the
-    /// isEnabled the status menu set). Tests have no updater, so it must read disabled in both.
     func testBothMenusEnableTheSameWay() {
         let c = controller()
         for m in [c.buildMainMenu(), c.buildMenu()] {
@@ -49,8 +43,6 @@ final class AppShellTests: XCTestCase {
             XCTAssertEqual(log?.isEnabled, false)
         }
     }
-
-    // MARK: the house window
 
     private func offscreenWindow() -> NSWindow {
         let w = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 200, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -64,8 +56,6 @@ final class AppShellTests: XCTestCase {
         while Date() < end && !until() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     }
 
-    /// The flag drops before the sheet has ended; the window must still go once it has, however long that takes.
-    /// (The old 0.35 s nudge looked once, found the sheet still attached, and left the window up for good.)
     func testTheWindowGoesWhenTheLastSheetHasEndedHoweverLate() {
         let w = offscreenWindow()
         defer { w.orderOut(nil) }
@@ -98,8 +88,6 @@ final class AppShellTests: XCTestCase {
         XCTAssertFalse(w.isVisible, "nothing on it: gone at once")
     }
 
-    // MARK: the status label's width
-
     final class Text: ObservableObject { @Published var s = "6/8" }
 
     func testTheLabelSaysWhenItsWidthChanged() {
@@ -110,9 +98,9 @@ final class AppShellTests: XCTestCase {
         host.sizeChanged = { calls += 1 }
         let w = offscreenWindow()
         defer { w.orderOut(nil) }
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 22))      // the status button's place
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 22))
         w.contentView?.addSubview(box)
-        host.translatesAutoresizingMaskIntoConstraints = false                   // as install() hangs it in the button
+        host.translatesAutoresizingMaskIntoConstraints = false
         box.addSubview(host)
         NSLayoutConstraint.activate([
             host.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 4),

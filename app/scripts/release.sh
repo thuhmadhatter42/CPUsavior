@@ -32,7 +32,6 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib/common.sh
 . "$HERE/lib/common.sh"
 
-# J's signing set-up (the same for every app): Developer ID team 9WTFGV63S2, notary keychain profile artemis-notary.
 SIGN_IDENTITY="${SIGN_IDENTITY:-Developer ID Application: J Shriver (9WTFGV63S2)}"
 TEAM_ID="${TEAM_ID:-9WTFGV63S2}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-artemis-notary}"
@@ -55,14 +54,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# ------------------------------------------------------------------ the app's settings
-# Defaults; release.conf overrides them. See release.conf for what each one means.
 APP_NAME=""; BUNDLE_ID_PREFIX=""; TAG_PREFIX=""
 MIN_MACOS="12.0"; APP_ARCHS="arm64 x86_64"
 ENTITLEMENTS=""; DMG_BACKGROUND=""; DMG_EXTRAS=()
 REQUIRED_RESOURCES=(uninstall.sh uninstall.manifest)
 REQUIRED_PAGES=("Manual.pdf|Manual.html" "WhatsNew.html|WhatsNew.txt" "Licenses.html|Licenses.txt")
-SINGLE_ARCH_OK=()            # Mach-O file names allowed to be single-CPU (name:arch)
+SINGLE_ARCH_OK=()
 build_app() { die "release.conf does not define build_app (or pass --app-path)"; }
 helper_entitlements() { return 1; }
 smoke_extra() { return 0; }
@@ -78,9 +75,6 @@ smoke_extra() { return 0; }
 grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' <<<"$VERSION" || { echo "bad version '$VERSION' (want N.N.N)" >&2; exit 2; }
 [ -n "$OUT_DIR" ] || OUT_DIR="$REPO_ROOT/dist"
 
-# ------------------------------------------------------------------ the house-kit gate
-# house_gate <app>: the files and keys every app must carry (SOP.md). Prints one line per check; returns the
-# number missing. This is what stops a release that forgot the uninstaller, the manual or the version.
 house_gate() {
   local app="$1" res="$1/Contents/Resources" plist="$1/Contents/Info.plist" bad=0 f alt found ver
   for f in "${REQUIRED_RESOURCES[@]}"; do
@@ -124,11 +118,8 @@ BUILD="$OUT_DIR/build-$VERSION"
 APP="$BUILD/stage/$APP_NAME.app"
 [ "$NOTARIZE" -eq 1 ] || warn "DRY RUN (--no-notarize): output is NOT notarized and will be blocked by Gatekeeper on other Macs"
 log "version=$VERSION app=$APP_NAME out=$DMG_OUT identity='$SIGN_IDENTITY' notary-profile=$NOTARY_PROFILE"
-# A release never overwrites a file under an existing version's name (J's version rule).
 [ ! -e "$OUT_DIR/$APP_NAME-$VERSION.dmg" ] || [ "$NOTARIZE" -eq 0 ] || die "$OUT_DIR/$APP_NAME-$VERSION.dmg already exists: bump VERSION, never overwrite a shipped version"
 
-# single_arch <mach-o basename>: echo the one arch it may have; echo nothing = it must have every APP_ARCHS slice.
-# (Always returns 0: under `set -E` a non-zero return inside $(...) would fire the ERR trap as a false failure.)
 single_arch() {
   local e
   for e in "${SINGLE_ARCH_OK[@]}"; do
@@ -136,22 +127,18 @@ single_arch() {
   done
   return 0
 }
-# minos_of <file> <arch>: the slice's minimum macOS (LC_BUILD_VERSION, or LC_VERSION_MIN_MACOSX in old binaries)
 minos_of() {
   local m
   m="$(vtool -arch "$2" -show-build "$1" 2>/dev/null | awk '$1 == "minos" {print $2; exit}')"
   [ -n "$m" ] || m="$(otool -arch "$2" -l "$1" 2>/dev/null | awk '/LC_VERSION_MIN_MACOSX/ {f=1} f && $1 == "version" {print $2; exit}')"
   printf '%s' "$m"
 }
-# version_le A B: true when A <= B (dotted versions)
 version_le() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" = "$1" ]; }
 
-# ------------------------------------------------------------------ 0. preflight
 step "0. preflight"
 for c in codesign xcrun ditto hdiutil spctl shasum plutil file vtool otool lipo; do require_cmd "$c"; done
 [ -f "$ENTITLEMENTS" ] || die "app entitlements not found: $ENTITLEMENTS"
 plutil -lint "$ENTITLEMENTS" >/dev/null || die "bad plist: $ENTITLEMENTS"
-# plutil accepts XML comments but the kernel's AMFI parser rejects some ("--" inside) -> codesign fails late
 if grep -q '<!--' "$ENTITLEMENTS"; then die "$ENTITLEMENTS contains an XML comment; AMFI may reject it. Put notes in a README instead."; fi
 if ! security find-identity -v -p codesigning | grep -qF "$SIGN_IDENTITY"; then
   die "signing identity not in keychain: '$SIGN_IDENTITY'. Check: security find-identity -v -p codesigning"
@@ -160,7 +147,6 @@ if [ "$NOTARIZE" -eq 1 ]; then
   capture xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" || die "notary profile '$NOTARY_PROFILE' not usable (see output above). Re-store: xcrun notarytool store-credentials $NOTARY_PROFILE"
 fi
 
-# ------------------------------------------------------------------ 1. build
 rm -rf "$BUILD"; mkdir -p "$BUILD/stage"
 BUILD_NUM="$(git -C "$REPO_ROOT" rev-list --count HEAD 2>/dev/null || date +%y%m%d%H%M)"
 if [ -z "$APP_PATH" ]; then
@@ -188,7 +174,6 @@ done
 step "1b. house-kit gate"
 house_gate "$APP" || die "the app is missing house-kit pieces (lines above); see SOP.md"
 
-# ------------------------------------------------------------------ 2. helpers
 HELPERS="$APP/Contents/Helpers"
 if [ -d "$HELPERS" ] && [ -n "$(ls -A "$HELPERS")" ]; then
   step "2. sign helpers"
@@ -205,14 +190,10 @@ else
   log "2. no Contents/Helpers: nothing to sign there"
 fi
 
-# ------------------------------------------------------------------ 3. nested code + app
 step "3. sign nested code (frameworks/XPC/plugins/dylibs) and the app"
-# Sparkle 2's bare helper tool Versions/B/Autoupdate is not a bundle, so the find below skips it and notarization refuses the
-# app (no Developer ID, no timestamp). Sign it first. Found and fixed by Loops Activator (LOOPS-MAC-0.1.1, 2026-11-30).
 for f in "$APP"/Contents/Frameworks/Sparkle.framework/Versions/*/Autoupdate; do
   [ -f "$f" ] && [ ! -L "$f" ] && { run codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$f" || die "codesign failed: $f"; }
 done
-# deepest paths first so inner code is signed before its container
 find "$APP/Contents" \( -name '*.framework' -o -name '*.xpc' -o -name '*.appex' -o -name '*.app' -o -name '*.dylib' -o -name '*.bundle' \) \
      -not -path "$HELPERS/*" -print 2>/dev/null \
   | awk '{ n=gsub("/","/"); print n "\t" $0 }' | sort -rn | cut -f2- \
@@ -223,8 +204,6 @@ run codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --ent
     || die "codesign failed for app"
 run codesign --verify --deep --strict --verbose=2 "$APP" || die "app does not verify after signing"
 
-# ------------------------------------------------------------------ notarization helpers
-# notarize <file> <label>: submit, wait, on failure print the notarytool log and die.
 notarize() {
   local file="$1" label="$2" out id status
   [ "$NOTARIZE" -eq 1 ] || { warn "skipping notarization of $label (--no-notarize)"; return 0; }
@@ -248,13 +227,12 @@ notarize() {
   log "$label: notarization Accepted"
 }
 
-staple() { # staple <path> <label>
+staple() {
   [ "$NOTARIZE" -eq 1 ] || return 0
   run xcrun stapler staple "$1" || die "stapling $2 failed"
   run xcrun stapler validate "$1" || die "stapler validate failed for $2"
 }
 
-# ------------------------------------------------------------------ 4. notarize + staple app
 step "4. notarize + staple app"
 ZIP="$BUILD/$APP_NAME-notarize.zip"
 run ditto -c -k --keepParent "$APP" "$ZIP" || die "zip of app failed"
@@ -262,7 +240,6 @@ notarize "$ZIP" "$APP_NAME.app"
 staple "$APP" "$APP_NAME.app"
 rm -f "$ZIP"
 
-# ------------------------------------------------------------------ 5. DMG
 step "5. build DMG"
 VOLNAME="$APP_NAME $VERSION"
 BG=""
@@ -273,19 +250,17 @@ fi
 rm -f "$DMG_OUT"
 DMG_STAGE="$BUILD/dmgsrc"; rm -rf "$DMG_STAGE"; mkdir -p "$DMG_STAGE"
 ditto "$APP" "$DMG_STAGE/$APP_NAME.app"
-for extra in "${DMG_EXTRAS[@]}"; do          # e.g. the manual rides along on the DMG
+for extra in "${DMG_EXTRAS[@]}"; do
   case "$extra" in /*) ;; *) extra="$REPO_ROOT/$extra" ;; esac
   [ -f "$extra" ] || die "DMG extra missing: $extra"
   cp "$extra" "$DMG_STAGE/"
 done
-# stale mounts of a previous run with the same volume name would make Finder layout hit the wrong disk
 if [ -d "/Volumes/$VOLNAME" ]; then
   warn "/Volumes/$VOLNAME is already mounted; detaching"
   hdiutil detach "/Volumes/$VOLNAME" -force >>"$LOG_FILE" 2>&1 || die "could not detach stale /Volumes/$VOLNAME"
 fi
 MADE_FANCY=0
 if [ "$PLAIN_DMG" -eq 0 ] && [ -n "$BG" ] && command -v create-dmg >/dev/null 2>&1; then
-  # create-dmg drives Finder via AppleScript to place icons: needs a logged-in GUI session.
   if run create-dmg --volname "$VOLNAME" --background "$BG" --window-pos 200 120 --window-size 660 400 \
        --icon-size 128 --text-size 13 --icon "$APP_NAME.app" 170 190 --hide-extension "$APP_NAME.app" \
        --app-drop-link 490 190 --format UDZO --no-internet-enable "$DMG_OUT" "$DMG_STAGE"; then
@@ -304,25 +279,20 @@ fi
 [ -f "$DMG_OUT" ] || die "DMG was not produced"
 log "DMG built ($([ "$MADE_FANCY" -eq 1 ] && echo create-dmg || echo plain-hdiutil)): $(du -h "$DMG_OUT" | cut -f1)"
 
-# ------------------------------------------------------------------ 6. sign, notarize, staple DMG
 step "6. sign + notarize + staple DMG"
 run codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_OUT" || die "codesign of DMG failed"
 notarize "$DMG_OUT" "$DMG_NAME"
 staple "$DMG_OUT" "$DMG_NAME"
 
-# ------------------------------------------------------------------ 7. verify
 step "7. verify"
 V=0; vfail() { _emit FAIL "VERIFY: $*"; V=$((V + 1)); }
 vrun() { local what="$1"; shift; if capture "$@"; then log "VERIFY ok: $what"; return 0; else vfail "$what"; return 1; fi; }
 vrun "codesign --verify --deep --strict app" codesign --verify --deep --strict --verbose=2 "$APP" || true
 vrun "codesign verify dmg" codesign --verify --strict --verbose=2 "$DMG_OUT" || true
-# every Mach-O file in the bundle: signed by the team, hardened runtime, the slices it should have, and able to
-# run on MIN_MACOS (a slice built for a newer macOS refuses to start on the older Macs the app is for)
 while IFS= read -r mo; do
   marchs="$(lipo -archs "$mo" 2>/dev/null || true)"
   [ -n "$marchs" ] || continue
   rel="${mo#"$APP/"}"
-  # capture first: `codesign | grep -q` under pipefail fails at random when grep exits early (SIGPIPE)
   info="$(codesign -dvv "$mo" 2>&1 || true)"
   grep -q "TeamIdentifier=$TEAM_ID" <<<"$info" || vfail "$rel not signed by team $TEAM_ID"
   if file "$mo" | grep -q "executable"; then grep -q "flags=0x10000(runtime)" <<<"$info" || vfail "$rel lacks hardened runtime"; fi
@@ -355,11 +325,8 @@ else
 fi
 [ "$V" -eq 0 ] || die "$V verification check(s) failed"
 
-# ------------------------------------------------------------------ 8. smoke test as a quarantined download
 if [ "$SMOKE" -eq 1 ] && [ "$NOTARIZE" -eq 1 ]; then
   step "8. smoke test: quarantined download"
-  # SMOKE_LAUNCH=1 (default): also launch the quarantined copy through LaunchServices with --smoke-test <file>;
-  # the app checks itself and writes OK (the sample's Smoke.swift is the pattern).
   export SMOKE_LAUNCH="${SMOKE_LAUNCH:-1}" SMOKE_ARCHS_WANTED="$APP_ARCHS"
   run "$HERE/lib/smoke-test-dmg.sh" "$DMG_OUT" "$APP_NAME" || die "smoke test failed (see above)"
   smoke_extra "$DMG_OUT" || die "smoke_extra (release.conf) failed"

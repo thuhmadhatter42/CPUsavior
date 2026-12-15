@@ -1,8 +1,7 @@
 import Foundation
 import XCTest
-@testable import CPUGuard   // CHANGE: the app's module name
+@testable import CPUGuard
 
-/// A store that keeps choices in memory and can be told to fail: the seam the tests drive.
 private final class FakeBackend: CustomizeBackend, @unchecked Sendable {
     var saved: [String: CustomizeEntry] = [:]
     var failSave: String?
@@ -34,8 +33,6 @@ final class CustomizeTests: XCTestCase {
         CustomizeField(id: "sizebar", label: "Size bar", hint: "The size as a bar.", needs: "size"),
     ])
 
-    // MARK: the table
-
     func testTheAppsTableHasNoProblems() {
         XCTAssertFalse(CustomizeArea.all.isEmpty, "CustomizeTable.swift lists no areas")
         for a in CustomizeArea.all { XCTAssertEqual(a.problems, [], a.id) }
@@ -51,8 +48,6 @@ final class CustomizeTests: XCTestCase {
         let p = bad.problems.joined(separator: "\n")
         for want in ["area id", "full stop", "used twice", "no label", "needs 'ghost'"] { XCTAssertTrue(p.contains(want), "\(want) in \(p)") }
     }
-
-    // MARK: the entry (the same rules as house_prefs.py and customize.js)
 
     func testOnlyTouchedSwitchesAreKeptAndOffStaysExplicit() throws {
         let e = try CustomizeEntry().applying(.fields(["time": true])).applying(.fields(["time": false, "who": true]))
@@ -89,8 +84,6 @@ final class CustomizeTests: XCTestCase {
         XCTAssertEqual(CustomizeEntry.decode(e.object), e, "round trip")
         XCTAssertEqual(CustomizeEntry.decode(["active": "p1", "fields": ["time": true]]).fields, ["time": true], "a flat answer")
     }
-
-    // MARK: the store on screen
 
     func testStartsBareThenEveryChangeShowsAndIsSaved() async {
         let b = FakeBackend()
@@ -162,8 +155,6 @@ final class CustomizeTests: XCTestCase {
         await s.refresh()
         XCTAssertTrue(s.shows("who"), "the last answer stays")
     }
-
-    // MARK: the two stores
 
     func testLocalStoreRoundTrip() async throws {
         let suite = "house.customize.tests.\(UUID().uuidString)"
