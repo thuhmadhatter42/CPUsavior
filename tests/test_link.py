@@ -123,6 +123,26 @@ class Qualify(unittest.TestCase):
         self.assertIn("GB free, needs 5.0", cg.qualify.peer_reason(job, peer(disk_free_gb=1.0)))
 
 
+class RamSeam(unittest.TestCase):
+    def test_the_stand_in_ram_numbers_live_in_two_places_only(self):
+        import re
+        lib = os.path.join(ROOT, "lib", "cpuguard")
+        found = {}
+        for dirpath, _, names in os.walk(lib):
+            for n in names:
+                if n.endswith(".py"):
+                    with open(os.path.join(dirpath, n)) as f:
+                        for no, line in enumerate(f, 1):
+                            for token in ("MEM_PER_CORE_GB", "ram_avail_gb", "mem_asked"):
+                                if token in line:
+                                    found.setdefault(token, set()).add(n)
+        self.assertEqual(found["MEM_PER_CORE_GB"], {"knobs.py", "offload.py"})
+        self.assertEqual(found["mem_asked"], {"offload.py", "store.py"})
+        self.assertEqual(found["ram_avail_gb"], {"cap.py", "peers.py"})
+        self.assertEqual(cg.offload.mem_need(config(), {"lane": "L"}, 3), 6.0)
+        self.assertEqual(cg.offload.mem_need(config(), {"lane": "L", "mem_asked": 5}, 3), 5.0)
+
+
 class Switches(unittest.TestCase):
     def test_the_precedence_is_global_then_job_then_lane_then_default(self):
         table = []

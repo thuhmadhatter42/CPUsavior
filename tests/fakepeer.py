@@ -16,7 +16,7 @@ if os.path.exists(os.path.join(home, "unreachable")):
     sys.stderr.write("ssh: connect to host %s port 22: Operation timed out\n" % host)
     sys.exit(255)
 env = dict(os.environ, HOME=home, PATH=os.path.join(home, "fakebin") + os.pathsep + os.environ["PATH"])
-child = subprocess.Popen(["/bin/sh", "-c", cmd], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, start_new_session=True)
+child = subprocess.Popen(["/bin/sh", "-c", cmd], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL if os.path.exists(os.path.join(home, "cut-early")) else None, start_new_session=True)
 def forward(signum, frame):
     try:
         os.killpg(child.pid, signal.SIGTERM)
@@ -29,11 +29,14 @@ running = "run --lane" in cmd
 drop = os.path.exists(os.path.join(home, "drop-sentinel")) and running
 cut = os.path.exists(os.path.join(home, "drop-connection")) and running
 dies = os.path.exists(os.path.join(home, "ssh-dies")) and running
+early = os.path.exists(os.path.join(home, "cut-early")) and running
 for line in child.stdout:
     if (drop or cut) and line.startswith(b"__CPU_SAVIOR_RC_"):
         continue
     sys.stdout.buffer.write(line)
     sys.stdout.buffer.flush()
+    if early and line.strip() == b"go":
+        os._exit(255)
 child.wait()
 sys.exit(255 if cut or dies else 0)
 '''

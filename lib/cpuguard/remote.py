@@ -140,9 +140,10 @@ class Journey:
             log.error("remote: cleanup of %s on %s failed, the job's exit code stands: %s: %s" % (self.tmp, self.name, type(e).__name__, e))
 
     def keep_folder(self, grace):
-        sys.stderr.write("CPU Savior: %s on %s did not stop; its folder stays and is cleaned up later\n" % (self.ticket, self.name))
+        sys.stderr.write("CPU Savior: the folder of %s on %s stays until %s shows the job gone; cleanup is queued\n" % (self.ticket, self.name, self.name))
+        log.error("remote: %s on %s may still be running; folder %s kept, cleanup queued" % (self.ticket, self.name, self.tmp))
         try:
-            cleanup.add(self.name, self.tmp, time.time() + grace)
+            cleanup.add(self.name, self.tmp, time.time() + grace, "mbp-" + self.ticket)
         except Exception as e:
             log.error("remote: could not queue the cleanup of %s on %s: %s: %s" % (self.tmp, self.name, type(e).__name__, e))
 
@@ -185,7 +186,7 @@ def drive(j, argv, patterns):
     if rc is None:
         j.mark("lost")
         sys.stderr.write("CPU Savior: lost the connection to %s during %s; not rerun\n" % (j.name, j.ticket))
-        j.clean_up(knobs.cleanup_grace_s())
+        j.keep_folder(knobs.cleanup_grace_s())
         return 255
     j.mark("returning", rc=rc)
     if not j.copy_back(patterns):

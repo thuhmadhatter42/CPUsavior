@@ -34,11 +34,14 @@ def safe_folder(tmp):
     return tmp
 
 
-def add(name, tmp, not_before):
+def add(name, tmp, not_before, who=None):
     safe_folder(tmp)
+    item = {"tmp": tmp, "since_ts": time.time(), "not_before": not_before}
+    if who:
+        item["who"] = who
     with store.locked(name=LOCK):
         items = [i for i in read(name) if i["tmp"] != tmp]
-        items.append({"tmp": tmp, "since_ts": time.time(), "not_before": not_before})
+        items.append(item)
         write(name, items)
     log.info("cleanup queued on %s: %s" % (name, tmp))
 
@@ -81,6 +84,15 @@ def retry(name, host):
         return 0
     with store.locked(timeout=10.0, name=LOCK):
         due = [i for i in read(name) if i["not_before"] <= time.time()]
+    if any(i.get("who") for i in due):
+        peer = peers.refresh(name, host, force=True)
+        if not peer.get("reachable") or not peer.get("trash"):
+            log.error("cleanup retry on %s: peer not reachable, folders kept" % name)
+            return 0
+        running = set(peer.get("marks", []))
+        for item in [i for i in due if i.get("who") in running]:
+            log.info("cleanup waits on %s: %s still shows %s running" % (name, item["tmp"], item["who"]))
+        due = [i for i in due if i.get("who") not in running]
     gone = []
     for item in due:
         try:

@@ -42,7 +42,11 @@ class RouteAndRun(PeerCase):
         self.assertEqual(r.returncode, 255)
         self.assertIn("lost the connection to sofia", r.stderr)
         self.assertEqual(r.stdout.count("hello from"), 1)
+        self.assertEqual(len(self.remote_temp()), 1)
+        self.assertEqual(self.status()["cleanup_pending"], 1)
+        self.ok("link", "refresh", "sofia")
         self.assertEqual(self.remote_temp(), [])
+        self.assertEqual(self.status()["cleanup_pending"], 0)
 
     def test_the_status_shows_the_phase_and_times_while_it_runs(self):
         with open(os.path.join(self.repo, "Makefile"), "w") as f:
@@ -261,7 +265,7 @@ class CleanupQueue(helpers.GuardCase):
         journey.mark("cleaning", rc=0)
 
 
-class Interrupt(PeerCase):
+class RemoteJobCase(PeerCase):
     def setUp(self):
         PeerCase.setUp(self)
 
@@ -284,6 +288,9 @@ class Interrupt(PeerCase):
         self.wait_until(lambda: os.path.exists(os.path.join(self.rhome, "job-running")))
         return p
 
+
+
+class Interrupt(RemoteJobCase):
     def test_the_interrupt_reaches_the_remote_job_and_the_folder_goes_only_after_it_exits(self):
         self.remote_cargo("trap 'sleep 2; touch \"$HOME/job-exited\"; exit 143' TERM\ntouch \"$HOME/job-running\"\nwhile :; do sleep 0.2; done\n")
         p = self.start("20")
@@ -303,6 +310,34 @@ class Interrupt(PeerCase):
         self.assertEqual(self.status()["cleanup_pending"], 1)
         self.assertIn("did not exit within 1s", self.log_text())
         self.assertFalse(os.path.exists(os.path.join(self.rhome, "trash-order")))
+        time.sleep(1.2)
+        self.ok("link", "refresh", "sofia")
+        self.assertEqual(len(self.remote_temp()), 1)
+        self.assertIn("still shows mbp-t-2 running", self.log_text())
+        open(os.path.join(self.rhome, "job-stop"), "w").close()
+        self.wait_until(lambda: os.path.exists(os.path.join(self.rhome, "job-exited")))
+        self.wait_until(lambda: not self.ok("link", "refresh", "sofia") or self.remote_temp() == [])
+        self.assertEqual(self.status()["cleanup_pending"], 0)
+
+
+class LostWhileRunning(RemoteJobCase):
+    def test_a_lost_connection_keeps_the_folder_until_her_guard_shows_the_job_gone(self):
+        open(os.path.join(self.rhome, "cut-early"), "w").close()
+        self.remote_cargo("echo go\ntouch \"$HOME/job-running\"\nwhile [ ! -e \"$HOME/job-stop\" ]; do sleep 0.2; done\ntouch \"$HOME/job-exited\"\n")
+        self.hog()
+        r = self.cli("run", "--cores", "1", "--lane", "repo", "--", "cargo", "test", cwd=self.repo)
+        self.assertEqual(r.returncode, 255, (r.stdout, r.stderr))
+        self.assertIn("lost the connection to sofia", r.stderr)
+        self.assertEqual(len(self.remote_temp()), 1)
+        self.assertEqual(self.status()["cleanup_pending"], 1)
+        self.assertIn("folder", self.log_text())
+        self.ok("link", "refresh", "sofia")
+        self.assertEqual(len(self.remote_temp()), 1)
+        self.assertIn("still shows mbp-t-2 running", self.log_text())
+        open(os.path.join(self.rhome, "job-stop"), "w").close()
+        self.wait_until(lambda: os.path.exists(os.path.join(self.rhome, "job-exited")))
+        self.wait_until(lambda: not self.ok("link", "refresh", "sofia") or self.remote_temp() == [])
+        self.assertEqual(self.status()["cleanup_pending"], 0)
 
 
 class ReturnPatterns(PeerCase):
