@@ -51,6 +51,9 @@ struct WorkRowView: View {
                     if hot { HotBadge() }
                     if changed { ChangedBadge() }
                     if let h = row.head { WhyLabel(job: h, reason: model.status?.reason(h)) }
+                    if let j = row.running, let use = j.useText {
+                        Fact(text: use).tip(HouseTips.jobUse(j.useWords ?? use))
+                    }
                     ForEach(store.order.filter(store.shows), id: \.self) { fact($0) }
                     Spacer(minLength: 4)
                 }
@@ -67,7 +70,8 @@ struct WorkRowView: View {
     private var spoken: String {
         var s = row.name
         s += ", \(row.activity.words)"
-        if let h = row.head, row.running == nil { s += ", number \(h.position)" }
+        if let h = row.head, row.running == nil { s += ", number \(h.position), \(model.status?.reason(h) ?? h.why)" }
+        if let words = row.running?.useWords { s += ", \(words)" }
         if hot { s += ", hot" }
         if changed { s += ", settings changed since it started" }
         return s
@@ -103,6 +107,7 @@ struct WorkRowView: View {
             if let j = row.running {
                 DetailLine(label: "Running", value: j.label.isEmpty ? "–" : j.label)
                 DetailLine(label: "Started with", value: "\(j.cores) cores")
+                if let use = j.useText { DetailLine(label: "Using now", value: use + (j.starting == true ? ", starting" : "")) }
             } else if let h = row.head {
                 DetailLine(label: "Waiting", value: h.label.isEmpty ? "–" : h.label)
             }
@@ -146,9 +151,10 @@ struct WhyLabel: View {
             Text("#\(job.position)").font(Look.number(11, .medium)).foregroundColor(Look.label)
             if job.blockedBy == "door closed" { Image(systemName: "lock.fill").font(.system(size: 9)) }
             if job.blockedBy == "load" { Image(systemName: "gauge").font(.system(size: 9)) }
-            Text(reason ?? job.why).font(Look.font(11)).lineLimit(1)
+            Text(reason ?? job.why).font(Look.font(11)).lineLimit(1).truncationMode(.tail)
         }
         .foregroundColor(Look.dim)
+        .tip(HouseTips.waiting(position: job.position, reason: reason ?? job.why))
     }
 }
 

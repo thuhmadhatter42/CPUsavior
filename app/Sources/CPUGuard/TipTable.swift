@@ -24,4 +24,10 @@ extension HouseTips {
         HouseTip("CPU", "\(ProcText.cores(outside)) outside the line, \(String(format: "%.1f", max(0, inside) / 100)) inside."
                  + (laneCores.map { " Lane: \($0) cores." } ?? ""))
     }
+
+    static func waiting(position: Int, reason: String) -> HouseTip {
+        HouseTip("WAITING", "#\(position) in line: \(reason)")
+    }
+
+    static func jobUse(_ words: String) -> HouseTip { HouseTip("USING", words) }
 }

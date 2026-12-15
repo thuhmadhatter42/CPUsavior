@@ -201,12 +201,14 @@ final class AgentsTests: XCTestCase {
         let head = try XCTUnwrap(s.queue.first)
         XCTAssertEqual(head.blockedBy, "load")
         XCTAssertEqual(head.why, "load high")
-        XCTAssertEqual(s.reason(head), "load 12.4, limit 11")
-        XCTAssertEqual(s.reason(s.queue[1]), "lane busy")
+        XCTAssertEqual(s.reason(head), "CPU 75% busy, the load gate waits at 11%", "the CLI's own words come first")
+        XCTAssertEqual(s.reason(s.queue[1]), "behind t-22 (#1)")
+        var bare = head; bare.reason = nil
+        XCTAssertEqual(s.reason(bare), "load 12.4, limit 11", "an older CLI sends no reason")
         var noLimit = s; noLimit.loadLimit = nil
-        XCTAssertEqual(noLimit.reason(head), "load 12.4")
+        XCTAssertEqual(noLimit.reason(bare), "load 12.4")
         var half = s; half.loadLimit = 10.5
-        XCTAssertEqual(half.reason(head), "load 12.4, limit 10.5")
+        XCTAssertEqual(half.reason(bare), "load 12.4, limit 10.5")
         let old = try GuardStatus.decode(Data(GuardTests.planExample.utf8))
         XCTAssertNil(old.poolAuto, "an older CLI sends none of the three")
         XCTAssertNil(old.poolMode)

@@ -28,13 +28,23 @@ final class GuardTests: XCTestCase {
         XCTAssertEqual(s.lanes.map(\.name), ["Jtools", "cpu-guard", "beat-key"])
         XCTAssertFalse(s.lanes[2].doorOpen)
         XCTAssertEqual(s.running.first?.pids, [12345])
-        XCTAssertEqual(s.queue.map(\.why), ["lane busy", "lane busy", "door closed"])
+        XCTAssertEqual(s.queue.map(\.why), ["needs cores", "needs cores", "door closed"])
+        XCTAssertEqual(s.queue.map { s.reason($0) }, ["needs 4 cores (2.0 to start), 0.5 free", "behind t-18 (#1)", "door closed"])
+        XCTAssertEqual(s.queue.map(\.behind), [nil, "t-18", nil])
+        XCTAssertEqual(s.queue.first?.needs, 4)
+        XCTAssertEqual(s.running.map(\.useText), ["0.8 of 4", "1.6 of 2"])
+        XCTAssertEqual(s.running.first?.useWords, "Using 0.8 of the 4 cores it booked.")
+        var starting = try XCTUnwrap(s.running.first); starting.starting = true
+        XCTAssertEqual(starting.useWords, "Using 0.8 of the 4 cores it booked, still starting (counted in full for its first 30 seconds).")
     }
 
     func testThePlansOwnExampleDecodes() throws {
         let s = try GuardStatus.decode(Data(Self.planExample.utf8))
         XCTAssertNil(s.coresBusy)
         XCTAssertEqual(s.inUseText(pool: 8), "4/8")
+        XCTAssertNil(s.running.first?.useText, "an older CLI sends no real use")
+        XCTAssertNil(s.queue.first?.reason)
+        XCTAssertEqual(s.reason(try XCTUnwrap(s.queue.first)), "needs cores")
         XCTAssertEqual(s.queue.first?.why, "needs cores")
         XCTAssertEqual(s.running.first?.cores, 4)
     }
