@@ -77,6 +77,9 @@ final class SnapshotTests: XCTestCase {
         let colors = try XCTUnwrap(c.store("colors"))
         try shoot("6-row-expanded", WorkRowView(row: hotRow, model: model, agents: agents, store: rows, colors: colors, expanded: true)
             .background(Look.bg), size: CGSize(width: PopoverView.width, height: 170), to: dir)
+        let runningRow = try XCTUnwrap(built.rows.first { $0.lane == "Jtools" })
+        try shoot("6b-running-row-expanded", WorkRowView(row: runningRow, model: model, agents: agents, store: rows, colors: colors, expanded: true)
+            .background(Look.bg), size: CGSize(width: PopoverView.width, height: 200), to: dir)
 
         let display = try XCTUnwrap(c.store("display"))
         await display.set("load", true)

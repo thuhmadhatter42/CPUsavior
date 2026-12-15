@@ -44,7 +44,7 @@ final class PresetsTests: XCTestCase {
         await presets.load("Studio", center: c, accent: accent, prefs: prefs)
         XCTAssertTrue(display.shows("load"))
         XCTAssertTrue(rows.shows("label"))
-        XCTAssertEqual(rows.order.prefix(2), ["time", "cpu"])
+        XCTAssertEqual(rows.order.prefix(3), ["use", "time", "cpu"])
         XCTAssertEqual(accent.picked, .amber)
         XCTAssertEqual(prefs.tint(.cpu), .white)
         XCTAssertEqual(prefs.refreshSeconds, 5)

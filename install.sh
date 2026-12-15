@@ -39,8 +39,9 @@ put() { # src dest mode
   elif [ ! -f "$2" ]; then
     printf 'installed %s\n' "$2"
   fi
-  cp "$1" "$2"
-  chmod "$3" "$2"
+  cp "$1" "$2.new.$$"
+  chmod "$3" "$2.new.$$"
+  mv -f "$2.new.$$" "$2"
 }
 put "$REPO/bin/cpu-guard" "$CLAUDE_DIR/scripts/cpu-guard" 755
 put "$REPO/lib/houselog.py" "$CLAUDE_DIR/scripts/cpu-guard-lib/houselog.py" 644

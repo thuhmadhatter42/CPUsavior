@@ -401,7 +401,7 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
             },
             DoctorCheck(name: "Guard status") {
                 switch GuardCLI().status() {
-                case let .success(s): return .init(state: .ok, detail: "Pool \(s.pool), \(s.coresInUse) in use, \(s.lanes.count) lanes")
+                case let .success(s): return .init(state: .ok, detail: "Pool \(s.pool), \(s.inUseText(pool: s.pool)) used by jobs, \(s.coresInUse) booked, \(s.lanes.count) lanes")
                 case let .failure(e): return .init(state: .fail, detail: e.description)
                 }
             },
@@ -429,7 +429,7 @@ struct StatusLabel: View {
 
     var body: some View {
         let s = model.status
-        let text = s.map { "\($0.coresInUse)/\(model.pool)" } ?? "–/–"
+        let text = s.map { $0.inUseText(pool: model.pool) } ?? "–/–"
         let failing = model.error != nil && s == nil
         Text(text)
             .font(.system(size: 12, weight: .semibold, design: .monospaced))
@@ -437,7 +437,7 @@ struct StatusLabel: View {
             .accentGlow(HouseGlow.Full.litText, active: model.running)
             .fixedSize()
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(House.appName): \(failing ? "no reading" : "\(text) cores in use")" + (agents.anyHot ? ", an agent is hot" : ""))
+            .accessibilityLabel("\(House.appName): \(failing ? "no reading" : "guarded jobs use \(text) cores, \(s?.coresInUse ?? 0) booked")" + (agents.anyHot ? ", an agent is hot" : ""))
     }
 }
 

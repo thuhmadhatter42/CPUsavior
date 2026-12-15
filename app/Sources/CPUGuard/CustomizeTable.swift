@@ -5,13 +5,14 @@ extension CustomizeArea {
         CustomizeField(id: "memory", label: "Memory ring", hint: "RAM in use; the ring fills with memory pressure.", on: true),
         CustomizeField(id: "cpu", label: "CPU ring", hint: "The whole Mac's CPU use right now.", on: true),
         CustomizeField(id: "network", label: "Network ring", hint: "Data in and out per second, as Activity Monitor shows it.", on: true),
-        CustomizeField(id: "cores", label: "Guard cores", hint: "The cores the guard has handed out, of its pool.", on: true),
+        CustomizeField(id: "cores", label: "Guard cores", hint: "Cores the guarded jobs really use now, of the pool.", on: true),
         CustomizeField(id: "pool", label: "Pool controls", hint: "The pool stepper and Auto on the main view.", needs: "cores"),
         CustomizeField(id: "load", label: "Load averages", hint: "The Mac's load average over 1, 5 and 15 minutes, labelled."),
         CustomizeField(id: "other", label: "Not from an agent", hint: "Busy processes that no agent started."),
     ])
 
     static let rows = CustomizeArea(id: "rows", title: "Rows", noun: "row", fields: [
+        CustomizeField(id: "use", label: "Job cores", hint: "Cores the guarded job really uses, of the cores it booked.", on: true, movable: true),
         CustomizeField(id: "cpu", label: "CPU", hint: "Cores the row's agent processes use right now.", on: true, movable: true),
         CustomizeField(id: "time", label: "Time", hint: "How long the job has run or waited.", on: true, movable: true),
         CustomizeField(id: "label", label: "Job", hint: "What the job is, in the agent's words.", movable: true),

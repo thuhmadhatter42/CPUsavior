@@ -28,7 +28,11 @@ class Acceptance(GuardCase):
         open(self.marks, "w").close()
         self.build = self.write("fake-build", FAKE_BUILD, 0o755)
         self.env["MARKS"] = self.marks
+        self.env["CPU_GUARD_FAKE_SYSCTL"] = "hw.logicalcpu=10,hw.memsize=34359738368"
         self.cli("pool", "set", "8")
+
+    def busy_mac(self):
+        self.env["CPU_GUARD_FAKE_CPU"] = "90,5,5"
 
     def launch(self, lane, name, secs, code, hold=False, told=False):
         if hold:
@@ -93,7 +97,8 @@ class Acceptance(GuardCase):
                 bad.append((pid, st))
         return bad
 
-    def test_three_builds_one_lane_run_one_at_a_time_in_arrival_order(self):
+    def test_on_a_busy_mac_three_builds_run_one_at_a_time_in_arrival_order(self):
+        self.busy_mac()
         self.cli("lane", "set", "L", "--cores", "4")
         a = self.launch("L", "A", 1, 11, hold=True)
         b = self.launch("L", "B", 2, 12)
@@ -121,28 +126,30 @@ class Acceptance(GuardCase):
         self.assert_untouched([(a, 11), (b, 12), (c, 13)], "ABC")
         marks = self.marks_list()
         self.assertEqual([m.split()[0] + " " + m.split()[1] for m in marks], ["start A", "end A", "start B", "end B", "start C", "end C"],
-                         "one per lane: no overlap, arrival order")
+                         "busy Mac: no overlap, arrival order")
         queued = self.queued_in_log()
         admits = self.admits_in_log()
         self.assertEqual([t for t, _ in admits], [t for t, _ in queued], "entry order = arrival order")
         self.assertEqual(self.status()["running"], [])
 
     def test_waiting_messages_name_the_place_in_line(self):
+        self.busy_mac()
         self.cli("lane", "set", "L", "--cores", "4")
         a = self.launch("L", "A", 1, 0, hold=True)
         b = self.launch("L", "B", 1, 0, told=True)
         c = self.launch("L", "C", 1, 0, told=True)
         for name in ("B", "C"):
-            self.wait_until(lambda: "waiting for a CPU slot" in self.told(name))
+            self.wait_until(lambda: "in line for" in self.told(name))
         self.release("A")
         for p in (a, b, c):
             p.communicate(timeout=30)
         eb, ec = self.told("B"), self.told("C")
-        self.assertIn("waiting for a CPU slot (1 ahead, lane L, 4 cores). You're in line; don't retry.", eb)
-        self.assertIn("(2 ahead, lane L, 4 cores)", ec)
-        self.assertIn("in — lane L, 4 cores, waited", ec)
+        self.assertIn("CPU Savior: you're #1 in line for 4 cores (nobody ahead); 0.0 free now. t-2, lane L. You're in line; don't retry.", eb)
+        self.assertIn("CPU Savior: you're #2 in line for 4 cores (1 job ahead: t-2 L); 0.0 free now. t-3, lane L.", ec)
+        self.assertIn("CPU Savior: you're #1 in line for 4 cores (nobody ahead)", ec)
+        self.assertIn("CPU Savior: you're in — t-3, lane L, 4 cores, waited", ec)
 
-    def test_across_lanes_priority_decides_and_cores_cap_the_pool(self):
+    def test_across_lanes_priority_decides_and_the_ceiling_caps_the_booking(self):
         for name, cores, prio in (("A", 4, "normal"), ("B", 4, "normal"), ("C", 4, "high"), ("D", 2, "low")):
             self.cli("lane", "set", name, "--cores", str(cores), "--priority", prio)
         jobs = [self.launch("A", "A1", 1, 21, hold=True)]
@@ -163,27 +170,26 @@ class Acceptance(GuardCase):
         self.assertEqual(stopped, [])
         self.assertEqual(self.starts(), ["A1", "B1", "C1", "A2", "D1"])
         cores = {"A1": 4, "A2": 4, "B1": 4, "C1": 4, "D1": 2}
-        lane = {"A1": "A", "A2": "A", "B1": "B", "C1": "C", "D1": "D"}
         live = set()
         for m in self.marks_list():
             kind, name = m.split()[:2]
             if kind == "start":
                 live.add(name)
-                self.assertLessEqual(sum(cores[n] for n in live), 8, "over the pool: %s" % sorted(live))
-                self.assertEqual(len([n for n in live if lane[n] == lane[name]]), 1, "two jobs in one lane: %s" % sorted(live))
+                self.assertLessEqual(sum(cores[n] for n in live), 10, "more booked than the Mac has: %s" % sorted(live))
             elif kind == "end":
                 live.discard(name)
         names = {"t-1": "A1", "t-2": "B1", "t-3": "D1", "t-4": "A2", "t-5": "C1"}
         self.assertEqual([names[t] for t, _ in self.admits_in_log()], ["A1", "B1", "C1", "A2", "D1"])
 
     def test_nobody_jumps_ahead_of_a_head_that_does_not_fit(self):
+        self.busy_mac()
         for name, cores in (("H", 4), ("E", 6), ("F", 2)):
             self.cli("lane", "set", name, "--cores", str(cores))
         h = self.launch("H", "H1", 1, 31, hold=True)
         self.wait_until(lambda: "start H1" in self.marks_list())
         e = self.launch("E", "E1", 1, 32)
         f = self.launch("F", "F1", 1, 33, told=True)
-        self.wait_until(lambda: "waiting for a CPU slot" in self.told("F1"))
+        self.wait_until(lambda: "in line for" in self.told("F1"))
         self.assertEqual(self.starts(), ["H1"], "F jumped ahead of E")
         q = self.status()["queue"]
         self.assertEqual([(x["label"], x["blocked_by"]) for x in q], [("E1", "cores"), ("F1", "cores")])
@@ -204,6 +210,33 @@ class Acceptance(GuardCase):
         self.cli("lane", "set", "Z", "--door", "open")
         z.communicate(timeout=20)
         self.assertEqual(self.starts(), ["Y1", "Z1"])
+
+    def test_two_jobs_from_one_lane_run_together_when_the_cpu_is_free(self):
+        self.cli("lane", "set", "L", "--cores", "3")
+        a = self.launch("L", "A", 1, 0, hold=True)
+        self.wait_until(lambda: "start A" in self.marks_list())
+        b = self.launch("L", "B", 1, 0, hold=True)
+        self.wait_until(lambda: "start B" in self.marks_list())
+        s = self.status()
+        self.assertEqual(([r["lane"] for r in s["running"]], s["queue"]), (["L", "L"], []))
+        self.release("A")
+        self.release("B")
+        self.assert_untouched([(a, 0), (b, 0)], ["A", "B"])
+
+    def test_a_job_asks_for_its_own_cores_and_hears_its_place(self):
+        self.busy_mac()
+        a = self.launch("L", "A", 1, 0, hold=True)
+        self.wait_until(lambda: "start A" in self.marks_list())
+        f = open(self.told_path("B"), "w")
+        b = self.popen_cli("run", "--lane", "K", "--cores", "2", "--label", "B", "--", self.build, "B", "1", "0", stderr=f)
+        f.close()
+        self.wait_until(lambda: "#1 in line" in self.told("B"))
+        self.assertEqual(self.status()["queue"][0]["needs"], 2)
+        self.assertIn("CPU Savior: you're #1 in line for 2 cores (nobody ahead); 0.0 free now. t-2, lane K.", self.told("B"))
+        self.release("A")
+        self.assert_untouched([(a, 0), (b, 0)], ["A", "B"])
+        self.assertIn("CPU Savior: you're in — t-2, lane K, 2 cores, waited", self.told("B"))
+        self.assertIn("admit t-2 lane=K cores=2", self.log_text())
 
     def test_the_guard_never_sends_a_signal(self):
         with open(CLI) as f:

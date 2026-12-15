@@ -19,7 +19,7 @@
 # --dry-run does 1 and 2 for real (the .pkg and the keychain are really signed/verified) and stops before any GitHub write
 # (gh release create / edit) and before the final check. The git-state checks (clean tree, tag at HEAD, tag on origin) are then
 # only NOTED, because a dry run is how you test before the tag exists; a real run refuses on each.
-# Output: $CPU_GUARD_BUILD (default /Volumes/J2023/10-dev/CPUsavior-build, else $TMPDIR/CPUsavior-build); the log is
+# Output: $CPU_GUARD_BUILD (default "/Volumes/MBP 2026/10-dev/CPUsavior-build", else $TMPDIR/CPUsavior-build); the log is
 # $CPU_GUARD_BUILD/logs/publish-<version>.log, every step and every failure with why. Restarts, installs and signs nothing else.
 # Test seams (tests/test_publish_sh.py): SPARKLE_BIN (dir with sign_update, generate_keys), PUBLISH_RETRY_SLEEP; gh, curl come from PATH.
 set -eEuo pipefail
@@ -43,8 +43,8 @@ for v in APP_NAME TAG_PREFIX GITHUB_REPO SPARKLE_ACCOUNT SPARKLE_PUBLIC_KEY; do
   [ -n "${!v:-}" ] || { echo "release.conf has no $v" >&2; exit 2; }
 done
 
-DEFAULT_OUT=/Volumes/J2023/10-dev/CPUsavior-build
-[ -d /Volumes/J2023 ] || DEFAULT_OUT="${TMPDIR:-/tmp}/CPUsavior-build"
+DEFAULT_OUT="/Volumes/MBP 2026/10-dev/CPUsavior-build"
+[ -d "/Volumes/MBP 2026" ] || DEFAULT_OUT="${TMPDIR:-/tmp}/CPUsavior-build"
 OUT="${CPU_GUARD_BUILD:-$DEFAULT_OUT}"; OUT="${OUT%/}"
 V="$(tr -d '[:space:]' < "$REPO/VERSION")"
 LOG="$OUT/logs/publish-$V.log"
