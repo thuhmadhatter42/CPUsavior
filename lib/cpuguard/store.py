@@ -196,7 +196,7 @@ _ENTRY_OPTIONAL = {
         "how": _one_of(*HOWS),
         "keeper": _object_of(pid=lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 1, lock=_is_text, fifo=_nullable(_is_text), mode=_one_of(*KEEPER_MODES), why=_nullable(_is_text)),
         "host": _is_text,
-        "remote": _object_of(transfer_s=_is_gb, run_s=_is_gb, peer=_is_text, cores=lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0, phase=_one_of(*REMOTE_PHASES), tmp=_nullable(_is_text), rc=_nullable(lambda v: isinstance(v, int) and not isinstance(v, bool))),
+        "remote": _object_of(transfer_s=_is_gb, run_s=_is_gb, peer=_is_text, mem_gb=_is_gb, mem_source=_one_of(*MEM_SOURCES), cores=lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0, phase=_one_of(*REMOTE_PHASES), tmp=_nullable(_is_text), rc=_nullable(lambda v: isinstance(v, int) and not isinstance(v, bool))),
         "est_end": _nullable(_is_number),
         "mem_at": _is_number,
         "mem_unread": lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0,

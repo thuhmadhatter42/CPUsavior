@@ -92,8 +92,8 @@ def route(config, state, ticket, mine_peers, now, view):
         if e.get("route") != "auto" or now - e["since_ts"] < knobs.offload_after_s() or (not mine and e.get("offload") != "eligible"):
             continue
         cores = admission.need(config, e, pool)
-        mem = admission.mem_need(config, e, cores, view.mem)[0]
+        mem, source = admission.mem_need(config, e, cores, view.mem)
         peer = fitting(config, state, mine_peers if mine else usable_cached(config), cores, mem)
         if peer is not None:
-            return {"peer": peer, "cores": cap.sent_cores(config, peer, cores), "mem_gb": mem} if mine else None
+            return {"peer": peer, "cores": cap.sent_cores(config, peer, cores), "mem_gb": mem, "mem_source": source} if mine else None
     return None

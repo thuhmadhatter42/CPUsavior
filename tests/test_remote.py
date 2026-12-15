@@ -47,14 +47,18 @@ class RouteAndRun(PeerCase):
             f.write("check:\n\t@sleep 30\n")
         subprocess.run(["/usr/bin/git", "-C", self.repo, "commit", "-aqm", "y", "--author=t <t@t>"], env=dict(os.environ, GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"))
         self.hog()
+        t0 = time.time()
+        self.status()
+        room = max(20.0, 60.0 * (time.time() - t0))
         p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo)
-        row = self.wait_until(lambda: [r for r in self.status()["running"] if r["host"] == "sofia" and r["remote"]["phase"] == "running"])[0]
+        row = self.wait_until(lambda: [r for r in self.status()["running"] if r["host"] == "sofia" and r["remote"]["phase"] == "running"], timeout=room)[0]
         self.assertEqual((row["cores"], row["remote"]["peer"], row["remote"]["cores"]), (0, "sofia", 1))
+        self.assertEqual((row["mem_need_gb"], row["mem_source"], row["mem_now_gb"]), (2.0, "default", None))
         self.assertGreaterEqual(row["remote"]["transfer_s"], 0)
         s = self.status()
         self.assertEqual(s["peers"][0]["used_cores"], 1.0)
         p.send_signal(signal.SIGTERM)
-        p.wait(timeout=20)
+        p.wait(timeout=room)
 
     def test_an_interrupted_job_is_cleaned_and_leaves_the_line(self):
         with open(os.path.join(self.repo, "Makefile"), "w") as f:

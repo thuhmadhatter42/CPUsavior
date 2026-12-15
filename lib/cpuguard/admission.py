@@ -187,7 +187,7 @@ def end_estimate(rows, run, which, now):
 
 
 def shadow(config, state, v, head, rows, now, which):
-    remaining = sorted(state["running"], key=lambda r: (end_estimate(rows, r, which, now) or now, r["since_ts"]))
+    remaining = sorted(local_running(state), key=lambda r: (end_estimate(rows, r, which, now) or now, r["since_ts"]))
     free, mem_free, at, known = v.cores_free, v.mem_free_gb, now, True
     while remaining and blocked_by(config, dict(state, running=remaining), head, v.pool, None, None, free, v.mem_with(mem_free)) is not None:
         r = remaining.pop(0)
@@ -212,12 +212,12 @@ def fits_beside(config, state, v, head, sh, extra):
 
 
 def holds_head(config, state, v, head):
-    backfilled = [r for r in state["running"] if r.get("how") == "backfill"]
+    backfilled = [r for r in local_running(state) if r.get("how") == "backfill"]
     if not backfilled:
         return False
     free = v.cores_free + sum(r["cores"] for r in backfilled)
     mem_free = None if v.mem_free_gb is None else v.mem_free_gb + sum(returned(r) for r in backfilled)
-    rest = [r for r in state["running"] if r.get("how") != "backfill"]
+    rest = [r for r in local_running(state) if r.get("how") != "backfill"]
     return blocked_by(config, dict(state, running=rest), head, v.pool, None, None, free, v.mem_with(mem_free)) is None
 
 
@@ -247,7 +247,7 @@ def backfill_pick(config, state, v, head, rows, now):
 
 
 def head_eta(config, state, v, head, rows, now):
-    if head is None or not state["running"]:
+    if head is None or not local_running(state):
         return None
     sh = shadow(config, state, v, head, rows, now, "mid")
     return sh.at if sh.known else None

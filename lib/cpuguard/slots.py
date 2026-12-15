@@ -115,7 +115,7 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                 if routed:
                     state["queue"] = [q for q in state["queue"] if q["ticket"] != ticket]
                     run = running_entry(ticket, mine[0]["seq"], lane, who, label, 0, [holder], round(time.time() - t0, 2), asked=asked)
-                    run.update(host=routed["peer"]["name"], how="peer", remote={"peer": routed["peer"]["name"], "cores": routed["cores"], "mem_gb": routed["mem_gb"], "phase": "copying", "transfer_s": 0.0, "run_s": 0.0, "tmp": None, "rc": None})
+                    run.update(host=routed["peer"]["name"], how="peer", remote={"peer": routed["peer"]["name"], "cores": routed["cores"], "mem_gb": routed["mem_gb"], "mem_source": routed["mem_source"], "phase": "copying", "transfer_s": 0.0, "run_s": 0.0, "tmp": None, "rc": None})
                     state["running"].append(run)
                     store.atomic_write(home.path_of("state.json"), state)
                     log.info("route %s lane=%s -> %s cores=%d mem=%.1fGB waited=%.1fs" % (ticket, lane, routed["peer"]["name"], routed["cores"], routed["mem_gb"], now - t0))
