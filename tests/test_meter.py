@@ -59,6 +59,10 @@ def config(mode="on", cores=0.8, after=60):
     return c
 
 
+def steady_identity(pid):
+    return {"comm": "c%d" % pid, "start": "1.%06d" % pid}
+
+
 class Recorder:
     def __init__(self, fail=None):
         self.calls, self.fail = [], fail or {}
@@ -115,13 +119,17 @@ class Attribution(GuardCase):
         self.assertEqual(d["j_apps_top"][0]["comm"], "Pro Tools")
 
     def test_hot_since_and_reniced_come_from_the_meter_state(self):
-        m = dict(cg.meter.blank_meter(), at=NOW - 5, streaks={"102": NOW - 40.0}, reniced=[{"pid": 102, "comm": "pmset", "at": "2026-12-14T20:59:41-08:00"},
+        m = dict(cg.meter.blank_meter(), at=NOW - 5, streaks={"102:1.000102": NOW - 40.0}, reniced=[{"pid": 102, "comm": "pmset", "at": "2026-12-14T20:59:41-08:00"},
                  {"pid": 999, "comm": "gone", "at": "x"}])
-        a = self.build(fleet(), {}, {}, m)["agents"][0]
+        with mock.patch.object(cg.meter, "read_identity", steady_identity):
+            a = self.build(fleet(), {}, {}, m)["agents"][0]
+            reused = dict(m, streaks={"102:9.999999": NOW - 40.0})
+            self.assertIsNone(self.build(fleet(), {}, {}, reused)["agents"][0]["hot_since"])
         self.assertEqual(a["hot_since"], cg.say.iso_of(NOW - 40.0))
         self.assertEqual(a["reniced"], [{"pid": 102, "comm": "pmset", "at": "2026-12-14T20:59:41-08:00"}])
         stale = dict(m, at=NOW - 500)
-        self.assertIsNone(self.build(fleet(), {}, {}, stale)["agents"][0]["hot_since"])
+        with mock.patch.object(cg.meter, "read_identity", steady_identity):
+            self.assertIsNone(self.build(fleet(), {}, {}, stale)["agents"][0]["hot_since"])
 
     def test_session_ids_are_read_from_the_claude_session_files(self):
         sd = os.path.join(self.work, "sessions")
@@ -135,10 +143,11 @@ class Attribution(GuardCase):
 
 
 class Renice(unittest.TestCase):
-    def tick(self, rows, now, state=None, cfg=None, dry=False, set_nice=None, nice=0):
+    def tick(self, rows, now, state=None, cfg=None, dry=False, set_nice=None, nice=0, ident=steady_identity):
         state = state if state is not None else fresh_state()
         set_nice = set_nice if set_nice is not None else Recorder()
-        with mock.patch.object(cg.meter, "set_nice", set_nice), mock.patch.object(cg.meter, "current_nice", lambda pid: nice):
+        with mock.patch.object(cg.meter, "set_nice", set_nice), mock.patch.object(cg.meter, "current_nice", lambda pid: nice), \
+                mock.patch.object(cg.meter, "read_identity", ident):
             res = cg.meter.tick(rows, cfg or config(), state, now, ME, 10, dry_run=dry)
         state["meter"] = res["meter"]
         return res, set_nice
@@ -275,6 +284,100 @@ class Renice(unittest.TestCase):
         self.assertEqual(cg.meter.today_count(state["meter"], NOW + 86400 * 2), 0)
 
 
+class Guards(GuardCase):
+    def tick_hot(self, rows, ident=steady_identity, steps=(0, 30, 61), cfg=None):
+        rec = Recorder()
+        state = fresh_state()
+        for t in steps:
+            with mock.patch.object(cg.meter, "set_nice", rec), mock.patch.object(cg.meter, "current_nice", lambda pid: 0), \
+                    mock.patch.object(cg.meter, "read_identity", ident):
+                res = cg.meter.tick(rows, cfg or config(), state, NOW + t, ME, 10)
+            state["meter"] = res["meter"]
+        return rec, state
+
+    def test_a_hot_j_app_or_system_process_is_never_reniced(self):
+        rows = fleet() + [row(153, 151, 150.0, "vim", "vim big.txt"), row(154, 150, 160.0, "TermChild", "/usr/bin/yes"),
+                          row(155, 1, 170.0, "kernelish", "/usr/libexec/hotd", 0), row(156, 1, 180.0, "sysd", "/System/Library/CoreServices/sysd")]
+        rows = [r for r in rows if r["pid"] != 102]
+        rec, _ = self.tick_hot(rows, steps=(0, 30, 61, 90, 120))
+        self.assertEqual(rec.calls, [])
+
+    def test_the_log_names_who_and_why_for_renice_and_failure(self):
+        with mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home}):
+            rows = fleet() + [row(160, 100, HOT, "yes", "/usr/bin/yes")]
+            rec = Recorder({160: PermissionError(1, "Operation not permitted")})
+            state = fresh_state()
+            with mock.patch.object(cg.proctable, "read_sessions", lambda pids: {100: "54a32719"}), \
+                    mock.patch.object(cg.proctable, "read_cwds_soft", lambda pids: {100: "/Users/x/proj"}), \
+                    mock.patch.object(cg.meter, "set_nice", rec), mock.patch.object(cg.meter, "current_nice", lambda pid: 0), \
+                    mock.patch.object(cg.meter, "read_identity", steady_identity):
+                for t in (0, 30, 61):
+                    state["meter"] = cg.meter.tick(rows, config(), state, NOW + t, ME, 10)["meter"]
+            text = ""
+            for name in os.listdir(os.path.join(self.home, "logs")):
+                with open(os.path.join(self.home, "logs", name)) as f:
+                    text += f.read()
+        lowered = [l for l in text.splitlines() if "lowered pid 102" in l]
+        failed = [l for l in text.splitlines() if "could not lower pid 160" in l]
+        self.assertEqual((len(lowered), len(failed)), (1, 1), text)
+        for line in lowered + failed:
+            for want in ("agent pid 100", "session 54a32719", "folder /Users/x/proj", "lane proj", "cores for 61s"):
+                self.assertIn(want, line)
+
+    def test_a_reused_pid_is_not_reniced_and_logs_the_skip(self):
+        calls = []
+
+        def ident(pid):
+            calls.append(pid)
+            return {"comm": "c%d" % pid, "start": "1.%06d" % (len(calls) if len(calls) > 3 else 1)}
+        with mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home}):
+            rec, _ = self.tick_hot(fleet(), ident=ident)
+            text = open(os.path.join(self.home, "logs", "cpu-guard.log")).read()
+        self.assertEqual(rec.calls, [])
+        self.assertIn("skipped pid 102", text)
+
+    def test_a_reused_pid_never_inherits_the_old_streak(self):
+        gen = {"n": 1}
+        state = fresh_state()
+        rec = Recorder()
+        for t, n in ((0, 1), (30, 1), (61, 2)):
+            gen["n"] = n
+            with mock.patch.object(cg.meter, "set_nice", rec), mock.patch.object(cg.meter, "current_nice", lambda pid: 0), \
+                    mock.patch.object(cg.meter, "read_identity", lambda pid: {"comm": "pmset", "start": "%d.000000" % gen["n"]}):
+                res = cg.meter.tick(fleet(), config(), state, NOW + t, ME, 10)
+            state["meter"] = res["meter"]
+        self.assertEqual((rec.calls, res["lowered"]), ([], []))
+        self.assertEqual(list(state["meter"]["streaks"]), ["102:2.000000"])
+        self.assertEqual(state["meter"]["streaks"]["102:2.000000"], NOW + 61)
+
+    def test_an_approx_row_is_never_lowered(self):
+        rows = [dict(r, approx=True) if r["pid"] == 102 else r for r in fleet()]
+        rec, _ = self.tick_hot(rows, steps=(0, 30, 61, 90, 120))
+        self.assertEqual(rec.calls, [])
+
+    def test_a_process_whose_identity_is_gone_is_not_hot(self):
+        rec, state = self.tick_hot(fleet(), ident=lambda pid: None, steps=(0, 30, 61))
+        self.assertEqual((rec.calls, state["meter"]["streaks"]), ([], {}))
+
+
+class UnreadableUsage(GuardCase):
+    def test_an_odd_errno_skips_that_process_logs_it_and_carries_on(self):
+        class Lib:
+            def proc_pid_rusage(self, pid, flavor, buf):
+                if pid == 7:
+                    import ctypes
+                    ctypes.set_errno(5)
+                    return -1
+                buf[2] = 1_000_000_000
+                return 0
+        with mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home}), mock.patch.object(cg.proctable, "libproc", lambda: Lib()), \
+                mock.patch.object(cg.proctable, "timebase", lambda: (1, 1)):
+            out = cg.proctable.cpu_times([7, 8])
+            text = open(os.path.join(self.home, "logs", "cpu-guard.log")).read()
+        self.assertEqual(list(out), [8])
+        self.assertIn("skipped pid 7", text)
+
+
 class Measure(unittest.TestCase):
     def test_exact_deltas_for_own_processes_and_ps_for_the_rest(self):
         rows = [row(1, 0, 50.0, "a", "a"), row(2, 0, 70.0, "b", "b", 0)]
@@ -394,7 +497,7 @@ class Live(GuardCase):
         busy = [r for r in rows if r["pid"] != p.pid]
         self.assertTrue(busy, rows)
         pid = busy[0]["pid"]
-        self.assertEqual(os.getpriority(os.PRIO_PROCESS, pid), 0)
+        before = os.getpriority(os.PRIO_PROCESS, pid)
         state = fresh_state()
         cfg = config(cores=0.2, after=1)
         now = time.time()
@@ -405,7 +508,7 @@ class Live(GuardCase):
         second = cg.meter.tick(rows, cfg, state, now + 2, mine, 10)
         self.assertEqual([e["pid"] for e in second["lowered"]], [pid])
         self.assertEqual(os.getpriority(os.PRIO_PROCESS, pid), 10)
-        self.assertEqual(os.getpriority(os.PRIO_PROCESS, p.pid), 0)
+        self.assertEqual(os.getpriority(os.PRIO_PROCESS, p.pid), os.getpriority(os.PRIO_PROCESS, os.getpid()))
         out = subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
         self.assertNotIn("T", out)
         self.assertIsNone(p.poll())
@@ -415,11 +518,12 @@ class Live(GuardCase):
         time.sleep(1.0)
         rows, mine = self.tree_rows(p.pid)
         pid = [r for r in rows if r["pid"] != p.pid][0]["pid"]
+        before = os.getpriority(os.PRIO_PROCESS, pid)
         state = fresh_state()
         for dt in (0, 2, 4):
             res = cg.meter.tick(rows, config("off", after=1), state, time.time() + dt, mine, 10)
             state["meter"] = res["meter"]
-        self.assertEqual(os.getpriority(os.PRIO_PROCESS, pid), 0)
+        self.assertEqual(os.getpriority(os.PRIO_PROCESS, pid), before)
 
     def test_live_classes_sum_to_the_logical_cpus(self):
         mine = os.getuid()

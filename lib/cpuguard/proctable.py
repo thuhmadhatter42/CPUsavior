@@ -6,7 +6,7 @@ import os
 import re
 import subprocess
 
-from cpuguard import errors
+from cpuguard import errors, log
 
 
 PS = "/bin/ps"
@@ -16,6 +16,8 @@ PROC_PIDT_SHORTBSDINFO, SHORTBSDINFO_WORDS, SZOMB = 13, 16, 5
 RUSAGE_INFO_V2, RUSAGE_WORDS = 2, 64
 RU_USER_TIME, RU_SYSTEM_TIME, RU_FOOTPRINT = 2, 3, 9
 PID_MAX = 99999
+PROC_PIDTBSDINFO, BSDINFO_SIZE = 3, 136
+BSDINFO_COMM, BSDINFO_COMM_LEN, BSDINFO_START = 48, 16, 120
 _LIBPROC = []
 
 
@@ -95,6 +97,23 @@ def rusage(pid):
     if err in (errno.EPERM, errno.ESRCH):
         return None
     raise errors.GuardError("process usage could not be read for pid %d: %s" % (pid, os.strerror(err)))
+
+
+def identity(pid):
+    lib = libproc()
+    buf = ctypes.create_string_buffer(BSDINFO_SIZE)
+    ctypes.set_errno(0)
+    n = lib.proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, buf, BSDINFO_SIZE)
+    if n == BSDINFO_SIZE:
+        raw = buf.raw
+        comm = raw[BSDINFO_COMM:BSDINFO_COMM + BSDINFO_COMM_LEN].split(b"\0", 1)[0].decode("utf-8", "replace")
+        sec = int.from_bytes(raw[BSDINFO_START:BSDINFO_START + 8], "little")
+        usec = int.from_bytes(raw[BSDINFO_START + 8:BSDINFO_START + 16], "little")
+        return {"comm": comm, "start": "%d.%06d" % (sec, usec)}
+    err = ctypes.get_errno()
+    if n == 0 and err in (0, errno.ESRCH, errno.EPERM):
+        return None
+    raise errors.GuardError("the identity of pid %d could not be read: returned %d, %s" % (pid, n, os.strerror(err)))
 
 
 SHELLS = ("sh", "bash", "zsh", "dash", "ksh")
@@ -208,6 +227,14 @@ def read_cwds(pids):
     return parse_lsof(out.stdout)
 
 
+def read_cwds_soft(pids):
+    try:
+        return read_cwds(pids)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.error("meter: could not read the folders of pids %s: %s" % (sorted(pids), e))
+        return {}
+
+
 def held_tree(rows, running):
     kids = {}
     for r in rows:
@@ -251,7 +278,11 @@ def cpu_times(pids):
         return {}
     out = {}
     for pid in pids:
-        used = rusage(pid)
+        try:
+            used = rusage(pid)
+        except errors.GuardError as e:
+            log.error("meter: skipped pid %d, %s" % (pid, e))
+            continue
         if used is not None:
             out[pid] = used["cpu_ns"] / 1e9
     return out
