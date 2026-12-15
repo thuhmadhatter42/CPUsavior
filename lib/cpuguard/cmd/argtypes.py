@@ -71,3 +71,23 @@ def mem_arg(s):
     if v <= 0:
         raise argparse.ArgumentTypeError("RAM in GB, more than 0, or auto")
     return v
+
+
+def renice_cores_arg(s):
+    try:
+        v = float(s)
+    except ValueError:
+        v = 0.0
+    if not 0 < v <= 64:
+        raise argparse.ArgumentTypeError("cores of CPU use, more than 0 and at most 64")
+    return v
+
+
+def renice_after_arg(s):
+    try:
+        v = int(s)
+    except ValueError:
+        v = -1
+    if not 0 <= v <= 86400:
+        raise argparse.ArgumentTypeError("seconds, 0 to 86400")
+    return v

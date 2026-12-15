@@ -181,14 +181,15 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | lanes | lanes.py | `lane_cfg`, `ensure_lane`, `lane_need`, `derive_lane`, `resolve_lane`, `clean_label` | a lane's settings and optional fields; the lane of a folder; a job's size from its lane |
 | admission | admission.py | `need`, `view`, `View`, `decide`, `preview`, `blocked_by`, `line_head`, `wait_reasons`, `line_place`, `smooth_idle`, `free_cores`, `ceiling`, `booked`, `paced` | who goes in next, why the rest wait, where a job stands |
 | words | say.py | `n_cores`, `wait_text`, `place_text`, `fmt_dur`, `now_iso`, `tell` | every sentence people read: the one message, durations, stderr that cannot end the wait |
-| processes | proctable.py | `libproc`, `live_pids`, `default_holder`, `parse_ps`, `read_ps`, `read_cwds`, `held_tree` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers |
+| processes | proctable.py | `libproc`, `live_pids`, `default_holder`, `parse_ps`, `read_ps`, `read_cwds`, `read_uids`, `read_sessions`, `cpu_times`, `held_tree`, `is_agent_row`, `is_runtime_row` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers, uids, Claude session files, exact CPU time per pid (`proc_pid_rusage`) |
+| meter | meter.py | `read_rows`, `measure`, `classify`, `owners`, `tally`, `top_of`, `is_protected`, `tick`, `report`, `set_nice` | every process's CPU, named by who started it (in line, agent, Claude itself, J's apps, system, other); the one place that lowers a priority (nice 10, never a signal) |
 | use | usage.py | `job_cores_used` | the cores each running job really uses |
 | reload | reload.py | `code_stamp`, `module_files`, `reexec`, `resume_argv`, `remember_argv` | a waiter moves onto newly installed code (entry, release pointer or any module file) with its ticket and place |
 | slots | slots.py | `acquire`, `running_entry`, `drop_ticket`, `reap`, `caps_env`, `install_signal_raiser` | wait in line, admit, release, clear dead holders |
 | view | status.py | `snapshot`, `STATUS_PARTS`, `RUNNING_FIELDS`, `QUEUE_FIELDS`, `render` | status JSON (cpu, reserve, real use per job and for the Mac) and text |
-| agents | procs.py | `build_procs`, `collect_procs`, `classify_proc`, `is_agent_row`, `is_runtime_row` | every process linked to the agent that started it |
+| agents | procs.py | `build_procs`, `collect_procs`, `classify_proc` | every process linked to the agent that started it (schema 2: session, outside cores, hot since, lowered; classes; system and J's apps tops) |
 | rules | rules.py | `load_door`, `config_rules`, `door_path` | the door's classifier, loaded once; the custom rules |
-| commands | cmd/*.py | `add`, `run` in `enter`, `leave`, `run`, `status`, `lane`, `pool`, `adopt`, `procs`, `rule` | one command each: its parser and its run; `cmd/jobargs`, `cmd/argtypes` hold the shared flags and types |
+| commands | cmd/*.py | `add`, `run` in `enter`, `leave`, `run`, `status`, `lane`, `pool`, `adopt`, `procs`, `rule`, `meter` | one command each: its parser and its run; `cmd/jobargs`, `cmd/argtypes` hold the shared flags and types |
 | routing | main.py | `COMMANDS`, `build_parser`, `main` | args -> command; imports every module so one process never mixes two versions |
 | door | hooks/cpu-guard-door.py | `classify`, `shell_c_text`, `build_edits` | gate heavy commands (also inside `sh -c`); the deny text |
 
@@ -210,6 +211,8 @@ cpu-guard pool set-ceiling F                                      most cores run
 cpu-guard pool set-start-fraction F                               share of a job's cores that must be free to start, 0.5-1.0 (default 0.5)
 cpu-guard adopt PID --lane L [--label T]                          count a running process against the pool
 cpu-guard procs [--json]                                          every process linked to the agent that started it
+cpu-guard meter tick [--json] [--dry-run]                         sample the Mac, name the users, lower hot agent processes
+cpu-guard meter set [--renice on|off] [--cores X] [--after S]     the renice knob (default on, 0.8 cores, 60 s)
 cpu-guard rule add --comm NAME | --match GLOB [--label T]         gate one more command
 cpu-guard rule ls [--json]  |  rule rm ID
 cpu-guard --help | --version
@@ -228,6 +231,26 @@ biggest processes that belong to no agent. Schema: `docs/procs-schema.json` (sam
 It takes about 0.2 s. On any failure it still exits 0 and prints `{"error": "..."}` and logs the cause, so a
 poller never crashes. The app suggests gating a runaway group with `rule add --comm <name>` (never a `kind`
 `agent-runtime` group: Claude Code itself); nothing is gated until J says so.
+
+### meter: who uses the whole Mac, and the renice pass
+
+`meter tick` is the one actor (the app calls it every 10 s; with no app nothing is lowered). It samples every
+process twice 0.5 s apart: J's own by exact CPU-time deltas (`proc_pid_rusage`), other users' (root,
+`_spotlight`) by `ps` %cpu, flagged `approx` (libproc refuses them without sudo). Classes, first match:
+`in_line` (inside an admitted job), `agent_runtime` (Claude Code and its MCP servers), `agents_outside` (a `claude`
+process is an ancestor; attributed by `procs` to that session id and folder), `j_apps` (J's uid, inside a `.app`
+or a shell J started), `system` (another uid, or under `/System`, `/usr/libexec`, `/usr/sbin`, `/Library/Apple`),
+`other`. `procs --json` schema 2 sends them as `classes` (cores, summing to the logical CPUs; scaled down when approximate
+readings overshoot, `idle` never negative), plus `system_top`, `j_apps_top`, and per agent `session`, `outside_cores`,
+`hot_since`, `reniced`; `status --json` sends `renice` and `reniced_today`.
+
+Renice: on by default. A process of class `agents_outside`, J's uid, at or above `cores` (0.8) on every tick for `after`
+seconds (60) gets `setpriority(2, pid, 10)`, once. Never a signal, never `taskpolicy`, never background QoS, never sudo.
+Protected whatever the class: anything with no `claude` ancestor, a job inside the door, the guard's own waiters and
+`cpu-guard` processes, Pro Tools, Avid, `coreaudiod`, `WindowServer`, `Finder`, `Dock`, or a child of one. A pid that
+exits is skipped; EPERM is logged once and never retried. A priority cannot be raised back without root, so every renice
+is logged and listed. `--dry-run` reads and reports `would_lower`, writes and lowers nothing. State: `state.meter`
+(`streaks` since-times, `reniced`, `refused`, `at`, `day`, `count`); a gap over 35 s between ticks restarts every streak.
 
 ### rule: gate more than the built-in list
 

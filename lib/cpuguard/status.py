@@ -1,7 +1,7 @@
 import datetime
 import time
 
-from cpuguard import admission, home, knobs, lanes, log, machine, say, slots, store, usage
+from cpuguard import admission, home, knobs, lanes, log, machine, meter, say, slots, store, usage
 
 
 def inputs():
@@ -82,7 +82,12 @@ def queue_part(ctx):
     return {"queue": ctx["queue"]}
 
 
-STATUS_PARTS = [machine_part, pool_part, lanes_part, running_part, queue_part]
+def meter_part(ctx):
+    cfg = dict(knobs.RENICE_DEFAULT, **ctx["config"].get("renice", {}))
+    return {"renice": cfg["mode"], "reniced_today": meter.today_count(meter.meter_of(ctx["state"]), ctx["now"])}
+
+
+STATUS_PARTS = [machine_part, pool_part, lanes_part, running_part, queue_part, meter_part]
 
 
 def snapshot():

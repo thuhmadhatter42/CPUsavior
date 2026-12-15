@@ -168,7 +168,7 @@ _FIELDS = {"running": dict(_ENTRY, cores=int, pids=list), "queue": dict(_ENTRY, 
 _STATE_OPTIONAL = {
     "mem_avail": _nullable(_object_of(gb=_is_gb, at=_is_number)),
     "backfill_delay": _nullable(_object_of(head=_is_text, since=_is_number)),
-    "meter": _object_of(streaks=_map_of(_is_number), reniced=_list_of(lambda v: isinstance(v, dict))),
+    "meter": _object_of(streaks=_map_of(_is_number), reniced=_list_of(lambda v: isinstance(v, dict)), at=_nullable(_is_number), refused=_list_of(is_pid), day=lambda v: isinstance(v, str), count=lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0),
 }
 
 

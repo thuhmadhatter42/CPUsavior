@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "cpu-guard procs --json",
-  "description": "Machine view of every process linked to the agent (Claude Code session) that started it. One snapshot, read only, nothing is paused or stopped. Frozen for 0.1.x and 0.2.x: keys may be added, never renamed or removed. On failure the command still exits 0 and prints {\"error\": \"...\"} (the poll never crashes); check for the error key first. cpu = ps %CPU summed (100 = one core). An agent is the nearest ancestor process named claude (the Chrome native host is not one). top = the agent's biggest process groups (same program name, Claude Code's own processes kept apart as kind agent-runtime) outside an admitted job. Program names are readable: the versioned Claude binary is `claude`. Suggest gating only groups whose kind is not agent-runtime and whose gate_rule is null. Properties marked x-pending are schema 2: frozen by lane 0 of 0.2.0, not sent yet; lane D deletes the x-pending line of each as it starts sending it.",
+  "description": "Machine view of every process linked to the agent (Claude Code session) that started it. One snapshot, read only, nothing is paused or stopped. Frozen for 0.1.x and 0.2.x: keys may be added, never renamed or removed. On failure the command still exits 0 and prints {\"error\": \"...\"} (the poll never crashes); check for the error key first. cpu = ps %CPU summed (100 = one core). An agent is the nearest ancestor process named claude (the Chrome native host is not one). top = the agent's biggest process groups (same program name, Claude Code's own processes kept apart as kind agent-runtime) outside an admitted job. Program names are readable: the versioned Claude binary is `claude`. Suggest gating only groups whose kind is not agent-runtime and whose gate_rule is null.",
   "type": "object",
   "required": [
     "at",
@@ -146,22 +146,19 @@
           },
           "session": {
             "type": "string",
-            "description": "First 8 characters of the agent's session id, empty when unknown. Schema 2, frozen by lane 0 of 0.2.0; sent once lane D merges.",
-            "x-pending": true
+            "description": "First 8 characters of the agent's session id, empty when unknown."
           },
           "outside_cores": {
             "type": "number",
             "minimum": 0,
-            "description": "Cores the agent's processes outside the line use (ungated_cpu / 100). Schema 2, frozen by lane 0 of 0.2.0; sent once lane D merges.",
-            "x-pending": true
+            "description": "Cores the agent's processes outside the line use (ungated_cpu / 100)."
           },
           "hot_since": {
             "type": [
               "string",
               "null"
             ],
-            "description": "ISO time since an outside process of this agent has been at or above the renice threshold, null when none. Schema 2, frozen by lane 0 of 0.2.0; sent once lane D merges.",
-            "x-pending": true
+            "description": "ISO time since an outside process of this agent has been at or above the renice threshold, null when none."
           },
           "reniced": {
             "type": "array",
@@ -184,8 +181,7 @@
                 }
               }
             },
-            "description": "Processes lowered to nice 10 by the meter, newest last. Schema 2, frozen by lane 0 of 0.2.0; sent once lane D merges.",
-            "x-pending": true
+            "description": "Processes lowered to nice 10 by the meter, newest last."
           }
         }
       }
@@ -225,8 +221,7 @@
         1,
         2
       ],
-      "description": "2 when classes, system_top and j_apps_top are present. Schema 2, frozen by lane 0 of 0.2.0; sent once lane D merges.",
-      "x-pending": true
+      "description": "2 when classes, system_top and j_apps_top are present."
     },
     "classes": {
       "type": "object",
@@ -269,8 +264,7 @@
           "minimum": 0
         }
       },
-      "description": "Cores of CPU use by class, summing to logical_cpus: in_line (inside an admitted job), agents_outside (an agent's processes outside the line), agent_runtime (Claude Code itself and its MCP servers), j_apps (J's apps), system (other users and system paths), other, idle. Schema 2, frozen by lane 0 of 0.2.0; sent once lane D merges.",
-      "x-pending": true
+      "description": "Cores of CPU use by class, summing to logical_cpus: in_line (inside an admitted job), agents_outside (an agent's processes outside the line), agent_runtime (Claude Code itself and its MCP servers), j_apps (J's apps), system (other users and system paths), other, idle."
     },
     "system_top": {
       "type": "array",
@@ -298,8 +292,7 @@
           }
         }
       },
-      "description": "Biggest system processes, read only. Schema 2, frozen by lane 0 of 0.2.0; sent once lane D merges.",
-      "x-pending": true
+      "description": "Biggest system processes, read only."
     },
     "j_apps_top": {
       "type": "array",
@@ -327,8 +320,7 @@
           }
         }
       },
-      "description": "Biggest processes of J's apps, read only. Schema 2, frozen by lane 0 of 0.2.0; sent once lane D merges.",
-      "x-pending": true
+      "description": "Biggest processes of J's apps, read only."
     }
   }
 }

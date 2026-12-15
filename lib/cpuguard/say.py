@@ -42,6 +42,10 @@ def now_iso():
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def iso_of(epoch):
+    return datetime.datetime.fromtimestamp(epoch).astimezone().isoformat(timespec="seconds")
+
+
 def fmt_dur(sec):
     sec = int(max(0, sec))
     if sec < 60:
