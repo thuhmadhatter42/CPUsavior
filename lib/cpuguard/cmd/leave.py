@@ -4,6 +4,8 @@ from cpuguard import slots
 
 
 NAME = "leave"
+SIGNAL_TRAPS = (("TERM", 143), ("INT", 130), ("HUP", 129))
+KILL_RCS = tuple(sorted([rc for _, rc in SIGNAL_TRAPS] + [137]))
 
 
 def add(subparsers):
@@ -15,7 +17,7 @@ def add(subparsers):
 def cause_of(rc):
     if rc is None or rc == 0:
         return "exited"
-    return "killed" if rc > 128 else "failed"
+    return "killed" if rc in KILL_RCS else "failed"
 
 
 def run(args, tail):

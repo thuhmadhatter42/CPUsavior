@@ -4,7 +4,6 @@ import fnmatch
 import importlib.machinery
 import importlib.util
 import json
-import math
 import os
 import re
 import shlex
@@ -643,7 +642,7 @@ def size_flags(line, kind):
     if line:
         out += "--cores %d " % line["place"]["needs"]
         mem = line["place"]["mem_needs"]
-        if isinstance(mem, (int, float)) and math.isfinite(mem) and mem > 0:
+        if cli_module().store.is_number(mem) and mem > 0:
             out += "--mem %g " % max(0.1, round(mem, 1))
     if kind:
         out += "--kind %s " % shlex.quote(kind)

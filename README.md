@@ -45,8 +45,8 @@ bypass). It denies it and hands the agent the exact command to send instead:
 __cg=$(~/.claude/scripts/cpu-guard enter --holder $$ --lane Jtools --cores 4 --mem 8 --kind waf --who 54a32719 --label 'waf build'); __cgrc=$?; if [ "$__cgrc" -ge 128 ]; then (exit "$__cgrc"); else eval "$__cg"; fi && ./waf build -j"$CPU_GUARD_JOBS"
 ```
 
-`enter` waits in line, then prints `export` lines and an `EXIT` trap that gives the slot back when
-the agent's shell ends. The deny text also says where the job would stand (`CPU Savior: you'll be #2 in line
+`enter` waits in line, then prints `export` lines and traps that give the slot back when
+the agent's shell ends: `EXIT` leaves with the shell's exit status, `TERM`, `INT` and `HUP` leave with 143, 130 and 129; every handler disarms all four first, so `leave` runs once. The deny text also says where the job would stand (`CPU Savior: you'll be #2 in line
 for 4 cores (1 job ahead: t-1096 thekitchen); 1.6 free now; 3 running.`); when anyone is ahead or the cores are not
 free the agent is told to use `run_in_background: true`. To ask for another size the agent changes `--cores N`. The
 door takes one CPU reading (0.25 s) for this; a reading that fails leaves the line unread, logged to door-errors.log,
@@ -227,7 +227,7 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 
 ```
 cpu-guard enter [--lane L] [--cores N] [--mem GB] [--kind K] [--who S] [--label T] [--holder PID]   wait, then print exports + trap
-cpu-guard leave [--ticket T]                                      give the slot back
+cpu-guard leave [--ticket T] [--rc N]                             give the slot back (N = the job's exit status, recorded as the cause)
 cpu-guard run [--lane L] [--cores N] [--mem GB] [--kind K] -- CMD ...                   wait, run, give back, pass the exit code on
 cpu-guard status [--json]                                         pool, lanes, running, line, log paths
 cpu-guard lane set L [--cores N] [--mem GB|auto] [--priority high|normal|low] [--door open|closed]

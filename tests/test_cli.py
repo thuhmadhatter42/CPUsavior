@@ -158,7 +158,7 @@ class EnterLeave(GuardCase):
         lines = r.stdout.splitlines()
         fifo = os.path.join(self.home, "slots", "t-1.fifo")
         self.assertEqual(lines[0], "export CPU_GUARD_TICKET=t-1 CPU_GUARD_JOBS=4 MAKEFLAGS='-j4 --jobserver-auth=fifo:%s' JOBS=4 CMAKE_BUILD_PARALLEL_LEVEL=4 CARGO_BUILD_JOBS=4 CPU_GUARD_HELD=1 CPU_GUARD_JOBSERVER=fifo:%s" % (fifo, fifo))
-        self.assertTrue(lines[1].startswith("trap '") and lines[1].endswith(" leave --ticket t-1 --rc $?' EXIT"), lines[1])
+        self.assertTrue(lines[1].startswith("trap '") and lines[1].endswith(" leave --ticket t-1 --rc $__cg_rc; unset __cg_rc' EXIT"), lines[1])
         self.assertIn("waited", r.stderr)
         self.assertEqual(len(self.status()["running"]), 1)
         self.assertEqual(self.cli("leave", "--ticket", "t-1").returncode, 0)

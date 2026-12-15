@@ -3,7 +3,7 @@ import shlex
 import sys
 
 from cpuguard import errors, home, keeper, lanes, log, proctable, slots
-from cpuguard.cmd import argtypes, jobargs
+from cpuguard.cmd import argtypes, jobargs, leave
 
 
 NAME = "enter"
@@ -29,7 +29,12 @@ def run(args, tail):
         prefix = ""
         if os.environ.get("CPU_GUARD_HOME"):
             prefix = "CPU_GUARD_HOME=%s " % shlex.quote(os.environ["CPU_GUARD_HOME"])
-        trap = "trap %s EXIT" % shlex.quote("%s%s leave --ticket %s --rc $?" % (prefix, shlex.quote(home.entry_path()), granted["ticket"]))
+        leave_cmd = "%s%s leave --ticket %s" % (prefix, shlex.quote(home.entry_path()), granted["ticket"])
+        disarm = "trap - EXIT %s" % " ".join(name for name, _ in leave.SIGNAL_TRAPS)
+        lines = ["trap %s EXIT" % shlex.quote("__cg_rc=$?; %s; %s --rc $__cg_rc; unset __cg_rc" % (disarm, leave_cmd))]
+        for name, rc in leave.SIGNAL_TRAPS:
+            lines.append("trap %s %s" % (shlex.quote("%s; %s --rc %d; exit %d" % (disarm, leave_cmd, rc, rc)), name))
+        trap = "\n".join(lines)
         sys.stdout.write(exports + "\n" + trap + "\n")
         sys.stdout.flush()
         return 0

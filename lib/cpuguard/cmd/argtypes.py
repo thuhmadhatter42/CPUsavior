@@ -1,5 +1,4 @@
 import argparse
-import math
 
 from cpuguard import knobs, store
 
@@ -69,7 +68,7 @@ def _gb(s, floor_open, what, allow_auto=False):
         v = float(s)
     except ValueError:
         v = None
-    if v is None or not math.isfinite(v) or v < 0 or (floor_open and v == 0):
+    if v is None or not store.is_number(v) or v < 0 or (floor_open and v == 0):
         raise argparse.ArgumentTypeError(what)
     return v
 

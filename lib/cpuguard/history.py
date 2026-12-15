@@ -2,7 +2,7 @@ import json
 import os
 import time
 
-from cpuguard import home, knobs, log
+from cpuguard import home, knobs, log, store
 
 
 NAME = "history.jsonl"
@@ -10,6 +10,7 @@ KEEP_PER_KEY = 50
 COMPACT_AT_LINES = 2000
 MIN_RUNS_TIME = 5
 MIN_RUNS_MEM = 3
+OPTIONAL_NUMBERS = ("mem_peak", "mem_need", "cores", "waited_s", "delayed_head_s")
 
 
 def key_of(lane, kind):
@@ -17,8 +18,14 @@ def key_of(lane, kind):
 
 
 def row_ok(r):
-    return (isinstance(r, dict) and isinstance(r.get("lane"), str) and isinstance(r.get("wall_s"), (int, float)) and not isinstance(r.get("wall_s"), bool)
-            and isinstance(r.get("end_ts"), (int, float)) and not isinstance(r.get("end_ts"), bool))
+    if not isinstance(r, dict) or not isinstance(r.get("lane"), str):
+        return False
+    if not store.is_number(r.get("wall_s")) or not store.is_number(r.get("end_ts")):
+        return False
+    for key in OPTIONAL_NUMBERS:
+        if r.get(key) is not None and not store.is_number(r[key]):
+            return False
+    return True
 
 
 def entry_row(entry, now, cause, host):
@@ -117,6 +124,6 @@ def learned_mem(rows):
     keys = {}
     for r in rows:
         peak = r.get("mem_peak")
-        if r.get("cause") == "exited" and isinstance(peak, (int, float)) and not isinstance(peak, bool) and peak > 0:
+        if r.get("cause") == "exited" and store.is_number(peak) and peak > 0:
             keys.setdefault(key_of(r["lane"], r.get("kind")), []).append(peak)
     return dict((k, round(percentile(v, 0.9) * knobs.MEM_PEAK_MARGIN, 3)) for k, v in keys.items() if len(v) >= MIN_RUNS_MEM)
