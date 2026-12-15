@@ -234,6 +234,51 @@ class FifoLifecycle(GatherLock):
         os.close(fd)
 
 
+class FillIsAtomic(GatherLock):
+    def test_a_keeper_killed_mid_fill_leaves_no_fifo_at_the_final_path_and_respawn_cleans_the_make(self):
+        code = ("import os, signal, sys\nsys.path.insert(0, %r)\nfrom cpuguard import jobserver\n"
+                "jobserver.os.write = lambda fd, data: os.kill(os.getpid(), signal.SIGKILL)\n"
+                "jobserver.create('t-1', 4)\n") % os.path.join(helpers.ROOT, "lib")
+        r = subprocess.run([PY, "-c", code], env=dict(os.environ, CPU_GUARD_HOME=self.home))
+        self.assertEqual(r.returncode, -signal.SIGKILL)
+        self.assertEqual(sorted(os.listdir(cg.slotfiles.directory())), ["t-1.make"])
+        fd, fifo = cg.jobserver.create("t-1", 4)
+        self.assertEqual(fifo_bytes(fifo), 3)
+        self.assertEqual(sorted(os.listdir(cg.slotfiles.directory())), ["t-1.fifo"])
+        os.close(fd)
+
+    def test_a_fresh_fifo_while_the_job_lives_is_warned_and_a_first_one_is_not(self):
+        fd, fifo = cg.jobserver.create("t-1", 4)
+        os.unlink(fifo)
+        os.close(fd)
+        fd, _ = cg.jobserver.create("t-1", 4, live=True)
+        os.close(fd)
+        cg.slotfiles.remove("t-1")
+        fd, _ = cg.jobserver.create("t-1", 4)
+        os.close(fd)
+        with open(os.path.join(self.home, "logs", "cpu-guard.log")) as f:
+            lines = [l for l in f if "t-1 is gone while the job lives" in l]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("WARNING", lines[0])
+        self.assertIn("exceed the grant", lines[0])
+
+    def test_a_write_back_that_fails_is_logged_and_does_not_raise(self):
+        fd, fifo = cg.jobserver.create("t-1", 4)
+        real = os.write
+
+        def broken(f, data):
+            if data == b"++":
+                raise BrokenPipeError(32, "Broken pipe")
+            return real(f, data)
+
+        with mock.patch.object(cg.jobserver.os, "write", broken):
+            with cg.jobserver.borrow(fifo, 2):
+                pass
+        with open(os.path.join(self.home, "logs", "cpu-guard.log")) as f:
+            self.assertIn("write-back of 2 slots", f.read())
+        os.close(fd)
+
+
 class SpawnFailureIsLogged(GatherLock):
     def log_text(self):
         with open(os.path.join(self.home, "logs", "cpu-guard.log")) as f:
@@ -267,6 +312,9 @@ class TheTableOfGrants(unittest.TestCase):
             with mock.patch.object(cg.grants.subprocess, "run", side_effect=AssertionError("probed twice")):
                 self.assertEqual(cg.grants.version_of("ninja", "./link", d), (1, 13))
             self.assertIsNone(cg.grants.version_of("ninja", "./nope", d))
+            self.assertIsNone(cg.grants.version_of("ninja", "./nope", d))
+            with open(os.path.join(home, "logs", "cpu-guard.log")) as f:
+                self.assertEqual(f.read().count("nope not found"), 1)
         finally:
             del os.environ["CPU_GUARD_HOME"]
             helpers.shutil.rmtree(d, ignore_errors=True)

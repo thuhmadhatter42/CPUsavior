@@ -92,6 +92,7 @@ def poll_loop(ticket, watched):
 
 def serve(ticket):
     slotfiles.ensure()
+    respawned = os.path.exists(slotfiles.path(ticket, "lock"))
     lock_fd = os.open(slotfiles.path(ticket, "lock"), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -107,7 +108,7 @@ def serve(ticket):
             slotfiles.remove(ticket)
             return
         try:
-            fifo_fd, fifo = jobserver.create(ticket, run["cores"])
+            fifo_fd, fifo = jobserver.create(ticket, run["cores"], respawned)
         except OSError as e:
             log.error("jobserver FIFO for %s not made: %s" % (ticket, e))
             fifo_fd, fifo = None, None

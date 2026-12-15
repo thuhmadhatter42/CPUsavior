@@ -8,6 +8,7 @@ from cpuguard import log
 
 NINJA_JOINS_FIFO = (1, 13)
 _VERSIONS = {}
+_MISSING = set()
 
 
 def grant_flags(tool, version, n):
@@ -35,7 +36,10 @@ def version_of(tool, program, cwd=None):
         return None
     real = resolve(program, cwd)
     if real is None:
-        log.error("grants: %s not found (cwd %s), version unknown" % (program, cwd or os.getcwd()))
+        key = program if os.path.isabs(program) or os.sep not in program else os.path.join(cwd or os.getcwd(), program)
+        if key not in _MISSING:
+            _MISSING.add(key)
+            log.error("grants: %s not found (cwd %s), version unknown" % (program, cwd or os.getcwd()))
         return None
     if real not in _VERSIONS:
         try:
