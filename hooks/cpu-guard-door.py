@@ -227,6 +227,16 @@ BUILD = re.compile(r"^build([:\-].*)?$")
 TIMEOUT_DUR = re.compile(r"^(\d+(\.\d+)?[smhd]?|\$.*)$")
 PYTHON = re.compile(r"^python[0-9.]*$")
 RUNNERS = ("npx", "bunx", "pnpx", "npm", "pnpm", "yarn", "bun")
+RUNNER_VALUE_FLAGS = {
+    "npx": ("-p", "--package"),
+    "bunx": ("-p", "--package"),
+    "pnpx": ("-p", "--package"),
+    "npm": ("--prefix", "-w", "--workspace", "-C", "-p", "--package"),
+    "pnpm": ("--filter", "-F", "--dir", "-C", "--workspace", "-p", "--package"),
+    "yarn": ("--cwd", "-p", "--package"),
+    "bun": ("--cwd", "-p", "--package"),
+}
+NODE_EXT = (".js", ".mjs", ".cjs")
 TSC_TOOLS = ("tsc", "vue-tsc")
 TSC_LIGHT = ("-v", "-h", "--help", "--version")
 BROWSER_PW_SUB = ("test", "screenshot", "pdf", "open", "codegen", "cr", "ff", "wk")
@@ -299,12 +309,28 @@ def _in_real_search(path, cwd):
 
 
 def _package_tool(name, args):
+    if name == "corepack":
+        k = 0
+        while k < len(args) and args[k].startswith("-"):
+            k += 1
+        return _package_tool(os.path.basename(args[k]), args[k + 1:]) if k < len(args) else (None, [])
+    if name in ("node", "nodejs"):
+        if any(a in ("-e", "-p", "--eval", "--print") for a in args):
+            return None, []
+        rest = [a for a in args if not a.startswith("-")]
+        if not rest:
+            return None, []
+        script = os.path.basename(rest[0])
+        return os.path.splitext(script)[0] if script.endswith(NODE_EXT) else script, args[args.index(rest[0]) + 1:]
     if name not in RUNNERS:
         return name, args
+    valued = RUNNER_VALUE_FLAGS[name]
     k = 0
     while k < len(args):
         a = args[k]
-        if a in ("-p", "--package"):
+        if a in valued:
+            k += 2
+        elif name == "yarn" and a == "workspace":
             k += 2
         elif a.startswith("-") or a in ("exec", "dlx", "x", "run"):
             k += 1
