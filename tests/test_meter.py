@@ -3,6 +3,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -79,6 +80,10 @@ class Classes(unittest.TestCase):
         want = {100: "agent_runtime", 101: "agents_outside", 102: "agents_outside", 103: "agent_runtime", 110: "j_apps", 111: "j_apps",
                 120: "system", 121: "system", 130: "j_apps", 140: "other", 150: "j_apps", 151: "j_apps", 152: "j_apps", 1: "system"}
         self.assertEqual(cls, want)
+
+    def test_an_unknown_owner_is_named_without_reading_any_process(self):
+        with mock.patch.object(cg.meter.proctable, "read_sessions", side_effect=AssertionError("read")):
+            self.assertEqual(cg.meter.who_of(None), "unknown agent")
 
     def test_a_job_inside_the_door_is_in_line_before_anything_else(self):
         cls = classes_of(fleet(), held={102})
@@ -298,9 +303,16 @@ class Guards(GuardCase):
     def test_a_hot_j_app_or_system_process_is_never_reniced(self):
         rows = fleet() + [row(153, 151, 150.0, "vim", "vim big.txt"), row(154, 150, 160.0, "TermChild", "/usr/bin/yes"),
                           row(155, 1, 170.0, "kernelish", "/usr/libexec/hotd", 0), row(156, 1, 180.0, "sysd", "/System/Library/CoreServices/sysd")]
-        rows = [r for r in rows if r["pid"] != 102]
-        rec, _ = self.tick_hot(rows, steps=(0, 30, 61, 90, 120))
-        self.assertEqual(rec.calls, [])
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"CPU_GUARD_HOME": home}), \
+                mock.patch.object(cg.proctable, "read_sessions", lambda pids: {}), mock.patch.object(cg.proctable, "read_cwds_soft", lambda pids: {}):
+            cg.meter.log.reset_logs()
+            rec, _ = self.tick_hot(rows, steps=(0, 30, 61, 90, 120))
+            text = ""
+            for name in os.listdir(os.path.join(home, "logs")):
+                with open(os.path.join(home, "logs", name)) as f:
+                    text += f.read()
+            cg.meter.log.reset_logs()
+        self.assertEqual(rec.calls, [102], text)
 
     def test_the_log_names_who_and_why_for_renice_and_failure(self):
         with mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home}):
@@ -497,7 +509,6 @@ class Live(GuardCase):
         busy = [r for r in rows if r["pid"] != p.pid]
         self.assertTrue(busy, rows)
         pid = busy[0]["pid"]
-        before = os.getpriority(os.PRIO_PROCESS, pid)
         state = fresh_state()
         cfg = config(cores=0.2, after=1)
         now = time.time()

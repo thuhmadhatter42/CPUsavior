@@ -154,6 +154,8 @@ def read_identity(pid):
 
 
 def who_of(apid):
+    if apid is None:
+        return "unknown agent"
     session = proctable.read_sessions([apid]).get(apid, "?")
     folder = proctable.read_cwds_soft([apid]).get(apid, "")
     return "agent pid %d session %s folder %s lane %s" % (apid, session, folder or "?", lanes.derive_lane(folder) if folder else "?")
@@ -218,7 +220,7 @@ def tick(rows, config, state, now, mine, logical, dry_run=False):
             would.append(entry)
             continue
         why = "%.2f cores for %ds, limit %.2f cores for %ds" % (hot[pid]["cpu"] / 100.0, now - streaks[key], cfg["cores"], cfg["after_s"])
-        who = who_of(owner[pid])
+        who = who_of(owner.get(pid))
         again = read_identity(pid)
         if again != idents[pid]:
             log.info("meter: skipped pid %d (%s), it is no longer the process seen hot: was %s, now %s" % (pid, hot[pid]["name"], idents[pid], again))
