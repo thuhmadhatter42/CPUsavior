@@ -48,8 +48,10 @@ def _limit():
 
 
 def spawn(argv, **kw):
+    if "preexec_fn" in kw:
+        raise ValueError("spawn sets its own preexec_fn for the time limit")
     kw["start_new_session"] = True
-    kw.setdefault("preexec_fn", _limit)
+    kw["preexec_fn"] = _limit
     p = subprocess.Popen(argv, **kw)
     _GROUPS.add(p.pid)
     return p
