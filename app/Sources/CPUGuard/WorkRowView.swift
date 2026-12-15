@@ -277,38 +277,33 @@ struct CoreStepper: View {
         self.set = set
     }
 
-    static func shown(_ value: Int, in range: ClosedRange<Int>) -> Int {
-        min(range.upperBound, max(range.lowerBound, value))
+    static func shown(_ value: Int, in range: ClosedRange<Int>) -> Int? { range.contains(value) ? value : nil }
+
+    static func stepped(_ value: Int, in range: ClosedRange<Int>, by delta: Int) -> Int? { shown(value + delta, in: range) }
+
+    private static var loggedOutOfRange = Set<String>()
+
+    private static func noteOutOfRange(_ engine: Int, _ range: ClosedRange<Int>) {
+        let key = "\(engine)@\(range)"
+        guard loggedOutOfRange.insert(key).inserted else { return }
+        AppLog.shared.error("stepper", "engine holds \(engine), outside \(range.lowerBound)...\(range.upperBound); showing no value")
     }
 
-    static func stepped(_ value: Int, in range: ClosedRange<Int>, by delta: Int) -> Int {
-        shown(shown(value, in: range) + delta, in: range)
-    }
-
-    private static var loggedClamps = Set<String>()
-
-    private static func noteClamp(_ engine: Int, _ shown: Int, _ range: ClosedRange<Int>) {
-        guard engine != shown else { return }
-        let key = "\(engine)>\(shown)@\(range)"
-        guard loggedClamps.insert(key).inserted else { return }
-        AppLog.shared.info("stepper", "engine holds \(engine), outside \(range.lowerBound)...\(range.upperBound); showing and stepping from \(shown)")
-    }
-
-    private var value: Int {
+    private var value: Int? {
         let v = Self.shown(engineValue, in: range)
-        Self.noteClamp(engineValue, v, range)
+        if v == nil { Self.noteOutOfRange(engineValue, range) }
         return v
     }
 
     var body: some View {
         HStack(spacing: 0) {
-            stepButton("minus", Self.stepped(value, in: range, by: -step), can: value > range.lowerBound, name: "Fewer cores")
-            Text(unit.map { "\(value) \($0)" } ?? "\(value)")
+            stepButton("minus", value.flatMap { Self.stepped($0, in: range, by: -step) }, name: "Fewer cores")
+            Text(unit.map { "\(Shown.count(value)) \($0)" } ?? Shown.count(value))
                 .font(Look.number(11, .medium))
                 .foregroundColor(Look.text)
                 .fixedSize()
                 .frame(minWidth: 16)
-            stepButton("plus", Self.stepped(value, in: range, by: step), can: value < range.upperBound, name: "More cores")
+            stepButton("plus", value.flatMap { Self.stepped($0, in: range, by: step) }, name: "More cores")
         }
         .frame(height: 22)
         .background(RoundedRectangle(cornerRadius: 5).fill(Look.control))
@@ -317,23 +312,23 @@ struct CoreStepper: View {
         .opacity(enabled ? 1 : 0.4)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Cores")
-        .accessibilityValue("\(value)")
+        .accessibilityValue(Shown.count(value))
         .accessibilityAdjustableAction { dir in
             switch dir {
-            case .increment: if value < range.upperBound { set(Self.stepped(value, in: range, by: step)) }
-            case .decrement: if value > range.lowerBound { set(Self.stepped(value, in: range, by: -step)) }
+            case .increment: if let v = value, let to = Self.stepped(v, in: range, by: step) { set(to) }
+            case .decrement: if let v = value, let to = Self.stepped(v, in: range, by: -step) { set(to) }
             @unknown default: break
             }
         }
     }
 
-    private func stepButton(_ symbol: String, _ to: Int, can: Bool, name: String) -> some View {
-        Button { set(to) } label: {
+    private func stepButton(_ symbol: String, _ to: Int?, name: String) -> some View {
+        Button { if let to { set(to) } } label: {
             Image(systemName: symbol).font(.system(size: 8, weight: .bold)).frame(width: 18, height: 22).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundColor(can ? theme.color : Look.faint)
-        .disabled(!can)
+        .foregroundColor(to == nil ? Look.faint : theme.color)
+        .disabled(to == nil)
         .accessibilityLabel(name)
     }
 }

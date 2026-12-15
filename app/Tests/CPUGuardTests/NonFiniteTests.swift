@@ -39,7 +39,7 @@ final class NonFiniteTests: DecodingTestCase {
             }
             XCTAssertNil(JobRam(s))
             for q in s.queue { XCTAssertNil(JobText.heldUp(s, q)) }
-            XCTAssertEqual(JobText.linkedFree(s), 0)
+            XCTAssertNil(JobText.linkedFree(s))
             assertClean(shown, "status \(bad)")
         }
     }
@@ -72,7 +72,7 @@ final class NonFiniteTests: DecodingTestCase {
     func testEveryFormatterShowsTheMarkForNegativeHugeAndNonFiniteInput() {
         for bad in Self.invalid {
             let all = [Shown.number(bad, .cores), Shown.cores(bad), Shown.load(bad), Shown.corePhrase(bad), Shown.pointsPhrase(bad), Shown.count(bad),
-                       Shown.plain(bad, .gb), Shown.plain(bad, .cores), Shown.plain(bad, .percent), Shown.gb(bad), Shown.gb(bad, unit: false),
+                       Shown.plain(bad, .gb), Shown.plain(bad, .cores), Shown.plain(bad, .share), Shown.gb(bad), Shown.gb(bad, unit: false),
                        Shown.memoryMB(bad), Shown.bytes(bad), Shown.rate(bad), Shown.perSecond(bad), Shown.percent(bad),
                        Shown.percentPoints(bad), Shown.duration(bad)]
             XCTAssertEqual(Set(all), [Shown.mark], "\(bad)")
@@ -90,8 +90,8 @@ final class NonFiniteTests: DecodingTestCase {
         XCTAssertEqual(Shown.cores(4097), Shown.mark)
         XCTAssertEqual(Shown.gb(1e6), "1000000 GB")
         XCTAssertEqual(Shown.gb(1e6 + 1), Shown.mark)
-        XCTAssertEqual(Shown.percentPoints(1000), "1000%")
-        XCTAssertEqual(Shown.percentPoints(1001), Shown.mark)
+        XCTAssertEqual(Shown.percentPoints(100), "100%")
+        XCTAssertEqual(Shown.percentPoints(100.5), Shown.mark)
         XCTAssertEqual(Shown.count(1e9), "1000000000")
         XCTAssertEqual(Shown.count(1e9 + 1), Shown.mark)
         XCTAssertEqual(Shown.duration(0), "0s")
@@ -161,7 +161,58 @@ final class NonFiniteTests: DecodingTestCase {
                        Shown.gb(bad), Shown.gb(bad, unit: false), Shown.memoryMB(bad), Shown.bytes(bad), Shown.rate(bad), Shown.perSecond(bad),
                        Shown.percent(bad), Shown.percentPoints(bad), Shown.duration(bad)]
             XCTAssertEqual(Set(all), [Shown.mark], "\(bad)")
-            XCTAssertEqual(Shown.fraction(bad), 0)
+            XCTAssertNil(Shown.fraction(bad))
         }
+    }
+
+    func testNoModelValueTurnsABadInputIntoAReading() throws {
+        for bad in Self.invalid + [1.0000001] {
+            XCTAssertNil(Shown.fraction(bad), "\(bad)")
+        }
+        XCTAssertEqual(Shown.fraction(0), 0)
+        XCTAssertEqual(Shown.fraction(1), 1)
+        for bad in [Double.nan, .infinity, -1, 5] {
+            XCTAssertNil(CPULoad(user: bad, system: 0, idle: 1).busy, "\(bad)")
+            XCTAssertNil(CPULoad(user: 0, system: bad, idle: 1).busy, "\(bad)")
+            XCTAssertNil(CPULoad(user: 0.5, system: 0, idle: bad).busy, "\(bad)")
+        }
+        XCTAssertNil(CPULoad(user: 0, system: 0, idle: 0).busy)
+        XCTAssertEqual(CPULoad(user: 0.25, system: 0.25, idle: 0.5).busy, 0.5)
+        XCTAssertEqual(Shown.percent(CPULoad(user: .nan, system: 0, idle: 1).busy), Shown.mark)
+        XCTAssertEqual(Shown.percent(CPULoad(user: 5, system: 0, idle: 1).busy), Shown.mark)
+
+        for bad in Self.invalid {
+            let net = NetRate(inPerSecond: bad, outPerSecond: 0, inPacketsPerSecond: 0, outPacketsPerSecond: 0, interfaces: 1)
+            XCTAssertNil(net.fill, "\(bad)")
+        }
+        XCTAssertNil(MemoryStats(total: 0, app: 1, wired: 0, compressed: 0, cached: 0, swapUsed: 0, swapTotal: 0, pressure: .normal, flow: nil, swappingNow: false).fill)
+        XCTAssertNil(MemoryStats(total: 10, app: 20, wired: 0, compressed: 0, cached: 0, swapUsed: 0, swapTotal: 0, pressure: .normal, flow: nil, swappingNow: false).fill)
+
+        let gauge = RingsStrip.memoryGauge(MemoryStats(total: 0, app: 1, wired: 0, compressed: 0, cached: 0, swapUsed: 0, swapTotal: 0,
+                                                       pressure: .normal, flow: nil, swappingNow: false), tint: .pressure, glow: true, accent: .amber)
+        XCTAssertNil(gauge.fill)
+
+        var odd = ProcsSnapshot.Classes(); odd.inLine = .nan; odd.idle = 2
+        XCTAssertNil(WhoUses.fractions(odd))
+        XCTAssertTrue(WhoUses.slices(odd).contains { WhoUses.listed($0) && Shown.valid($0.cores, .cores) == nil })
+
+        XCTAssertEqual(Elapsed.short(seconds: 400_000_000), Shown.mark)
+        XCTAssertEqual(Elapsed.text(seconds: 400_000_000), Shown.mark)
+        XCTAssertEqual(Elapsed.short(seconds: -1), Shown.mark)
+        XCTAssertEqual(Elapsed.short(seconds: 90), "1m")
+        XCTAssertEqual(CoreStepper.shown(5, in: 1...4), nil)
+        XCTAssertEqual(JobText.linkedFree(nil), 0)
+    }
+
+    func testAnInvalidUseOrPoolLightsNoCores() throws {
+        var s = try Decoded.status(Data(contentsOf: ProFeaturesTests.fake.appendingPathComponent("status-pro-sample.json")))
+        for i in s.running.indices { s.running[i].coresUsed = nil }
+        s.coresInUse = -3
+        XCTAssertNil(s.litCores(pool: 8))
+        s.coresInUse = 5000
+        XCTAssertNil(s.litCores(pool: 8))
+        s.coresInUse = 3
+        XCTAssertEqual(s.litCores(pool: 8), 3)
+        XCTAssertNil(s.litCores(pool: -1))
     }
 }

@@ -9,14 +9,14 @@ final class MachineStatsTests: XCTestCase {
         XCTAssertEqual(l.user, 80.0 / 200, accuracy: 1e-9, "nice counts as user, as Activity Monitor does")
         XCTAssertEqual(l.system, 20.0 / 200, accuracy: 1e-9)
         XCTAssertEqual(l.idle, 100.0 / 200, accuracy: 1e-9)
-        XCTAssertEqual(l.busy, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(l.busy), 0.5, accuracy: 1e-9)
     }
 
     func testCPUTicksThatWrappedStillGiveTheRightShare() throws {
         let a = CPUTicks(user: UInt32.max - 9, system: 0, idle: UInt32.max - 29, nice: 0)
         let b = CPUTicks(user: 10, system: 0, idle: 10, nice: 0)
         let l = try XCTUnwrap(CPULoad.between(a, b))
-        XCTAssertEqual(l.busy, 20.0 / 60, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(l.busy), 20.0 / 60, accuracy: 1e-9)
     }
 
     func testNoTicksBetweenReadingsIsNoReading() {
@@ -33,16 +33,16 @@ final class MachineStatsTests: XCTestCase {
         XCTAssertEqual(m.compressed, 50 * 16384)
         XCTAssertEqual(m.cached, 300 * 16384, "cached files = file-backed plus purgeable")
         XCTAssertEqual(m.used, (600 + 200 + 50) * 16384)
-        XCTAssertEqual(m.fill, 850.0 / 2048, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(m.fill), 850.0 / 2048, accuracy: 1e-9)
         XCTAssertEqual(m.swapUsed, 1 << 30)
         XCTAssertEqual(m.pressure, .warn)
     }
 
-    func testMemoryFillNeverPassesFullAndPurgeableOverInternalIsZeroApp() {
+    func testMemoryFillIsUnknownWhenUsedPassesTotalAndPurgeableOverInternalIsZeroApp() {
         let vm = VMCounts(wired: 4000, compressed: 0, purgeable: 50, internalPages: 10)
         let m = MemoryStats.make(vm: vm, pageSize: 4096, total: 1000 * 4096, swapUsed: 0, swapTotal: 0, pressure: .critical)
         XCTAssertEqual(m.app, 0)
-        XCTAssertEqual(m.fill, 1)
+        XCTAssertNil(m.fill)
     }
 
     func testPressureLevelsAreTheKernelsThree() {
@@ -67,13 +67,13 @@ final class MachineStatsTests: XCTestCase {
         XCTAssertNil(NetRate.between(a, b, seconds: 0))
     }
 
-    func testNetworkFillIsTheSquareRootOfTheShareOfAGigabit() {
+    func testNetworkFillIsTheSquareRootOfTheShareOfAGigabit() throws {
         let full = NetRate(inPerSecond: NetRate.scaleBytesPerSecond, outPerSecond: 0, inPacketsPerSecond: 0, outPacketsPerSecond: 0, interfaces: 1)
         XCTAssertEqual(full.fill, 1)
         let quarter = NetRate(inPerSecond: NetRate.scaleBytesPerSecond / 4, outPerSecond: 0, inPacketsPerSecond: 0, outPacketsPerSecond: 0, interfaces: 1)
-        XCTAssertEqual(quarter.fill, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(quarter.fill), 0.5, accuracy: 1e-9)
         let over = NetRate(inPerSecond: NetRate.scaleBytesPerSecond * 3, outPerSecond: 0, inPacketsPerSecond: 0, outPacketsPerSecond: 0, interfaces: 1)
-        XCTAssertEqual(over.fill, 1)
+        XCTAssertNil(over.fill)
     }
 
     func testTextIsAbbreviated() {
@@ -83,13 +83,15 @@ final class MachineStatsTests: XCTestCase {
         XCTAssertEqual(Shown.bytes(250 * 1024 * 1024), "250M")
         XCTAssertEqual(Shown.rate(2048), "2.0K/s")
         XCTAssertEqual(Shown.percent(0.474), "47%")
-        XCTAssertEqual(Shown.percent(1.3), "130%")
-        XCTAssertEqual(Shown.percent(11), "–")
+        XCTAssertEqual(Shown.percent(1.0), "100%")
+        XCTAssertEqual(Shown.percent(1.01), "–")
+        XCTAssertEqual(Shown.percent(nil), "–")
     }
 
     func testRingPressureLevels() {
         XCTAssertEqual(RingTint.level(fill: 0.2), .calm)
         XCTAssertEqual(RingTint.level(fill: 0.8), .busy)
+        XCTAssertEqual(RingTint.level(fill: nil), .calm)
         XCTAssertEqual(RingTint.level(fill: 1), .busy, "a busy CPU is not a disaster: red is only for critical memory")
         XCTAssertEqual(RingTint.level(MemoryPressure.normal), .calm)
         XCTAssertEqual(RingTint.level(MemoryPressure.critical), .high)
@@ -123,7 +125,7 @@ final class MachineStatsTests: XCTestCase {
         XCTAssertNotNil(m.memory)
         m.sample(now: t0.addingTimeInterval(2))
         let cpu = try XCTUnwrap(m.cpu)
-        XCTAssertEqual(cpu.busy, 80.0 / 150.0, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(cpu.busy), 80.0 / 150.0, accuracy: 1e-9)
         let net = try XCTUnwrap(m.net)
         XCTAssertEqual(net.inPerSecond, 1000, accuracy: 1e-9)
         let mem = try XCTUnwrap(m.memory)

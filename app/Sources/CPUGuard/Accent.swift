@@ -34,7 +34,7 @@ struct Accent: Hashable, Sendable {
     var color: Color { Color(.sRGB, red: r / 255, green: g / 255, blue: b / 255, opacity: 1) }
     func color(_ opacity: Double) -> Color { Color(.sRGB, red: r / 255, green: g / 255, blue: b / 255, opacity: opacity) }
     var nsColor: NSColor { NSColor(srgbRed: r / 255, green: g / 255, blue: b / 255, alpha: 1) }
-    var hex: String { String(format: "#%02x%02x%02x", (Whole.finite(r.rounded()) ?? 0), (Whole.finite(g.rounded()) ?? 0), (Whole.finite(b.rounded()) ?? 0)) }
+    var hex: String { String(format: "#%02x%02x%02x", Int(r.rounded()), Int(g.rounded()), Int(b.rounded())) }
 
     var luminance: Double {
         func lin(_ c: Double) -> Double {
@@ -88,7 +88,7 @@ struct Accent: Hashable, Sendable {
         let i = floor(h * 6), f = h * 6 - i
         let p = v * (1 - s), q = v * (1 - f * s), t = v * (1 - (1 - f) * s)
         let (R, G, B): (Double, Double, Double)
-        switch (Whole.finite(i) ?? 0) % 6 {
+        switch Int(i) % 6 {
         case 0: (R, G, B) = (v, t, p)
         case 1: (R, G, B) = (q, v, p)
         case 2: (R, G, B) = (p, v, t)
@@ -104,7 +104,7 @@ struct Accent: Hashable, Sendable {
         self.init(Double(c.redComponent) * 255, Double(c.greenComponent) * 255, Double(c.blueComponent) * 255)
     }
 
-    var described: String { "rgb(\((Whole.finite(r.rounded()) ?? 0)),\((Whole.finite(g.rounded()) ?? 0)),\((Whole.finite(b.rounded()) ?? 0)))" }
+    var described: String { "rgb(\(Int(r.rounded())),\(Int(g.rounded())),\(Int(b.rounded())))" }
 }
 
 @MainActor

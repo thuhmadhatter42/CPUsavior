@@ -12,7 +12,10 @@ struct CPULoad: Equatable {
     var user: Double
     var system: Double
     var idle: Double
-    var busy: Double { Shown.fraction(user + system) }
+    var busy: Double? {
+        guard Shown.fraction(user) != nil, Shown.fraction(system) != nil, Shown.fraction(idle) != nil else { return nil }
+        return Shown.fraction((user + system) / (user + system + idle))
+    }
 
     static func between(_ a: CPUTicks, _ b: CPUTicks) -> CPULoad? {
         let user = Double(b.user &- a.user) + Double(b.nice &- a.nice)
@@ -113,7 +116,7 @@ struct MemoryStats: Equatable {
     }
 
     var used: UInt64 { app + wired + compressed }
-    var fill: Double { total == 0 ? 0 : Shown.fraction(Double(used) / Double(total)) }
+    var fill: Double? { Shown.fraction(Double(used) / Double(total)) }
 
     static func make(vm: VMCounts, pageSize: UInt64, total: UInt64, swapUsed: UInt64, swapTotal: UInt64,
                      pressure: MemoryPressure, flow: SwapFlow? = nil, swappingNow: Bool = false) -> MemoryStats {
@@ -141,7 +144,7 @@ struct NetRate: Equatable {
     var outPacketsPerSecond: Double
     var interfaces: Int
 
-    var fill: Double { Shown.fraction(((inPerSecond + outPerSecond) / Self.scaleBytesPerSecond).squareRoot()) }
+    var fill: Double? { Shown.fraction(((inPerSecond + outPerSecond) / Self.scaleBytesPerSecond).squareRoot()) }
 
     static func between(_ a: [String: IfCounters], _ b: [String: IfCounters], seconds: Double) -> NetRate? {
         guard seconds > 0 else { return nil }

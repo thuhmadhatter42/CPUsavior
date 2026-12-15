@@ -41,11 +41,16 @@ enum WhoUses {
             + [UseSlice(kind: "idle", title: "Idle", cores: c.idle)]
     }
 
-    static func fractions(_ c: ProcsSnapshot.Classes) -> [Double] {
-        let drawn = slices(c).map { Shown.valid($0.cores, .cores) ?? 0 }
+    static func fractions(_ c: ProcsSnapshot.Classes) -> [Double]? {
+        let cores = slices(c).map { Shown.valid($0.cores, .cores) }
+        guard !cores.contains(where: { $0 == nil }) else { return nil }
+        let drawn = cores.compactMap { $0 }
         let total = drawn.reduce(0, +)
-        return total > 0 ? drawn.map { $0 / total } : drawn.map { _ in 0 }
+        guard total > 0 else { return nil }
+        return drawn.map { $0 / total }
     }
+
+    static func listed(_ s: UseSlice) -> Bool { Shown.valid(s.cores, .cores).map { $0 >= 0.05 } ?? true }
 
     static func outsideAgents(_ p: ProcsSnapshot) -> [ProcsSnapshot.Agent] {
         p.agents.filter { ($0.outsideCores ?? $0.ungatedCPU / 100) > 0.05 || !$0.reniced.isEmpty }
@@ -101,8 +106,10 @@ struct UseBar: View {
         let fr = WhoUses.fractions(classes)
         GeometryReader { g in
             HStack(spacing: 1) {
-                ForEach(Array(slices.enumerated()), id: \.element.id) { i, s in
-                    if fr[i] > 0 { Rectangle().fill(color(s.kind)).frame(width: max(2, g.size.width * fr[i])) }
+                if let fr {
+                    ForEach(Array(slices.enumerated()), id: \.element.id) { i, s in
+                        if fr[i] > 0 { Rectangle().fill(color(s.kind)).frame(width: max(2, g.size.width * fr[i])) }
+                    }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 2))
@@ -110,7 +117,7 @@ struct UseBar: View {
         .frame(height: 8)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Where the cores go")
-        .accessibilityValue(slices.filter { $0.cores >= 0.05 }.map { "\($0.title) \(Shown.cores($0.cores))" }.joined(separator: ", "))
+        .accessibilityValue(slices.filter { WhoUses.listed($0) }.map { "\($0.title) \(Shown.cores($0.cores))" }.joined(separator: ", "))
     }
 }
 
@@ -149,7 +156,7 @@ struct WhoUsesSection: View {
 
     @ViewBuilder private var detail: some View {
         VStack(alignment: .leading, spacing: 3) {
-            ForEach(WhoUses.slices(classes).filter { $0.cores >= 0.05 }) { s in
+            ForEach(WhoUses.slices(classes).filter { WhoUses.listed($0) }) { s in
                 line(s.title, Shown.corePhrase(s.cores))
             }
             let outside = WhoUses.outsideAgents(procs)

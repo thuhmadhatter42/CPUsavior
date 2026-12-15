@@ -142,7 +142,7 @@ struct EngineSection: View {
                 Text("For").font(Look.font(11)).foregroundColor(Look.dim)
                 ChoiceRow(choices: AppPrefs.reniceAfterChoices.map { Pick(Double($0)) }, current: Pick(Double(prefs.reniceAfter)),
                           title: { "\(Shown.count($0.value)) s" }, label: "Lower after") {
-                    guard let after = Whole.finite($0.value) else { return }
+                    guard let after = Shown.valid($0.value, .count).map({ Int($0) }) else { return }
                     prefs.setReniceAfter(after)
                     if model.reniceOn { model.setRenice(on: true, cores: prefs.reniceCores, after: prefs.reniceAfter) }
                 }

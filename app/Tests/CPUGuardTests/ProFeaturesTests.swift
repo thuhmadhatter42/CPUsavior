@@ -114,7 +114,7 @@ final class ProFeaturesTests: DecodingTestCase {
         let j = try XCTUnwrap(JobRam(try pro()))
         XCTAssertEqual(j.value, "3.1")
         XCTAssertEqual(j.sub, "of 32 GB")
-        XCTAssertEqual(j.fill, 1 - 3.1 / 32, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(j.fill), 1 - 3.1 / 32, accuracy: 1e-9)
         XCTAssertEqual(j.spoken, "3.1 GB free for jobs of 32 GB, 8 GB kept for you")
         var negative = try pro(); negative.memFreeGB = -2
         XCTAssertNil(JobRam(negative), "a negative reading is no reading, never a 0")
@@ -444,13 +444,12 @@ final class ProFeaturesTests: DecodingTestCase {
                 XCTAssertNil(JobText.size(r))
                 XCTAssertNil(JobText.sizeWords(r))
             }
-            XCTAssertLessThanOrEqual(s.litCores(pool: 8), 8)
-            XCTAssertEqual(s.litCores(pool: 8), min(s.coresInUse, 8))
+            XCTAssertNil(s.litCores(pool: 8), "\(bad)")
             for p in s.peers.filter(\.reachable) where p.unusable == nil {
                 let line = JobText.peerLine(p)
                 XCTAssertEqual(line, "– cores free · – free")
             }
-            XCTAssertEqual(JobText.linkedFree(s), 0)
+            XCTAssertNil(JobText.linkedFree(s), "\(bad)")
             let nowBad = Date(timeIntervalSinceReferenceDate: bad)
             XCTAssertEqual(Elapsed.short(since: "2026-12-14T21:25:00-08:00", now: nowBad), "–")
             XCTAssertEqual(Elapsed.text(since: "2026-12-14T21:25:00-08:00", now: nowBad), "–")
@@ -520,11 +519,11 @@ final class ProFeaturesTests: DecodingTestCase {
 
     func testTheUseBarSumsToWholeAndNeverNegative() throws {
         let c = try XCTUnwrap(try meter().classes)
-        XCTAssertEqual(WhoUses.fractions(c).reduce(0, +), 1, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(WhoUses.fractions(c)).reduce(0, +), 1, accuracy: 1e-9)
         XCTAssertEqual(WhoUses.slices(c).map(\.kind), ["inLine", "agentsOutside", "agentRuntime", "jApps", "system", "other", "idle"])
         var odd = c; odd.idle = -0.4; odd.system = -1
-        XCTAssertTrue(WhoUses.fractions(odd).allSatisfy { $0 >= 0 })
-        XCTAssertEqual(WhoUses.fractions(ProcsSnapshot.Classes()), Array(repeating: 0, count: 7))
+        XCTAssertNil(WhoUses.fractions(odd), "a negative slice is no reading, never a smaller bar")
+        XCTAssertNil(WhoUses.fractions(ProcsSnapshot.Classes()), "nothing measured draws nothing")
     }
 
     func testAgentsOutsideTheLineAndTheLoweredBadge() throws {

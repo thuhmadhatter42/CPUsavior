@@ -155,13 +155,15 @@ final class WorkRowsTests: DecodingTestCase {
         XCTAssertEqual(try XCTUnwrap(s.queue.first).why, "memory pressure")
     }
 
-    func testStepperClampsAnEngineValueAboveItsRange() {
+    func testStepperShowsNothingForAnEngineValueOutsideItsRange() {
         let range = 25...75
-        XCTAssertEqual(CoreStepper.shown(100, in: range), 75)
-        XCTAssertEqual(CoreStepper.stepped(100, in: range, by: -5), 70)
-        XCTAssertEqual(CoreStepper.stepped(100, in: range, by: 5), 75)
-        XCTAssertEqual(CoreStepper.shown(10, in: range), 25)
-        XCTAssertEqual(CoreStepper.stepped(10, in: range, by: 5), 30)
+        XCTAssertNil(CoreStepper.shown(100, in: range))
+        XCTAssertNil(CoreStepper.shown(10, in: range))
+        XCTAssertEqual(CoreStepper.shown(25, in: range), 25)
+        XCTAssertEqual(CoreStepper.shown(75, in: range), 75)
         XCTAssertEqual(CoreStepper.stepped(50, in: range, by: -5), 45)
+        XCTAssertEqual(CoreStepper.stepped(50, in: range, by: 5), 55)
+        XCTAssertNil(CoreStepper.stepped(75, in: range, by: 5))
+        XCTAssertNil(CoreStepper.stepped(25, in: range, by: -5))
     }
 }

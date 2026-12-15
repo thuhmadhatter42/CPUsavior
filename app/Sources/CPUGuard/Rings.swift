@@ -30,17 +30,17 @@ struct RingsStrip: View {
             return Self.memoryGauge(machine.memory, tint: prefs.tint(.memory), glow: glow, accent: theme)
         case .cpu:
             let c = machine.cpu
-            let level = RingTint.level(fill: c?.busy ?? 0)
+            let level = RingTint.level(fill: c?.busy)
             return RingGauge(fill: c?.busy, color: prefs.tint(.cpu).color(level: level, accent: theme), glow: glow,
-                             value: c.map { Shown.percent($0.busy) } ?? "–", sub: nil, caption: "CPU",
-                             spoken: c.map { "\(Shown.percent($0.busy)) busy" } ?? "no reading", big: true)
+                             value: Shown.percent(c?.busy), sub: nil, caption: "CPU",
+                             spoken: c?.busy.map { "\(Shown.percent($0)) busy" } ?? "no reading", big: true)
         case .jobram:
             let j = JobRam(status)
-            return RingGauge(fill: j?.fill, color: prefs.tint(.jobram).color(level: RingTint.level(fill: j?.fill ?? 0), accent: theme),
+            return RingGauge(fill: j?.fill, color: prefs.tint(.jobram).color(level: RingTint.level(fill: j?.fill), accent: theme),
                              glow: glow, value: j?.value ?? "–", sub: j?.sub, caption: "Job RAM", spoken: j?.spoken ?? "no reading")
         case .network:
             let n = machine.net
-            return RingGauge(fill: n?.fill, color: prefs.tint(.network).color(level: RingTint.level(fill: n?.fill ?? 0), accent: theme),
+            return RingGauge(fill: n?.fill, color: prefs.tint(.network).color(level: RingTint.level(fill: n?.fill), accent: theme),
                              glow: glow, value: n.map { "↓" + Shown.bytes($0.inPerSecond) } ?? "–",
                              sub: n.map { "↑" + Shown.bytes($0.outPerSecond) }, caption: "Network",
                              spoken: n.map { "in \(Shown.rate($0.inPerSecond)), out \(Shown.rate($0.outPerSecond))" } ?? "no reading")
@@ -85,17 +85,17 @@ struct RingGauge: View {
     @Environment(\.highContrast) private var highContrast
 
     var body: some View {
-        let f = Shown.fraction(fill ?? 0)
-        let lit = glow && !highContrast && fill != nil
+        let lit = glow && !highContrast
         VStack(spacing: 6) {
             ZStack {
-                Circle().fill(color.opacity(lit ? 0.04 + 0.10 * f : 0))
+                if let f = fill { Circle().fill(color.opacity(lit ? 0.04 + 0.10 * f : 0)) }
                 Circle().stroke(Look.stroke, lineWidth: Self.line)
-                Circle().trim(from: 0, to: max(0.002, f))
-                    .stroke(color, style: StrokeStyle(lineWidth: Self.line, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .shadow(color: lit ? color.opacity(0.25 + 0.5 * f) : .clear, radius: lit ? 2 + 6 * f : 0)
-                    .opacity(fill == nil ? 0 : 1)
+                if let f = fill {
+                    Circle().trim(from: 0, to: f > 0 ? max(0.002, f) : 0)
+                        .stroke(color, style: StrokeStyle(lineWidth: Self.line, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .shadow(color: lit ? color.opacity(0.25 + 0.5 * f) : .clear, radius: lit ? 2 + 6 * f : 0)
+                }
                 VStack(spacing: 0) {
                     Text(value).font(Look.number(big ? 15 : 12, .medium)).foregroundColor(Look.text)
                     if let sub { Text(sub).font(Look.number(note == nil ? 10 : 9)).foregroundColor(Look.dim) }

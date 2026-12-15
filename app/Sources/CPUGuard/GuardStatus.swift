@@ -353,9 +353,10 @@ struct GuardStatus: Decodable, Equatable {
         return coresBusy != nil && running.isEmpty ? 0 : nil
     }
     var use: Double { guardedUse ?? Double(coresInUse) }
-    func litCores(pool: Int) -> Int {
-        guard let n = Shown.valid(use.rounded(), .cores).map({ Int($0) }) else { return min(coresInUse, pool) }
-        return use > Double(pool) ? max(n, pool + 1) : min(n, pool)
+    func litCores(pool: Int) -> Int? {
+        guard let u = Shown.valid(use, .cores), Shown.valid(Double(pool), .cores) != nil else { return nil }
+        let n = Int(u.rounded())
+        return u > Double(pool) ? max(n, pool + 1) : min(n, pool)
     }
     func spokenUse(pool: Int) -> String {
         (guardedUse.map { Shown.cores($0) } ?? Shown.count(coresInUse)) + " of \(Shown.count(pool)) cores"
@@ -370,8 +371,8 @@ struct GuardStatus: Decodable, Equatable {
         if let r = job.reason, !r.isEmpty { return r }
         guard job.blockedBy == "load" else { return job.why }
         let now = cpuIdle.map { "CPU \(Shown.percentPoints(100 - $0)) busy" } ?? "CPU busy"
-        guard let lim = loadLimit, Shown.valid(lim, .percent) != nil else { return now }
-        let limText = Shown.plain(lim, .percent)
+        guard let lim = loadLimit, Shown.valid(lim, .share) != nil else { return now }
+        let limText = Shown.plain(lim, .share)
         return "\(now), waits at \(limText)%"
     }
 
@@ -404,6 +405,7 @@ enum Elapsed {
     }
 
     static func short(seconds s: Int) -> String {
+        guard s >= 0, Double(s) <= Shown.Kind.seconds.ceiling else { return Shown.mark }
         if s < 60 { return "\(s)s" }
         if s < 3600 { return "\(s / 60)m" }
         if s < 86400 { return "\(s / 3600)h" }
@@ -411,6 +413,7 @@ enum Elapsed {
     }
 
     static func text(seconds s: Int) -> String {
+        guard s >= 0, Double(s) <= Shown.Kind.seconds.ceiling else { return Shown.mark }
         if s < 60 { return "\(s)s" }
         if s < 3600 { return "\(s / 60)m \(s % 60)s" }
         if s < 86400 { return "\(s / 3600)h \((s % 3600) / 60)m" }

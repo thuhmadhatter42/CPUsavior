@@ -10,7 +10,7 @@ struct JobRam: Equatable {
         self.free = free; self.total = total; self.reserve = s.memReserveGB.flatMap { Shown.valid($0, .gb) }
     }
 
-    var fill: Double { Shown.fraction(1 - free / total) }
+    var fill: Double? { Shown.fraction(1 - free / total) }
     var value: String { Shown.gb(free, unit: false) }
     var sub: String { "of " + Shown.gb(total) }
     var spoken: String {
@@ -176,8 +176,10 @@ enum JobText {
         return used > cap
     }
 
-    static func linkedFree(_ status: GuardStatus?) -> Int {
-        Whole.finite((status?.peers.filter { $0.usable }.reduce(0) { $0 + (Shown.valid($1.coresFree, .cores) ?? 0) } ?? 0).rounded()) ?? 0
+    static func linkedFree(_ status: GuardStatus?) -> Int? {
+        let free = status?.peers.filter { $0.usable }.map { Shown.valid($0.coresFree, .cores) } ?? []
+        guard !free.contains(where: { $0 == nil }) else { return nil }
+        return Int(free.compactMap { $0 }.reduce(0, +).rounded())
     }
 
     static func sharesLine(_ job: GuardStatus.RunningJob) -> String? {

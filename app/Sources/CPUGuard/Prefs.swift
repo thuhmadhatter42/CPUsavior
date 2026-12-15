@@ -21,7 +21,7 @@ enum RingTint: String, CaseIterable, Identifiable {
 
     enum Level: Equatable { case calm, busy, high }
 
-    static func level(fill: Double) -> Level { fill >= 0.75 ? .busy : .calm }
+    static func level(fill: Double?) -> Level { (fill ?? 0) >= 0.75 ? .busy : .calm }
 
     static func level(_ p: MemoryPressure) -> Level {
         switch p {

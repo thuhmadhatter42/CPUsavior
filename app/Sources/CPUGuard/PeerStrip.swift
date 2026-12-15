@@ -8,13 +8,15 @@ struct CapBar: View {
     static func tone(used: Double, cap: Double) -> Int { used > cap ? 2 : used >= cap * 0.9 ? 1 : 0 }
 
     var body: some View {
-        let f = cap > 0 ? Shown.fraction(used / cap) : 0
         let t = Self.tone(used: used, cap: cap)
+        let f: Double? = cap > 0 ? (Shown.fraction(used / cap) ?? (t == 2 && Shown.valid(used, .cores) != nil && Shown.valid(cap, .cores) != nil ? 1 : nil)) : nil
         GeometryReader { g in
             ZStack(alignment: .leading) {
                 RoundedRectangle(cornerRadius: 1.5).fill(Look.selected)
-                RoundedRectangle(cornerRadius: 1.5).fill(t == 2 ? Look.alarm : t == 1 ? Look.warn : theme.color)
-                    .frame(width: max(2, g.size.width * f))
+                if let f {
+                    RoundedRectangle(cornerRadius: 1.5).fill(t == 2 ? Look.alarm : t == 1 ? Look.warn : theme.color)
+                        .frame(width: max(2, g.size.width * f))
+                }
             }
         }
         .frame(width: 44, height: 6)

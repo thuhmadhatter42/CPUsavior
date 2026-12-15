@@ -4,13 +4,14 @@ enum Shown {
     static let mark = "–"
 
     enum Kind: CaseIterable {
-        case cores, gb, percent, bytes, seconds, count
+        case unit, cores, gb, share, bytes, seconds, count
 
         var ceiling: Double {
             switch self {
+            case .unit: return 1
             case .cores: return 4096
             case .gb: return 1e6
-            case .percent: return 1000
+            case .share: return 100
             case .bytes: return 1e18
             case .seconds: return 315_360_000
             case .count: return 1e9
@@ -26,7 +27,7 @@ enum Shown {
         v.isFinite && abs(v) <= Kind.seconds.ceiling ? Int(v) : nil
     }
 
-    static func fraction(_ v: Double) -> Double { v.isFinite ? min(1, max(0, v)) : 0 }
+    static func fraction(_ v: Double) -> Double? { valid(v, .unit) }
 
     static func number(_ v: Double, _ kind: Kind, places: Int = 1) -> String {
         valid(v, kind).map { String(format: "%.\(places)f", $0) } ?? mark
@@ -42,6 +43,11 @@ enum Shown {
 
     static func count(_ v: Double) -> String { valid(v, .count).map { String(Int($0.rounded())) } ?? mark }
 
+    static func count(_ v: Int?) -> String {
+        guard let v else { return mark }
+        return count(v)
+    }
+
     static func count(_ v: Int) -> String { v >= 0 && Double(v) <= Kind.count.ceiling ? String(v) : mark }
 
     static func plain(_ v: Double, _ kind: Kind) -> String {
@@ -56,8 +62,7 @@ enum Shown {
 
     static func memoryMB(_ mb: Double) -> String {
         guard valid(mb / 1024, .gb) != nil else { return mark }
-        let ok = mb
-        return ok >= 1024 ? number(ok / 1024, .gb) + " GB" : String(Int(ok.rounded())) + " MB"
+        return mb >= 1024 ? number(mb / 1024, .gb) + " GB" : String(Int(mb.rounded())) + " MB"
     }
 
     static func bytes(_ b: Double) -> String {
@@ -75,10 +80,10 @@ enum Shown {
 
     static func perSecond(_ v: Double) -> String { valid(v, .count) == nil ? mark : count(v) + "/s" }
 
-    static func percent(_ fraction: Double) -> String { percentPoints(fraction * 100) }
+    static func percent(_ fraction: Double?) -> String { fraction.map { percentPoints($0 * 100) } ?? mark }
 
     static func percentPoints(_ v: Double) -> String {
-        valid(v, .percent) == nil ? mark : count(v) + "%"
+        valid(v, .share) == nil ? mark : count(v) + "%"
     }
 
     static func duration(_ seconds: Double) -> String {

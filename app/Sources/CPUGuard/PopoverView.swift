@@ -137,13 +137,13 @@ struct GuardStrip: View {
             if display.shows("cores") {
                 HStack(spacing: 8) {
                     Text("Guard").font(Look.font(11)).foregroundColor(Look.dim)
-                    CoreBar(inUse: model.status?.litCores(pool: model.pool) ?? 0, pool: model.pool, booked: model.status?.coresInUse ?? 0)
+                    CoreBar(inUse: model.status?.litCores(pool: model.pool), pool: model.pool, booked: model.status?.coresInUse)
                     Text(model.status.map { $0.inUseText(pool: model.pool) } ?? "–/–")
                         .font(Look.number(11, .medium))
                         .foregroundColor(model.running ? theme.color : Look.label)
                         .fixedSize()
-                    if links.shows("strip"), JobText.linkedFree(model.status) > 0 {
-                        Text("+ \(JobText.linkedFree(model.status)) free").font(Look.number(11)).foregroundColor(Look.dim).fixedSize()
+                    if links.shows("strip"), let free = JobText.linkedFree(model.status), free > 0 {
+                        Text("+ \(Shown.count(free)) free").font(Look.number(11)).foregroundColor(Look.dim).fixedSize()
                     }
                 }
                 .tip(HouseTips.guardCores)
@@ -204,7 +204,7 @@ struct Footer: View {
                     HStack(spacing: 4) {
                         Image(systemName: "slider.vertical.3").font(.system(size: 10))
                         Text("Lanes and pool").font(Look.font(11))
-                        if idle > 0 { Text("· \(idle) idle").font(Look.number(11)).foregroundColor(Look.faint) }
+                        if idle > 0 { Text("· \(Shown.count(idle)) idle").font(Look.number(11)).foregroundColor(Look.faint) }
                     }
                     .foregroundColor(lanesOpen ? Look.text : Look.dim)
                     .contentShape(Rectangle())
@@ -227,15 +227,15 @@ struct ContentHeight: PreferenceKey {
 }
 
 struct CoreBar: View {
-    let inUse: Int
+    let inUse: Int?
     let pool: Int
-    var booked = 0
+    var booked: Int?
     @Environment(\.accent) private var theme
 
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(0..<max(pool, max(inUse, 1)), id: \.self) { i in
-                let lit = i < inUse
+            ForEach(0..<max(pool, max(inUse ?? 0, 1)), id: \.self) { i in
+                let lit = inUse.map { i < $0 } ?? false
                 let over = i >= pool
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                     .fill(lit ? (over ? Look.alarm : theme.color) : Look.selected)
