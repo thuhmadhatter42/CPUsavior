@@ -2,7 +2,7 @@ import collections
 import math
 import time
 
-from cpuguard import history, knobs, lanes, machine, say, store, sweep
+from cpuguard import errors, history, knobs, lanes, log, machine, say, store, sweep
 
 
 RAMP_S = 30
@@ -13,6 +13,28 @@ BACKFILL_WHY = ("ceiling", "cores", "ram")
 
 
 Mem = collections.namedtuple("Mem", "free learned cap")
+
+UNKNOWN_CPU = {"user": 0.0, "system": 0.0, "idle": 100.0, "window_s": 0.0}
+READ_FAILURES = (errors.GuardError, OSError, ValueError)
+_unreadable = set()
+
+
+def read_or_unknown(name, read, unknown):
+    try:
+        value = read()
+    except READ_FAILURES as e:
+        if name not in _unreadable:
+            _unreadable.add(name)
+            log.warn("%s reading unreadable, treated as unknown with no hold: %s: %s" % (name, type(e).__name__, e))
+        return unknown
+    _unreadable.discard(name)
+    return value
+
+
+def read_machine(config):
+    return (read_or_unknown("cpu", machine.cpu_reading, UNKNOWN_CPU),
+            read_or_unknown("memory level", lambda: knobs.gate_memory(config), None),
+            read_or_unknown("available memory", machine.mem_avail_gb, None))
 
 
 class View(collections.namedtuple("View", "pool booked ceiling cores_free idle running busy level mem_free_gb mem_avail_gb mem_reserve_gb mem_total_gb learned")):
@@ -82,7 +104,7 @@ def view(config, state, readings, now):
 def mem_need(config, entry, cores, mem):
     asked = entry.get("mem_asked")
     lane_gb = lanes.lane_option(config, entry["lane"], "mem_gb")
-    learned = mem.learned.get(history.key_of(entry["lane"], entry.get("kind")))
+    learned = None if mem is None else mem.learned.get(history.key_of(entry["lane"], entry.get("kind")))
     if asked:
         gb, source = asked, "asked"
     elif lane_gb:
@@ -91,7 +113,7 @@ def mem_need(config, entry, cores, mem):
         gb, source = learned, "learned"
     else:
         gb, source = knobs.MEM_PER_CORE_DEFAULT * cores, "default"
-    return min(gb, mem.cap), source
+    return (gb if mem is None else min(gb, mem.cap)), source
 
 
 def decide(config, state, readings, ticket):
@@ -269,7 +291,8 @@ def preview(lane, kind=None):
     state = store.load_state(heal=False)
     sweep.reap(state, quiet=True)
     now = time.time()
-    readings = {"cpu": machine.cpu_reading(), "level": knobs.gate_memory(config), "now": now, "tick": 0.0, "avail_gb": machine.mem_avail_gb(), "history": history.load()}
+    cpu, level, avail = read_machine(config)
+    readings = {"cpu": cpu, "level": level, "now": now, "tick": 0.0, "avail_gb": avail, "history": history.load()}
     v = view(config, state, readings, now)
     probe = {"ticket": "~new", "seq": 10 ** 12, "lane": lane, "kind": kind}
     place = line_place(config, state, probe, v.pool, v.busy, v.level, v.cores_free, v.mem)

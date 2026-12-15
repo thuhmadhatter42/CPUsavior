@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import unittest
 
 import helpers
@@ -47,12 +48,26 @@ class MemoryReading(PoolCase):
                     cg.machine.memory_reading()
         self.assertIn("status failed: GuardError", self.log_text())
 
-    def test_a_reading_that_fails_while_waiting_is_logged_loud(self):
+    def test_a_waiter_whose_readings_fail_is_still_admitted_and_logs_once(self):
         self.cli("pool", "set-memory", "critical")
         h = self.holder()
-        r = self.cli("enter", "--lane", "only", "--holder", str(h.pid), env={"CPU_GUARD_FAKE_MEMORY": "lots"}, timeout=20)
-        self.assertNotIn("CPU_GUARD_TICKET", r.stdout)
-        self.assertIn("enter failed, letting the job through ungated: GuardError", self.log_text())
+        for name, env in (("memory level", {"CPU_GUARD_FAKE_MEMORY": "lots"}),
+                          ("cpu", {"CPU_GUARD_FAKE_CPU": "x,y"}),
+                          ("available memory", {"CPU_GUARD_FAKE_MEM_AVAIL": "lots"})):
+            r = self.cli("enter", "--lane", "only", "--holder", str(h.pid), env=env, timeout=20)
+            self.assertEqual(r.returncode, 0, (name, r.stderr))
+            self.assertIn("CPU_GUARD_TICKET", r.stdout, name)
+            self.assertNotIn("letting the job through ungated", self.log_text())
+            self.assertEqual(self.log_text().count("%s reading unreadable, treated as unknown with no hold" % name), 1, name)
+            self.cli("leave", "--ticket", re.search(r"CPU_GUARD_TICKET=\W*(t-\d+)", r.stdout).group(1))
+
+    def test_a_warning_is_logged_once_while_a_reading_stays_bad(self):
+        self.addCleanup(cg.admission._unreadable.clear)
+        with InProcess(self, CPU_GUARD_FAKE_MEMORY="lots"):
+            config = cg.store.load_config()
+            for _ in range(3):
+                self.assertIsNone(cg.admission.read_machine(config)[1])
+        self.assertEqual(self.log_text().count("memory level reading unreadable"), 1)
 
 
 class MemoryGate(PoolCase):

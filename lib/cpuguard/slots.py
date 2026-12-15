@@ -76,9 +76,7 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                 if now_stamp == seen and reload.reexec(ticket, now_stamp):
                     stamp = now_stamp
                 seen = now_stamp
-            reading = machine.cpu_reading()
-            level = knobs.gate_memory(config)
-            avail = machine.mem_avail_gb()
+            reading, level, avail = admission.read_machine(config)
             rows = history.load()
             mine_peers, offload_note = offload.candidates(config, assessment, time.time() - t0)
             with store.locked():
@@ -93,7 +91,8 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                 decision = admission.decide(config, state, {"cpu": reading, "level": level, "now": now, "tick": poll, "avail_gb": avail, "history": rows}, ticket)
                 view = decision.view
                 state["cpu_idle"] = {"idle": round(view.idle, 2), "at": now}
-                state["mem_avail"] = {"gb": round(view.mem_avail_gb, 3), "at": now}
+                if view.mem_avail_gb is not None:
+                    state["mem_avail"] = {"gb": round(view.mem_avail_gb, 3), "at": now}
                 for note in admission.settle(state, decision, now):
                     log.info(note)
                 if decision.admit == ticket:
@@ -105,8 +104,8 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                     state["running"].append(run)
                     state["last_admit_ts"] = now
                     store.atomic_write(home.path_of("state.json"), state)
-                    log.info("admit %s lane=%s cores=%d mem=%.1fGB(%s) how=%s%s waited=%.1fs free=%.1f ramfree=%.1f idle=%.1f%% raw=%.1f%% booked=%d/%d running=%d" % (
-                        ticket, lane, need, mem[0], mem[1], decision.how, "/" + decision.rule if decision.rule else "", now - t0, view.cores_free, view.mem_free_gb, view.idle, reading["idle"],
+                    log.info("admit %s lane=%s cores=%d mem=%.1fGB(%s) how=%s%s waited=%.1fs free=%.1f ramfree=%s idle=%.1f%% raw=%.1f%% booked=%d/%d running=%d" % (
+                        ticket, lane, need, mem[0], mem[1], decision.how, "/" + decision.rule if decision.rule else "", now - t0, view.cores_free, "?" if view.mem_free_gb is None else "%.1f" % view.mem_free_gb, view.idle, reading["idle"],
                         admission.booked(state), admission.ceiling(config, view.pool), len(state["running"])))
                     say.tell(say.admit_text(ticket, lane, need, decision.how, time.time() - t0))
                     granted = run
