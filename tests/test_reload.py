@@ -42,9 +42,8 @@ class Reload(GuardCase):
 
     def test_a_waiter_re_execs_new_code_and_keeps_its_ticket_and_place(self):
         self.first_job()
-        w = subprocess.Popen([PY, self.copy, "enter", "--lane", "L", "--cores", "2", "--holder", str(self.holder().pid)],
+        w = self.spawn([PY, self.copy, "enter", "--lane", "L", "--cores", "2", "--holder", str(self.holder().pid)],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
-        self.procs.append(w)
         self.wait_until(lambda: self.queued() == [("t-2", 1)])
         self.put(self.source() + "\n\n")
         self.wait_until(lambda: "resumed t-2 lane=L waiter=%d on the new code" % w.pid in self.log_text())
@@ -60,9 +59,8 @@ class Reload(GuardCase):
 
     def test_a_run_waiter_re_execs_with_its_command_intact(self):
         self.first_job()
-        w = subprocess.Popen([PY, self.copy, "run", "--lane", "L", "--", "sh", "-c", 'echo "ran $CPU_GUARD_TICKET -- $0" x'],
+        w = self.spawn([PY, self.copy, "run", "--lane", "L", "--", "sh", "-c", 'echo "ran $CPU_GUARD_TICKET -- $0" x'],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
-        self.procs.append(w)
         self.wait_until(lambda: self.queued() == [("t-2", 1)])
         self.put(self.source() + "\n\n")
         self.wait_until(lambda: "resumed t-2" in self.log_text())
@@ -85,9 +83,8 @@ class Reload(GuardCase):
                              '                f.write("\\n")\n'
                              '        return 0')
         self.first_job()
-        w = subprocess.Popen([PY, self.copy, "enter", "--lane", "L", "--holder", str(self.holder().pid)],
+        w = self.spawn([PY, self.copy, "enter", "--lane", "L", "--holder", str(self.holder().pid)],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
-        self.procs.append(w)
         self.wait_until(lambda: self.queued() == [("t-2", 1)])
         with open(main_py + ".new", "w") as f:
             f.write(moving)
@@ -105,9 +102,8 @@ class Reload(GuardCase):
 
     def test_new_code_that_does_not_compile_is_never_run(self):
         self.first_job()
-        w = subprocess.Popen([PY, self.copy, "enter", "--lane", "L", "--holder", str(self.holder().pid)],
+        w = self.spawn([PY, self.copy, "enter", "--lane", "L", "--holder", str(self.holder().pid)],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
-        self.procs.append(w)
         self.wait_until(lambda: self.queued() == [("t-2", 1)])
         self.put(self.source() + "\ndef (:\n")
         self.wait_until(lambda: "code changed under waiter t-2, but the new file cannot resume a ticket" in self.log_text())
@@ -127,9 +123,8 @@ class Reload(GuardCase):
     def test_a_rollback_to_code_that_cannot_resume_keeps_the_waiter_on_the_running_code(self):
         old = self.old_cli()
         self.first_job()
-        w = subprocess.Popen([PY, self.copy, "enter", "--lane", "L", "--holder", str(self.holder().pid)],
+        w = self.spawn([PY, self.copy, "enter", "--lane", "L", "--holder", str(self.holder().pid)],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
-        self.procs.append(w)
         self.wait_until(lambda: self.queued() == [("t-2", 1)])
         self.put(old)
         self.wait_until(lambda: "code changed under waiter t-2, but the new file cannot resume a ticket" in self.log_text())
@@ -158,9 +153,8 @@ class Reload(GuardCase):
         self.env["CPU_GUARD_FAKE_CPU"] = "0,0,100"
         self.env["CPU_GUARD_FAKE_SYSCTL"] = "hw.logicalcpu=10,hw.memsize=34359738368"
         self.first_job()
-        old = subprocess.Popen([PY, self.copy, "enter", "--lane", "L", "--holder", str(self.holder().pid)],
+        old = self.spawn([PY, self.copy, "enter", "--lane", "L", "--holder", str(self.holder().pid)],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
-        self.procs.append(old)
         self.wait_until(lambda: self.queued() == [("t-2", 1)])
         new = self.popen_cli("enter", "--lane", "K", "--holder", str(self.holder().pid))
         self.wait_until(lambda: self.queued() == [("t-2", 1), ("t-3", 2)])

@@ -1,7 +1,6 @@
 import os
 import subprocess
 import sys
-import time
 import unittest
 
 import helpers
@@ -19,13 +18,10 @@ class Libproc(GuardCase):
         self.assertNotIn(0, rows)
 
     def test_table_sees_a_child_started_now_and_not_one_that_ended(self):
-        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
-        try:
-            self.wait_until(lambda: p.pid in cg.proctable.table())
-            self.assertEqual(cg.proctable.table()[p.pid]["ppid"], os.getpid())
-        finally:
-            p.kill()
-            p.wait()
+        p = self.spawn([sys.executable, "-c", helpers.SLEEP_CODE])
+        self.wait_until(lambda: p.pid in cg.proctable.table())
+        self.assertEqual(cg.proctable.table()[p.pid]["ppid"], os.getpid())
+        helpers.reap(p)
         self.assertNotIn(p.pid, cg.proctable.table())
 
     def test_rusage_reads_cpu_and_footprint_of_this_process(self):
@@ -44,21 +40,21 @@ class Libproc(GuardCase):
 
 class SampleJob(GuardCase):
     def test_a_job_with_a_busy_child_reads_memory_and_cores(self):
-        code = "import time\nt=time.time()\nwhile time.time()-t<30: pass"
-        p = subprocess.Popen([sys.executable, "-c", code])
-        try:
-            time.sleep(0.3)
-            entry = {"pids": [os.getpid()]}
-            a = cg.usage.sample_job(entry, cg.proctable.table())
-            self.assertIsNone(a["cores_now"])
-            time.sleep(0.6)
-            b = cg.usage.sample_job(entry, cg.proctable.table(), prev=a)
-            self.assertGreater(b["mem_now"], 0)
-            self.assertGreater(b["cores_now"], 0.5)
-            self.assertLess(b["cores_now"], 8)
-        finally:
-            p.kill()
-            p.wait()
+        p = self.spawn([sys.executable, "-c", helpers.BUSY_CODE])
+        self.wait_until(lambda: p.pid in cg.proctable.table())
+        entry = {"pids": [os.getpid()]}
+        a = cg.usage.sample_job(entry, cg.proctable.table())
+        self.assertIsNone(a["cores_now"])
+        after_a = cg.proctable.rusage(p.pid)["cpu_ns"]
+        self.wait_until(lambda: cg.proctable.rusage(p.pid)["cpu_ns"] - after_a >= 10 ** 8, timeout=30)
+        before_b = cg.proctable.rusage(p.pid)["cpu_ns"]
+        b = cg.usage.sample_job(entry, cg.proctable.table(), prev=a)
+        child_ns = before_b - after_a
+        window = b["t"] - a["t"]
+        self.assertGreater(b["mem_now"], 0)
+        self.assertGreaterEqual(b["cpu_ns"] - a["cpu_ns"], child_ns)
+        self.assertGreaterEqual(b["cores_now"], child_ns / 1e9 / window - 0.006)
+        self.assertLess(b["cores_now"], 8)
 
     def test_the_tree_follows_children_and_ignores_unrelated_processes(self):
         table = {10: {"ppid": 1, "uid": 5}, 11: {"ppid": 10, "uid": 5}, 12: {"ppid": 11, "uid": 5}, 20: {"ppid": 1, "uid": 5}}

@@ -54,7 +54,7 @@ def locate():
     named = read_line(os.path.join(lib, "current"))
     if not named:
         return os.path.abspath(os.path.join(here, "..", "lib", "cpuguard")), None
-    for release in (named, read_line(os.path.join(lib, "previous")), newest_release(lib)):
+    for release in (named, newest_release(lib), read_line(os.path.join(lib, "previous"))):
         if release and complete(os.path.join(lib, release)):
             return os.path.join(lib, release), release
     return os.path.join(lib, named), named
