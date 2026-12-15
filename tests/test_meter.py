@@ -81,6 +81,10 @@ class Classes(unittest.TestCase):
                 120: "system", 121: "system", 130: "j_apps", 140: "other", 150: "j_apps", 151: "j_apps", 152: "j_apps", 1: "system"}
         self.assertEqual(cls, want)
 
+    def test_an_unknown_owner_is_named_without_reading_any_process(self):
+        with mock.patch.object(cg.meter.proctable, "read_sessions", side_effect=AssertionError("read")):
+            self.assertEqual(cg.meter.who_of(None), "unknown agent")
+
     def test_a_job_inside_the_door_is_in_line_before_anything_else(self):
         cls = classes_of(fleet(), held={102})
         self.assertEqual(cls[102], "in_line")
