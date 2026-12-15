@@ -14,6 +14,10 @@ SESSION = "54a32719-1111-2222-3333-444455556666"
 
 
 class DoorCase(GuardCase):
+    def setUp(self):
+        GuardCase.setUp(self)
+        self.env["CPU_GUARD_FAKE_SYSCTL"] = "hw.logicalcpu=10,hw.memsize=34359738368"
+
     def door(self, command, cwd=None, desc=None, env=None, stdin=None, path=None):
         data = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": SESSION, "cwd": cwd or self.work,
                 "tool_input": {"command": command}}
@@ -169,10 +173,12 @@ class Fixtures(DoorCase):
         self.assertIn("lane ", reason)
         self.assertIn("--who 54a32719", line)
         self.assertIn("--label 'build the thing'", line)
-        self.assertIn("0 ahead now", h["additionalContext"])
+        self.assertIn("CPU Savior: you'll be #1 in line for 4 cores (nobody ahead); 8.0 free now; 0 running.", h["additionalContext"])
+        self.assertIn(" enter --holder $$ --lane %s --cores 4 --who " % os.path.basename(self.work), line)
+        self.assertIn("change --cores N", reason)
         self.assertIn("not in line until you send", h["additionalContext"])
         self.assertIn("do not retry", h["additionalContext"].lower())
-        self.assertNotIn("run_in_background", h["additionalContext"])  # nobody ahead: not needed
+        self.assertNotIn("run_in_background", h["additionalContext"])
         # shape of the whole JSON: only the documented keys
         r = self.door("make")
         self.assertEqual(set(r.out), {"hookSpecificOutput"})
@@ -228,28 +234,36 @@ class LineLength(DoorCase):
         h = self.holder()
         self.cli("enter", "--lane", lane, "--holder", str(h.pid))
         _, ctx = self.gated("make")
-        self.assertIn("1 ahead now (1 running)", ctx["additionalContext"])
+        self.assertIn("you'll be #1 in line for 4 cores (nobody ahead); 4.0 free now; 1 running.", ctx["additionalContext"])
+        self.assertIn("It starts at once.", ctx["additionalContext"])
+        os.remove(os.path.join(self.home, "state.json"))
+        self.env["CPU_GUARD_FAKE_CPU"] = "90,5,5"
+        self.cli("enter", "--lane", lane, "--holder", str(h.pid))
+        _, ctx = self.gated("make")
+        self.assertIn("you'll be #1 in line for 4 cores (nobody ahead); 0.0 free now; 1 running.", ctx["additionalContext"])
         self.assertIn("run_in_background: true", ctx["additionalContext"])
         w = self.popen_cli("enter", "--lane", lane, "--holder", str(self.holder().pid))
         self.wait_until(lambda: self.status()["queue"])
         _, ctx = self.gated("make")
-        self.assertIn("2 ahead now", ctx["additionalContext"])
+        self.assertIn("you'll be #2 in line for 4 cores (1 job ahead: t-2 %s); 0.0 free now" % lane, ctx["additionalContext"])
         w.terminate()
 
     def test_the_deny_text_names_cpu_busy_when_the_gate_holds_the_head(self):
         self.cli("pool", "set-load", "50")
         self.cli("enter", "--lane", "other", "--holder", str(self.holder().pid))
-        _, ctx = self.gated("make", env={"CPU_GUARD_FAKE_CPU": "60,20,20"})
-        self.assertIn("the CPU is busy (80%, the load gate waits at 50%)", ctx["additionalContext"])
+        _, ctx = self.gated("make", env={"CPU_GUARD_FAKE_CPU": "60,20,100"})
+        self.assertIn("4.0 free now; waiting: CPU 80% busy, the load gate waits at 50%; 1 running.", ctx["additionalContext"])
         self.cli("pool", "set-load", "off")
-        _, ctx = self.gated("make", env={"CPU_GUARD_FAKE_CPU": "60,20,20"})
-        self.assertIn("0 ahead now", ctx["additionalContext"])
+        _, ctx = self.gated("make", env={"CPU_GUARD_FAKE_CPU": "60,20,100"})
+        self.assertIn("(nobody ahead); 4.0 free now; 1 running.", ctx["additionalContext"])
+        self.assertIn("It starts at once.", ctx["additionalContext"])
 
     def test_a_job_that_would_go_straight_in_has_nobody_ahead(self):
-        self.cli("enter", "--lane", "other", "--holder", str(self.holder().pid))  # another lane, fits (4+4=8 of 8)
+        self.cli("enter", "--lane", "other", "--holder", str(self.holder().pid))
         self.cli("pool", "set", "8")
         _, ctx = self.gated("make")
-        self.assertIn("0 ahead now", ctx["additionalContext"])
+        self.assertIn("(nobody ahead)", ctx["additionalContext"])
+        self.assertIn("It starts at once.", ctx["additionalContext"])
 
     def test_the_door_never_writes_state(self):
         self.gated("make")
@@ -410,8 +424,8 @@ class FailOpen(DoorCase):
         self.assertIn("CPU_GUARD_TICKET=t-1", r.stdout, r.stderr)
         self.assertEqual(len([n for n in os.listdir(self.home) if n.startswith(name + ".corrupt-")]), 1)
         _, h = self.gated("make")  # and the door reads the line again
-        self.assertIn("4 cores, one job at a time", h["permissionDecisionReason"])
-        self.assertIn("0 ahead now", h["additionalContext"])
+        self.assertIn("--cores 4 ", h["permissionDecisionReason"])
+        self.assertIn("(nobody ahead)", h["additionalContext"])
 
     def test_corrupt_state_still_gates_logs_and_the_door_never_heals(self):
         self.corrupt_still_gates_and_enter_heals("state.json", '{"running": [broken')
@@ -525,7 +539,7 @@ class EndToEnd(DoorCase):
             r = self.run_gated("make -j64 all", shell)
             self.assertEqual(r.returncode, 0, (shell, r.stderr))
             self.assertIn("make args=[-j4 all] MAKEFLAGS=[-j4] JOBS=[4] HELD=[1]", r.stdout, shell)
-            self.assertIn("cpu-guard: in", r.stderr)
+            self.assertIn("CPU Savior: you're in — t-", r.stderr)
             self.assertEqual(self.status()["running"], [], "%s: slot not released at exit" % shell)
             self.assertIn("release t-", self.log_text())
 
@@ -551,10 +565,11 @@ class EndToEnd(DoorCase):
 
     def test_a_second_agent_waits_in_line_then_goes(self):
         lane = os.path.basename(self.work)
+        self.env["CPU_GUARD_FAKE_CPU"] = "90,5,5"
         first = self.holder()
         self.cli("enter", "--lane", lane, "--holder", str(first.pid))
         line, h = self.gated("make")
-        self.assertIn("1 ahead", h["additionalContext"])
+        self.assertIn("you'll be #1 in line for 4 cores (nobody ahead); 0.0 free now; 1 running.", h["additionalContext"])
         env = dict(self.env)
         env["PATH"] = self.fake_tools() + os.pathsep + env["PATH"]
         p = subprocess.Popen(["bash", "-c", line], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=self.work)
@@ -565,7 +580,8 @@ class EndToEnd(DoorCase):
         self.cli("leave", "--ticket", "t-1")
         out, err = p.communicate(timeout=15)
         self.assertIn("make args=", out)
-        self.assertIn("waiting for a CPU slot (1 ahead", err)
+        self.assertIn("CPU Savior: you're #1 in line for 4 cores (nobody ahead); 0.0 free now. t-2", err)
+        self.assertIn("CPU Savior: you're in — t-2", err)
 
 
 if __name__ == "__main__":

@@ -661,11 +661,12 @@ def line_now(cli, lane):
     state = cli.load_state(heal=False)
     cli.reap(state, quiet=True)
     pool = cli.pool_size(config)
+    reading = cli.cpu_reading()
+    now = time.time()
+    free = cli.free_cores(config, state, cli.smooth_idle(state, reading, now), now)
     probe = {"ticket": "~new", "seq": 10 ** 12, "lane": lane}
-    busy = cli.gate_busy(config)
-    return {"ahead": cli.ahead_of(config, state, probe, pool, busy), "running": len(state["running"]),
-            "by_load": cli.blocked_by(config, state, probe, pool, busy) == "load",
-            "cores": cli.lane_need(config, lane, pool), "busy": busy, "limit": cli.busy_limit(config)}
+    place = cli.line_place(config, state, probe, pool, cli.cpu_busy(reading), cli.gate_memory(config), free)
+    return {"place": place, "running": len(state["running"])}
 
 
 def run():
@@ -714,25 +715,23 @@ def run():
             door_error("door: could not read the line (%s: %s); gated anyway (enter, the one writer, sorts the files out)" % (type(e).__name__, e))
             line = None
 
-        gated = 'eval "$(%s enter --holder $$ --lane %s --who %s --label %s)" && %s' % (
-            display_path(cli_path()), shlex.quote(lane), shlex.quote(who), shlex.quote(label), rewritten)
-        reason = ("CPU Savior: heavy command, so it waits its turn (lane %s, %sone job at a time). "
-                  "Send exactly this instead:\n%s" % (lane, ("%d cores, " % line["cores"]) if line else "", gated))
+        cores = "--cores %d " % line["place"]["needs"] if line else ""
+        gated = 'eval "$(%s enter --holder $$ --lane %s %s--who %s --label %s)" && %s' % (
+            display_path(cli_path()), shlex.quote(lane), cores, shlex.quote(who), shlex.quote(label), rewritten)
+        reason = ("CPU Savior: heavy command, so it waits its turn in line (lane %s). It goes in when the Mac has its cores free. "
+                  "Send exactly this instead%s:\n%s" % (lane, " (change --cores N if the job needs another size)" if line else "", gated))
         if line is None:
             ctx = ("The line could not be read just now (logged). You are not in line until you send the gated command. "
                    "Use run_in_background: true; do not retry it once sent.")
-        elif line["ahead"] >= 1:
-            ctx = ("%d ahead now (%d running). You are not in line until you send the gated command. "
-                   "Once it is sent you are in line: do not retry it. Use run_in_background: true; "
-                   "it prints \"in\" when your turn comes." % (line["ahead"], line["running"]))
-        elif line["by_load"]:
-            ctx = ("0 ahead, but the CPU is busy (%.0f%%, the load gate waits at %.0f%%): the gated command waits until it drops. "
-                   "You are not in line until you send it. Use run_in_background: true; do not retry it once sent."
-                   % (line["busy"], line["limit"]))
         else:
-            ctx = ("0 ahead now. You are not in line until you send the gated command; it starts at once. "
-                   "Do not retry it once sent.")
-        cli.info("door: gated lane=%s who=%s ahead=%s label=%r" % (lane, who, line["ahead"] if line else "?", label))
+            place = line["place"]
+            ctx = "%s; %d running. You are not in line until you send the gated command; once sent, do not retry it." % (
+                cli.place_text(place, "you'll be"), line["running"])
+            if place["ahead"] or place["wait"]["blocked_by"] != "ready":
+                ctx += " Use run_in_background: true; it prints \"you're in\" when your turn comes."
+            else:
+                ctx += " It starts at once."
+        cli.info("door: gated lane=%s who=%s place=%s label=%r" % (lane, who, line["place"]["position"] if line else "?", label))
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": reason, "additionalContext": ctx}}
     except Exception as e:

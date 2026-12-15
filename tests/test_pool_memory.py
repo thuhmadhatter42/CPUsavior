@@ -69,7 +69,7 @@ class MemoryGate(PoolCase):
         st = {"seq": 9, "running": [run("r", "B", 4)], "queue": [job("a", "A", 1)]}
         self.assertIsNone(cg.blocked_by(c, st, job("a", "A", 1), 8, None, 1))
         self.assertEqual(cg.pick_head(c, st, 8, None, 1)["ticket"], "a")
-        self.assertEqual(cg.wait_reasons(c, st, 8, None, 1), {"a": "ready"})
+        self.assertEqual(cg.wait_reasons(c, st, 8, None, 1)["a"]["blocked_by"], "ready")
         h1 = self.holder()
         r1 = self.cli("enter", "--lane", "first", "--holder", str(h1.pid), timeout=20)
         h2 = self.holder()
@@ -83,8 +83,9 @@ class MemoryGate(PoolCase):
         for level in (2, 4):
             self.assertEqual(cg.blocked_by(c, st, job("a", "A", 1), 8, None, level), "memory")
             self.assertIsNone(cg.pick_head(c, st, 8, None, level))
-            self.assertEqual(cg.wait_reasons(c, st, 8, None, level), {"a": "memory"})
-        self.assertEqual(cg.ahead_of(c, {"seq": 9, "running": [run("r", "B", 4)], "queue": []}, job("n", "D", 2), 8, None, 2), 0)
+            w = cg.wait_reasons(c, st, 8, None, level)["a"]
+            self.assertEqual((w["blocked_by"], w["reason"]), ("memory", "memory pressure %s" % cg.MEMORY_LEVELS[level]))
+        self.assertEqual(cg.line_place(c, {"seq": 9, "running": [run("r", "B", 4)], "queue": []}, job("n", "D", 2), 8, None, 2)["position"], 1)
         self.assertIsNone(cg.blocked_by(c, st, job("a", "A", 1), 8, None, None))
         env = {"CPU_GUARD_FAKE_MEMORY": "@" + pressure_file(self, 2)}
         h1 = self.holder()
@@ -99,7 +100,7 @@ class MemoryGate(PoolCase):
         pressure_file(self, 1)
         out, err = p.communicate(timeout=15)
         self.assertIn("export CPU_GUARD_TICKET=t-2", out)
-        self.assertIn("Memory pressure warn; waiting for it to drop.", err)
+        self.assertIn("; waiting: memory pressure warn. t-2, lane second.", err)
 
     def test_the_critical_gate_admits_at_warn_and_holds_at_critical(self):
         c = dict(cg.default_config(), pool=8, memory_gate="critical")
@@ -151,7 +152,7 @@ class MemoryGate(PoolCase):
         c = dict(cg.default_config(), pool=8, lanes={"E": {"cores": 4}, "F": {"cores": 2}, "R": {"cores": 2}})
         st = {"seq": 9, "running": [run("r", "R", 2)], "queue": [job("e", "E", 1), job("f", "F", 2)]}
         self.assertIsNone(cg.pick_head(c, st, 8, None, 2))
-        self.assertEqual(cg.wait_reasons(c, st, 8, None, 2), {"e": "memory", "f": "memory"})
+        self.assertEqual(dict((t, w["blocked_by"]) for t, w in cg.wait_reasons(c, st, 8, None, 2).items()), {"e": "memory", "f": "memory"})
         self.assertEqual(cg.pick_head(c, st, 8, None, 1)["ticket"], "e")
         env = {"CPU_GUARD_FAKE_MEMORY": "@" + pressure_file(self, 2)}
         h1 = self.holder()

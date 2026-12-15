@@ -138,7 +138,6 @@ class LoadGate(PoolCase):
         for busy in (None, 0.0, 99.9, 100.0):
             self.assertIsNone(cg.blocked_by(c, st, job("a", "A", 1), 8, busy))
             self.assertEqual(cg.pick_head(c, st, 8, busy)["ticket"], "a")
-        self.assertIsNone(cg.gate_busy(c))
 
     def test_set_load_takes_off_auto_or_a_busy_percent(self):
         self.assertEqual(self.cli("pool", "set-load", "70").returncode, 0)
@@ -170,8 +169,11 @@ class LoadGate(PoolCase):
         self.assertEqual(cg.blocked_by(c, busy, job("a", "A", 1), 8, 70.0), "load")
         self.assertIsNone(cg.blocked_by(c, busy, job("a", "A", 1), 8, 69.9))
         self.assertIsNone(cg.blocked_by(c, busy, job("a", "A", 1), 8, None))
-        self.assertEqual(cg.wait_reasons(c, busy, 8, 90.0), {"a": "load"})
-        self.assertEqual(cg.ahead_of(c, {"seq": 9, "running": [run("r", "B", 2)], "queue": []}, job("n", "D", 2), 8, 90.0), 0)
+        self.assertEqual(cg.wait_reasons(c, busy, 8, 90.0)["a"]["blocked_by"], "load")
+        self.assertEqual(cg.wait_reasons(c, busy, 8, 90.0)["a"]["reason"], "CPU 90% busy, the load gate waits at 70%")
+        p = cg.line_place(c, {"seq": 9, "running": [run("r", "B", 2)], "queue": []}, job("n", "D", 2), 8, 90.0)
+        self.assertEqual((p["position"], p["ahead"]), (1, []))
+        self.assertTrue(cg.place_text(p, "you're").endswith("(nobody ahead); waiting: CPU 90% busy, the load gate waits at 70%"))
 
     def test_nobody_jumps_ahead_while_the_gate_holds_the_head(self):
         c = dict(cg.default_config(), pool=8, load_gate=50, lanes={"E": {"cores": 4}, "F": {"cores": 2}, "R": {"cores": 2}})
@@ -182,7 +184,7 @@ class LoadGate(PoolCase):
     def test_a_waiter_holds_for_cpu_busy_then_goes_in(self):
         cpu = os.path.join(self.work, "cpu")
         with open(cpu, "w") as f:
-            f.write("60,30,10")
+            f.write("60,30,100")
         env = {"CPU_GUARD_FAKE_CPU": "@" + cpu}
         self.cli("pool", "set-load", "70")
         h1, r = self.enter("first", env)
@@ -194,10 +196,10 @@ class LoadGate(PoolCase):
         time.sleep(0.6)
         self.assertIsNone(p.poll())
         with open(cpu, "w") as f:
-            f.write("20,10,70")
+            f.write("20,10,100")
         out, err = p.communicate(timeout=15)
         self.assertIn("export CPU_GUARD_TICKET=t-2", out)
-        self.assertIn("CPU 90% busy is at or over 70%", err)
+        self.assertIn("waiting: CPU 90% busy, the load gate waits at 70%", err)
 
     def test_the_gate_on_still_admits_when_nothing_runs(self):
         self.cli("pool", "set-load", "10")

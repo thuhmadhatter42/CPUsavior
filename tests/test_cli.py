@@ -47,6 +47,8 @@ class Surface(GuardCase):
         with open(os.path.join(ROOT, "docs", "status-sample.json")) as f:
             sample = json.load(f)
         self.assertEqual(validate(sample, schema()), [])
+        self.env["CPU_GUARD_FAKE_CPU"] = "90,5,5"
+        self.env["CPU_GUARD_FAKE_SYSCTL"] = "hw.logicalcpu=10,hw.memsize=34359738368"
         holder = self.holder()
         self.cli("lane", "set", "Jtools", "--cores", "3", "--priority", "high")
         r = self.cli("enter", "--lane", "Jtools", "--holder", str(holder.pid), "--who", "54a32719", "--label", "waf build")
@@ -63,10 +65,26 @@ class Surface(GuardCase):
         self.assertEqual(s["version"], VERSION)
         self.assertEqual(s["cores_in_use"], 3)
         self.assertEqual(s["running"][0]["pids"], [holder.pid])
-        self.assertEqual((s["queue"][0]["position"], s["queue"][0]["blocked_by"]), (1, "lane busy"))
+        self.assertEqual((s["queue"][0]["position"], s["queue"][0]["blocked_by"], s["queue"][0]["needs"]), (1, "cores", 3))
+        self.assertEqual(s["queue"][0]["reason"], "needs 3 cores, 0.0 free")
+        self.assertEqual((s["queue"][0]["behind"], s["queue"][0]["asked"], s["running"][0]["asked"]), (None, None, None))
+        self.assertEqual((s["running"][0]["starting"], s["cores_starting"], s["ramp_s"], s["ceiling"]), (True, 3, 30, int(1.25 * s["pool"])))
+        self.assertEqual((s["cores_busy"], s["cpu_idle_smoothed"]), (9.5, 5.0))
+        self.assertIsInstance(s["running"][0]["cores_used"], float)
         self.assertEqual(s["lanes"][0], {"name": "Jtools", "cores": 3, "priority": "high", "door": "open", "running": 1, "waiting": 1})
         w.terminate()
         w.wait()
+
+    def test_a_job_whose_use_cannot_be_read_shows_null_and_logs_why(self):
+        self.cli("enter", "--lane", "L", "--holder", str(self.holder().pid))
+        s = json.loads(self.cli("status", "--json", env={"CPU_GUARD_FAKE_PS": os.path.join(self.work, "no-such-ps")}).stdout)
+        self.assertIsNone(s["running"][0]["cores_used"])
+        self.assertIn("status: job CPU unread, the process table failed: FileNotFoundError", self.log_text())
+        self.assertIn("(using ?, starting)", self.cli("status", env={"CPU_GUARD_FAKE_PS": os.path.join(self.work, "no-such-ps")}).stdout)
+        ps = self.write("ps.txt", "%d 1 80.0 1000 01:00 sleep\tsleep 30\n4242424 %d 70.5 1000 01:00 cc\tcc -c x.c\n" % (
+            self.status()["running"][0]["pids"][0], self.status()["running"][0]["pids"][0]))
+        s = json.loads(self.cli("status", "--json", env={"CPU_GUARD_FAKE_PS": ps}).stdout)
+        self.assertEqual(s["running"][0]["cores_used"], 1.5)
 
     def test_empty_status_and_text_status_lists_log_paths(self):
         s = self.status()
@@ -127,6 +145,10 @@ class Surface(GuardCase):
 
 
 class EnterLeave(GuardCase):
+    def setUp(self):
+        GuardCase.setUp(self)
+        self.env["CPU_GUARD_FAKE_CPU"] = "90,5,5"
+
     def test_enter_prints_exports_and_a_trap_and_leave_frees(self):
         h = self.holder()
         r = self.cli("enter", "--lane", "L", "--holder", str(h.pid), "--who", "ab12cd34", "--label", "x")
@@ -163,6 +185,17 @@ class EnterLeave(GuardCase):
             self.assertEqual(env_ok.stdout.strip(), "-j4 4 4", shell)
             self.assertEqual(self.status()["running"], [], "%s: the EXIT trap should have released" % shell)
 
+    def test_enter_takes_the_cores_the_job_asks_for(self):
+        r = self.cli("enter", "--lane", "L", "--cores", "2", "--holder", str(self.holder().pid))
+        self.assertIn("CPU_GUARD_JOBS=2 MAKEFLAGS=-j2", r.stdout, r.stderr)
+        s = self.status()
+        self.assertEqual((s["running"][0]["cores"], s["running"][0]["asked"], s["running"][0]["cores_changed"]), (2, 2, False))
+        self.assertIn("asked=2", self.log_text())
+        for bad in ("0", "-1", "x"):
+            self.assertEqual(self.cli("enter", "--lane", "L", "--cores", bad).returncode, 2, bad)
+        rr = self.cli("run", "--lane", "R", "--cores", "3", "--", "sh", "-c", 'echo "$CPU_GUARD_JOBS"')
+        self.assertEqual(rr.stdout.strip(), "3", rr.stderr)
+
     def test_enter_waits_in_order_then_announces(self):
         h = self.holder()
         a = self.cli("enter", "--lane", "L", "--holder", str(h.pid))
@@ -174,9 +207,9 @@ class EnterLeave(GuardCase):
         self.cli("leave", "--ticket", "t-1")
         out, err = w.communicate(timeout=10)
         self.assertIn("CPU_GUARD_TICKET=t-2", out)
-        self.assertEqual(err.count("waiting for a CPU slot"), 1, err)
-        self.assertIn("(1 ahead, lane L, 4 cores). You're in line; don't retry.", err)
-        self.assertIn("in — lane L, 4 cores, waited", err)
+        self.assertEqual(err.count("CPU Savior: you're #"), 1, err)
+        self.assertIn("you're #1 in line for 4 cores (nobody ahead); 0.0 free now. t-2, lane L. You're in line; don't retry.", err)
+        self.assertIn("CPU Savior: you're in — t-2, lane L, 4 cores, waited", err)
 
     def test_position_message_repeats_only_when_n_changes(self):
         h = self.holder()
@@ -192,9 +225,9 @@ class EnterLeave(GuardCase):
         time.sleep(0.8)  # let the third waiter poll at least once while t-2 is running
         self.cli("leave", "--ticket", "t-2")
         o3, e3 = w3.communicate(timeout=10)
-        self.assertIn("(2 ahead", e3)
-        self.assertIn("(1 ahead", e3)  # moved up when t-1 left (t-2 was running)
-        self.assertEqual(e3.count("waiting for a CPU slot"), 2, e3)
+        self.assertIn("you're #2 in line for 4 cores (1 job ahead: t-2 L)", e3)
+        self.assertIn("you're #1 in line for 4 cores (nobody ahead)", e3)
+        self.assertEqual(e3.count("in line for"), 2, e3)
 
     def test_interrupted_waiter_leaves_the_line_and_cancels_the_job(self):
         h = self.holder()
@@ -410,7 +443,11 @@ class Run(GuardCase):
 
 
 class IdleWaiter(GuardCase):
-    poll = "2"  # the real default
+    poll = "2"
+
+    def setUp(self):
+        GuardCase.setUp(self)
+        self.env["CPU_GUARD_FAKE_CPU"] = "90,5,5"
 
     def test_a_waiter_uses_no_cpu_with_the_default_two_second_poll(self):
         h = self.holder()
