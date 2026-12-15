@@ -190,9 +190,9 @@ final class GuardCLI: @unchecked Sendable {
         }
     }
 
-    func status() -> Result<GuardStatus, CLIError> { read(.status, GuardStatus.decode) }
+    func status() -> Result<GuardStatus, CLIError> { read(.status) { try GuardStatus.decode($0) } }
 
-    func procs() -> Result<ProcsSnapshot, CLIError> { read(.procs, ProcsSnapshot.decode) }
+    func procs() -> Result<ProcsSnapshot, CLIError> { read(.procs) { try ProcsSnapshot.decode($0) } }
 
     private func read<T>(_ cmd: GuardCommand, _ decode: (Data) throws -> T) -> Result<T, CLIError> {
         switch run(cmd) {

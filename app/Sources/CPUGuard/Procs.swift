@@ -1,48 +1,5 @@
 import Foundation
 
-final class ProcsRowDrops: @unchecked Sendable {
-    static let shared = ProcsRowDrops()
-    private let lock = NSLock()
-    private var last: [String: Int] = [:]
-
-    func report(_ list: String, dropped: Int, log: AppLog = .shared) {
-        lock.lock(); defer { lock.unlock() }
-        guard last[list] != dropped else { return }
-        last[list] = dropped
-        if dropped > 0 {
-            log.warn("procs", "dropped \(dropped) row\(dropped == 1 ? "" : "s") with no process id from \(list); the rest were read")
-        }
-    }
-
-    static func rows<T: Decodable, K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K, _ list: String, pidKey: String, required: Bool = true) throws -> [T] {
-        if !required {
-            guard c.contains(key) else { return [] }
-            if try c.decodeNil(forKey: key) { return [] }
-        }
-        var rows = try c.nestedUnkeyedContainer(forKey: key)
-        var out: [T] = []
-        var dropped = 0
-        while !rows.isAtEnd {
-            let d = try rows.superDecoder()
-            guard let probe = try? d.container(keyedBy: PlainKey.self), probe.contains(PlainKey(pidKey)) else {
-                dropped += 1
-                continue
-            }
-            out.append(try T(from: d))
-        }
-        shared.report(list, dropped: dropped)
-        return out
-    }
-
-    struct PlainKey: CodingKey {
-        var stringValue: String
-        var intValue: Int? { nil }
-        init(_ s: String) { stringValue = s }
-        init?(stringValue: String) { self.stringValue = stringValue }
-        init?(intValue: Int) { nil }
-    }
-}
-
 struct ProcsSnapshot: Decodable, Equatable {
     var at: String = ""
     var logicalCPUs: Int = 1
@@ -169,11 +126,11 @@ struct ProcsSnapshot: Decodable, Equatable {
             procs = try c.decode(Int.self, forKey: .procs)
             gatedCPU = try c.decode(Double.self, forKey: .gatedCPU)
             ungatedCPU = try c.decode(Double.self, forKey: .ungatedCPU)
-            top = try ProcsRowDrops.rows(c, .top, "an agent's busiest groups", pidKey: "pid")
+            top = try RowDrops.rows(d, c, .top, "an agent's busiest groups", idKey: "pid", missing: "process id", owner: String(claudePid))
             session = try c.decodeIfPresent(String.self, forKey: .session)
             outsideCores = try c.decodeIfPresent(Double.self, forKey: .outsideCores)
             hotSince = try c.decodeIfPresent(String.self, forKey: .hotSince)
-            reniced = try ProcsRowDrops.rows(c, .reniced, "an agent's lowered processes", pidKey: "pid", required: false)
+            reniced = try RowDrops.rows(d, c, .reniced, "an agent's lowered processes", idKey: "pid", missing: "process id", owner: String(claudePid), required: false)
         }
     }
 
@@ -204,15 +161,15 @@ struct ProcsSnapshot: Decodable, Equatable {
         at = try c.decode(String.self, forKey: .at)
         logicalCPUs = try c.decode(Int.self, forKey: .logicalCPUs)
         load = try c.decode([Double].self, forKey: .load)
-        agents = try ProcsRowDrops.rows(c, .agents, "the agents", pidKey: "claude_pid")
-        other = try ProcsRowDrops.rows(c, .other, "the other processes", pidKey: "pid")
+        agents = try RowDrops.rows(d, c, .agents, "the agents", idKey: "claude_pid", missing: "process id")
+        other = try RowDrops.rows(d, c, .other, "the other processes", idKey: "pid", missing: "process id")
         classes = try c.decodeIfPresent(Classes.self, forKey: .classes)
-        systemTop = try ProcsRowDrops.rows(c, .systemTop, "the system's busiest", pidKey: "pid", required: false)
-        jAppsTop = try ProcsRowDrops.rows(c, .jAppsTop, "J's apps' busiest", pidKey: "pid", required: false)
+        systemTop = try RowDrops.rows(d, c, .systemTop, "the system's busiest", idKey: "pid", missing: "process id", required: false)
+        jAppsTop = try RowDrops.rows(d, c, .jAppsTop, "J's apps' busiest", idKey: "pid", missing: "process id", required: false)
     }
 
-    static func decode(_ data: Data) throws -> ProcsSnapshot {
-        try JSONDecoder().decode(ProcsSnapshot.self, from: data)
+    static func decode(_ data: Data, log: AppLog? = nil, drops: RowDrops? = nil) throws -> ProcsSnapshot {
+        try JSONDecoder().decodingRows(log: log, drops: drops).decode(ProcsSnapshot.self, from: data)
     }
 }
 

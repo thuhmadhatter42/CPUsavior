@@ -322,8 +322,8 @@ struct GuardStatus: Decodable, Equatable {
         coresInUse = try c.decode(Int.self, forKey: .coresInUse)
         load = try c.decode([Double].self, forKey: .load)
         lanes = try c.decode([Lane].self, forKey: .lanes)
-        running = try c.decode([RunningJob].self, forKey: .running)
-        queue = try c.decode([WaitingJob].self, forKey: .queue)
+        running = try RowDrops.rows(d, c, .running, "the running jobs", idKey: "ticket", missing: "ticket")
+        queue = try RowDrops.rows(d, c, .queue, "the waiting jobs", idKey: "ticket", missing: "ticket")
         poolMode = try c.decodeIfPresent(String.self, forKey: .poolMode)
         poolCalculated = try c.decodeIfPresent(Int.self, forKey: .poolCalculated)
         loadLimit = try c.decodeIfPresent(Double.self, forKey: .loadLimit)
@@ -338,7 +338,7 @@ struct GuardStatus: Decodable, Equatable {
         backfillDelay = try c.decodeIfPresent(BackfillDelay.self, forKey: .backfillDelay)
         renice = try c.decodeIfPresent(String.self, forKey: .renice)
         renicedToday = try c.decodeIfPresent(Int.self, forKey: .renicedToday)
-        peers = try c.decodeIfPresent([Peer].self, forKey: .peers) ?? []
+        peers = try RowDrops.rows(d, c, .peers, "the peers", idKey: "name", missing: "name", required: false)
         cleanupPending = try c.decodeIfPresent(Int.self, forKey: .cleanupPending)
         keepersLost = try c.decodeIfPresent(Int.self, forKey: .keepersLost)
         slotLeaks = try c.decodeIfPresent(Int.self, forKey: .slotLeaks)
@@ -375,8 +375,8 @@ struct GuardStatus: Decodable, Equatable {
         return "\(now), waits at \(limText)%"
     }
 
-    static func decode(_ data: Data) throws -> GuardStatus {
-        try JSONDecoder().decode(GuardStatus.self, from: data)
+    static func decode(_ data: Data, log: AppLog? = nil, drops: RowDrops? = nil) throws -> GuardStatus {
+        try JSONDecoder().decodingRows(log: log, drops: drops).decode(GuardStatus.self, from: data)
     }
 
     var loadText: String {

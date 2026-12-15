@@ -5,30 +5,26 @@ final class LoginItemTests: XCTestCase {
     private let home = "/Applications/CPU Savior.app"
     private let trashed = "/Volumes/J2023/.Trashes/501/swap-idle/app/CPU Savior.app"
 
-    func testEnabledButRegisteredForAnotherCopyIsRegisteredAgain() {
-        XCTAssertEqual(LoginPlan.decide(wanted: true, runningPath: home, registered: true, registeredPath: trashed), .reregister)
-    }
-
-    func testEnabledWithNoRecordedPathIsRegisteredAgainOnce() {
-        XCTAssertEqual(LoginPlan.decide(wanted: true, runningPath: home, registered: true, registeredPath: nil), .reregister)
-    }
-
-    func testEnabledForThisCopyIsLeftAsItIs() {
-        XCTAssertEqual(LoginPlan.decide(wanted: true, runningPath: home, registered: true, registeredPath: home), .none)
-    }
-
-    func testWantedAndNotRegisteredRegisters() {
-        XCTAssertEqual(LoginPlan.decide(wanted: true, runningPath: home, registered: false, registeredPath: nil), .register)
-    }
-
-    func testWantedButSwitchedOffInSystemSettingsIsTheUsersChoice() {
-        XCTAssertEqual(LoginPlan.decide(wanted: true, runningPath: home, registered: false, registeredPath: home), .userTurnedOff)
-        XCTAssertEqual(LoginPlan.decide(wanted: true, runningPath: home, registered: false, registeredPath: trashed), .userTurnedOff)
-    }
-
-    func testNotWantedUnregistersOnlyWhenRegistered() {
-        XCTAssertEqual(LoginPlan.decide(wanted: false, runningPath: home, registered: true, registeredPath: home), .unregister)
-        XCTAssertEqual(LoginPlan.decide(wanted: false, runningPath: home, registered: false, registeredPath: nil), .none)
+    func testEveryWantedStatusAndRecordedPathHasItsPlan() {
+        let table: [(wanted: Bool, registered: Bool, recorded: String?, plan: LoginAction)] = [
+            (true, true, nil, .reregister),
+            (true, true, home, .none),
+            (true, true, trashed, .reregister),
+            (true, false, nil, .register),
+            (true, false, home, .userTurnedOff),
+            (true, false, trashed, .register),
+            (false, true, nil, .unregister),
+            (false, true, home, .unregister),
+            (false, true, trashed, .unregister),
+            (false, false, nil, .none),
+            (false, false, home, .none),
+            (false, false, trashed, .none),
+        ]
+        XCTAssertEqual(table.count, 12)
+        for row in table {
+            XCTAssertEqual(LoginPlan.decide(wanted: row.wanted, runningPath: home, registered: row.registered, registeredPath: row.recorded), row.plan,
+                           "wanted \(row.wanted), registered \(row.registered), recorded \(row.recorded ?? "none")")
+        }
     }
 
     func testACopyOutsideApplicationsNeverTouchesTheItem() {

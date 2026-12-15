@@ -16,7 +16,12 @@ enum LoginPlan {
     static func decide(wanted: Bool, runningPath: String, registered: Bool, registeredPath: String?) -> LoginAction {
         guard runningPath == home else { return .leaveAlone }
         switch (wanted, registered) {
-        case (true, false): return registeredPath == nil ? .register : .userTurnedOff
+        case (true, false):
+            switch registeredPath {
+            case nil: return .register
+            case runningPath?: return .userTurnedOff
+            default: return .register
+            }
         case (true, true): return registeredPath == runningPath ? .none : .reregister
         case (false, true): return .unregister
         case (false, false): return .none
@@ -59,6 +64,7 @@ enum LoginItem {
         case .leaveAlone:
             log.info("login", "start at login left alone: running from \(runningPath), only \(LoginPlan.home) owns it")
         case .register:
+            if let recorded { log.info("login", "start at login was recorded for another copy (\(recorded)) that is gone from the system's list; registering \(runningPath)") }
             apply(system, "on", defaults: defaults, path: runningPath, log: log) { try system.register() }
         case .unregister:
             apply(system, "off", defaults: defaults, path: nil, log: log) { try system.unregister() }

@@ -112,12 +112,15 @@ enum JobText {
 
     static func endsIn(_ job: GuardStatus.RunningJob, now: Date) -> String? {
         guard let s = secondsAway(job.estEnd, now: now) else { return nil }
+        if s < 0 { return "running longer than expected" }
         return s < 30 ? "any moment now" : "about " + Elapsed.short(seconds: s) + " from now"
     }
 
     static func heldUp(_ status: GuardStatus?, _ job: GuardStatus.WaitingJob) -> String? {
         guard let d = status?.backfillDelay, d.head == job.ticket else { return nil }
-        return Elapsed.text(seconds: max(0, Int(d.seconds))) + ", by jobs that started beside the line"
+        let seconds = Int(d.seconds)
+        guard seconds >= 1 else { return nil }
+        return Elapsed.text(seconds: seconds) + ", by jobs that started beside the line"
     }
 
     static func headReason(_ status: GuardStatus?, _ job: GuardStatus.WaitingJob, now: Date) -> String? {

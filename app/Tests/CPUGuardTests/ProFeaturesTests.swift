@@ -357,6 +357,14 @@ final class ProFeaturesTests: XCTestCase {
         XCTAssertNil(JobText.heldUp(s, s.queue[1]), "only the head it is holding up")
         s.backfillDelay = .init(head: head.ticket, seconds: 12)
         XCTAssertEqual(JobText.heldUp(s, head), "12s, by jobs that started beside the line")
+        s.backfillDelay = .init(head: head.ticket, seconds: 3)
+        XCTAssertEqual(JobText.heldUp(s, head), "3s, by jobs that started beside the line")
+        s.backfillDelay = .init(head: head.ticket, seconds: 7500)
+        XCTAssertEqual(JobText.heldUp(s, head), "2h 5m, by jobs that started beside the line")
+        for hidden in [0.0, 0.9, -5] {
+            s.backfillDelay = .init(head: head.ticket, seconds: hidden)
+            XCTAssertNil(JobText.heldUp(s, head), "\(hidden)")
+        }
         XCTAssertNil(JobText.heldUp(nil, head))
     }
 
@@ -365,7 +373,11 @@ final class ProFeaturesTests: XCTestCase {
         let end = try XCTUnwrap(Elapsed.date(try XCTUnwrap(r[0].estEnd)))
         XCTAssertEqual(JobText.endsIn(r[0], now: end.addingTimeInterval(-250)), "about 4m from now")
         XCTAssertEqual(JobText.endsIn(r[0], now: end.addingTimeInterval(-10)), "any moment now")
-        XCTAssertEqual(JobText.endsIn(r[0], now: end.addingTimeInterval(60)), "any moment now", "an estimate already passed")
+        XCTAssertEqual(JobText.endsIn(r[0], now: end.addingTimeInterval(-1800)), "about 30m from now")
+        XCTAssertEqual(JobText.endsIn(r[0], now: end), "any moment now")
+        XCTAssertEqual(JobText.endsIn(r[0], now: end.addingTimeInterval(1)), "running longer than expected")
+        XCTAssertEqual(JobText.endsIn(r[0], now: end.addingTimeInterval(60)), "running longer than expected")
+        XCTAssertEqual(JobText.endsIn(r[0], now: end.addingTimeInterval(3 * 3600)), "running longer than expected")
         XCTAssertNil(JobText.endsIn(r[1], now: end), "no estimate: nothing claimed")
     }
 

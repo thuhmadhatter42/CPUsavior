@@ -56,29 +56,97 @@ final class AgentsTests: XCTestCase {
         XCTAssertEqual(p.jAppsTop, [])
     }
 
-    func testDroppedRowsLogOneWarningUntilTheCountChanges() throws {
+    private func freshLog() -> (AppLog, URL) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("drops-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let log = AppLog(directory: dir)
-        let drops = ProcsRowDrops()
-        for _ in 0..<3 { drops.report("the agents", dropped: 2, log: log) }
-        drops.report("the agents", dropped: 0, log: log)
-        drops.report("the agents", dropped: 1, log: log)
-        let lines = try String(contentsOf: log.fileURL, encoding: .utf8).split(separator: "\n").map(String.init)
-        XCTAssertEqual(lines.count, 2)
-        XCTAssertTrue(lines[0].contains("WARN [procs] dropped 2 rows with no process id from the agents; the rest were read"), lines[0])
-        XCTAssertTrue(lines[1].contains("dropped 1 row with no process id"), lines[1])
+        return (AppLog(directory: dir), dir)
     }
 
-    func testTheDecodeItselfWritesTheWarning() throws {
+    private func lines(_ log: AppLog) -> [String] {
+        ((try? String(contentsOf: log.fileURL, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+
+    func testDroppedRowsLogOneWarningUntilTheCountChanges() throws {
+        let (log, dir) = freshLog()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let drops = RowDrops()
+        for _ in 0..<3 { drops.report("the agents", missing: "process id", dropped: 2, log: log) }
+        drops.report("the agents", missing: "process id", dropped: 0, log: log)
+        drops.report("the agents", missing: "process id", dropped: 1, log: log)
+        let out = lines(log)
+        XCTAssertEqual(out.count, 2)
+        XCTAssertTrue(out[0].contains("WARN [rows] dropped 2 rows with no process id from the agents; the rest were read"), out[0])
+        XCTAssertTrue(out[1].contains("dropped 1 row with no process id"), out[1])
+    }
+
+    func testTwoOwnersOfTheSameListDoNotResetEachOthersCount() throws {
+        let (log, dir) = freshLog()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let drops = RowDrops()
+        for _ in 0..<3 {
+            drops.report("an agent's busiest groups", owner: "7", missing: "process id", dropped: 1, log: log)
+            drops.report("an agent's busiest groups", owner: "8", missing: "process id", dropped: 0, log: log)
+        }
+        let out = lines(log)
+        XCTAssertEqual(out.count, 1)
+        XCTAssertTrue(out[0].contains("(7)"), out[0])
+    }
+
+    func testAnullPidIsDroppedLikeAMissingOne() throws {
+        let (log, dir) = freshLog()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let doc = #"{"at":"t","logical_cpus":4,"load":[1,1,1],"agents":[],"other":[{"pid":null,"comm":"nullpid","cpu":1,"rss_mb":1},{"pid":3,"comm":"ok","cpu":1,"rss_mb":1}]}"#
+        let p = try ProcsSnapshot.decode(Data(doc.utf8), log: log, drops: RowDrops())
+        XCTAssertEqual(p.other.map(\.comm), ["ok"])
+        XCTAssertEqual(lines(log).count, 1)
+    }
+
+    func testTheDecodeItselfWritesTheWarningOncePerChange() throws {
+        let (log, dir) = freshLog()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let drops = RowDrops()
         let doc = #"{"at":"t","logical_cpus":4,"load":[1,1,1],"agents":[],"other":[{"comm":"zz-unique-row","cpu":1,"rss_mb":1}]}"#
-        let path = AppLog.shared.fileURL
-        let before = ((try? String(contentsOf: path, encoding: .utf8)) ?? "").components(separatedBy: "dropped 1 row with no process id from the other processes").count
-        _ = try ProcsSnapshot.decode(Data(doc.utf8))
-        _ = try ProcsSnapshot.decode(Data(doc.utf8))
-        let after = try String(contentsOf: path, encoding: .utf8).components(separatedBy: "dropped 1 row with no process id from the other processes").count
-        XCTAssertLessThanOrEqual(after - before, 1)
-        XCTAssertGreaterThanOrEqual(after, 2)
+        _ = try ProcsSnapshot.decode(Data(doc.utf8), log: log, drops: drops)
+        _ = try ProcsSnapshot.decode(Data(doc.utf8), log: log, drops: drops)
+        let out = lines(log)
+        XCTAssertEqual(out.count, 1)
+        XCTAssertTrue(out[0].contains("dropped 1 row with no process id from the other processes"), out[0])
+    }
+
+    func testTwoAgentsEachWithADroppedRowWarnOnceNotEveryPoll() throws {
+        let (log, dir) = freshLog()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let drops = RowDrops()
+        func agent(_ pid: Int) -> String {
+            #"{"claude_pid":\#(pid),"folder":"","lane":"","cpu":1,"rss_mb":1,"procs":1,"gated_cpu":0,"ungated_cpu":0,"top":[{"comm":"x","count":1,"cpu":1,"rss_mb":1,"kind":null,"gate_rule":null},{"pid":1,"comm":"y","count":1,"cpu":1,"rss_mb":1,"kind":null,"gate_rule":null}],"reniced":[{"comm":"z","at":"t"}]}"#
+        }
+        let doc = #"{"at":"t","logical_cpus":4,"load":[1,1,1],"agents":[\#(agent(7)),\#(agent(8))],"other":[]}"#
+        for _ in 0..<4 { _ = try ProcsSnapshot.decode(Data(doc.utf8), log: log, drops: drops) }
+        XCTAssertEqual(lines(log).count, 4)
+    }
+
+    func testRunningQueueAndPeerRowsWithoutTheirKeyAreDroppedWithOneWarningEach() throws {
+        let (log, dir) = freshLog()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let drops = RowDrops()
+        var doc = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("status-sample.json"))) as? [String: Any])
+        var running = try XCTUnwrap(doc["running"] as? [[String: Any]])
+        var queue = try XCTUnwrap(doc["queue"] as? [[String: Any]])
+        var peers = (doc["peers"] as? [[String: Any]]) ?? []
+        let kept = (running.count, queue.count, peers.count)
+        running.append(["lane": "x"]); queue.append(["ticket": NSNull()]); peers.append(["host": "h"])
+        doc["running"] = running; doc["queue"] = queue; doc["peers"] = peers
+        let data = try JSONSerialization.data(withJSONObject: doc)
+        for _ in 0..<3 {
+            let s = try GuardStatus.decode(data, log: log, drops: drops)
+            XCTAssertEqual(s.running.count, kept.0)
+            XCTAssertEqual(s.queue.count, kept.1)
+            XCTAssertEqual(s.peers.count, kept.2)
+        }
+        let out = lines(log)
+        XCTAssertEqual(out.count, 3)
+        XCTAssertTrue(out.contains { $0.contains("no ticket from the running jobs") })
+        XCTAssertTrue(out.contains { $0.contains("no ticket from the waiting jobs") })
+        XCTAssertTrue(out.contains { $0.contains("no name from the peers") })
     }
 
     func testTheCLIsErrorDocumentIsItsMessage() {
