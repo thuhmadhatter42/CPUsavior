@@ -38,11 +38,47 @@ final class AgentsTests: XCTestCase {
         let p = try ProcsSnapshot.decode(Data(good.utf8))
         XCTAssertEqual(p.agents[0].ungatedCPU, 200)
         XCTAssertEqual(p.agents[0].name, "claude 7", "no lane, no folder: the pid")
-        for drop in [#""ungated_cpu":200,"#, #""pid":8,"#, #","kind":null"#, #","gate_rule":null"#, #""logical_cpus":4,"#, #","other":[]"#] {
+        for drop in [#""ungated_cpu":200,"#, #","kind":null"#, #","gate_rule":null"#, #""logical_cpus":4,"#, #","other":[]"#] {
             let bad = good.replacingOccurrences(of: drop, with: "")
             XCTAssertNotEqual(bad, good, drop)
             XCTAssertThrowsError(try ProcsSnapshot.decode(Data(bad.utf8)), "without \(drop)")
         }
+    }
+
+    func testARowWithoutAPidIsDroppedAndTheRestDecode() throws {
+        let doc = #"{"at":"t","logical_cpus":4,"load":[1,1,1],"agents":[{"folder":"x","lane":"","cpu":1,"rss_mb":1,"procs":1,"gated_cpu":0,"ungated_cpu":0,"top":[]},{"claude_pid":7,"folder":"","lane":"","cpu":300,"rss_mb":1,"procs":2,"gated_cpu":100,"ungated_cpu":200,"top":[{"comm":"gone","count":1,"cpu":1,"rss_mb":1,"kind":null,"gate_rule":null},{"pid":8,"comm":"make","count":2,"cpu":200,"rss_mb":1,"kind":null,"gate_rule":null}],"reniced":[{"comm":"nopid","at":"t"},{"pid":9,"comm":"cc","at":"t"}]}],"other":[{"comm":"nopid","cpu":1,"rss_mb":1},{"pid":3,"comm":"WindowServer","cpu":5,"rss_mb":1}],"system_top":[{"comm":"x","cores":1,"approx":false},{"pid":4,"comm":"y","cores":2,"approx":false}],"j_apps_top":null}"#
+        let p = try ProcsSnapshot.decode(Data(doc.utf8))
+        XCTAssertEqual(p.agents.map(\.claudePid), [7])
+        XCTAssertEqual(p.agents[0].top.map(\.comm), ["make"])
+        XCTAssertEqual(p.agents[0].reniced.map(\.pid), [9])
+        XCTAssertEqual(p.other.map(\.comm), ["WindowServer"])
+        XCTAssertEqual(p.systemTop.map(\.pid), [4])
+        XCTAssertEqual(p.jAppsTop, [])
+    }
+
+    func testDroppedRowsLogOneWarningUntilTheCountChanges() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("drops-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let log = AppLog(directory: dir)
+        let drops = ProcsRowDrops()
+        for _ in 0..<3 { drops.report("the agents", dropped: 2, log: log) }
+        drops.report("the agents", dropped: 0, log: log)
+        drops.report("the agents", dropped: 1, log: log)
+        let lines = try String(contentsOf: log.fileURL, encoding: .utf8).split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertTrue(lines[0].contains("WARN [procs] dropped 2 rows with no process id from the agents; the rest were read"), lines[0])
+        XCTAssertTrue(lines[1].contains("dropped 1 row with no process id"), lines[1])
+    }
+
+    func testTheDecodeItselfWritesTheWarning() throws {
+        let doc = #"{"at":"t","logical_cpus":4,"load":[1,1,1],"agents":[],"other":[{"comm":"zz-unique-row","cpu":1,"rss_mb":1}]}"#
+        let path = AppLog.shared.fileURL
+        let before = ((try? String(contentsOf: path, encoding: .utf8)) ?? "").components(separatedBy: "dropped 1 row with no process id from the other processes").count
+        _ = try ProcsSnapshot.decode(Data(doc.utf8))
+        _ = try ProcsSnapshot.decode(Data(doc.utf8))
+        let after = try String(contentsOf: path, encoding: .utf8).components(separatedBy: "dropped 1 row with no process id from the other processes").count
+        XCTAssertLessThanOrEqual(after - before, 1)
+        XCTAssertGreaterThanOrEqual(after, 2)
     }
 
     func testTheCLIsErrorDocumentIsItsMessage() {

@@ -317,6 +317,58 @@ final class ProFeaturesTests: XCTestCase {
         }
     }
 
+    @MainActor func testUpkeepFailureWritesItsLogLineAndTheLineClearsAfterAGoodTick() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("upkeep-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let log = AppLog(directory: dir)
+        let up = UpkeepModel(cli: GuardCLI(), guardModel: nil, log: log)
+        let good = CLIResult(stdout: Data(#"{"ticked":true}"#.utf8), stderr: "")
+        func text() -> String { (try? String(contentsOf: log.fileURL, encoding: .utf8)) ?? "" }
+
+        up.took(.meter, .failure(.exit("cpu-guard meter tick", 1, "no ps")), "cpu-guard meter tick")
+        XCTAssertEqual(up.problemLine, "Background upkeep is failing (meter): see Help › Show Log.")
+        XCTAssertTrue(text().contains("ERROR [upkeep] cpu-guard meter tick exited 1: no ps"), text())
+
+        up.took(.meter, .failure(.exit("cpu-guard meter tick", 1, "no ps")), "cpu-guard meter tick")
+        XCTAssertEqual(text().components(separatedBy: "no ps").count - 1, 1, "the same failure is logged once")
+
+        up.took(.meter, .success(good), "cpu-guard meter tick")
+        XCTAssertNil(up.problemLine, "a good tick clears the popover line")
+        XCTAssertTrue(up.summary.isEmpty)
+        XCTAssertTrue(text().contains("INFO [upkeep] cpu-guard meter tick works again"), text())
+    }
+
+    @MainActor func testAnErrorKeyInAGoodExitIsAFailureToo() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("upkeep-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let log = AppLog(directory: dir)
+        let up = UpkeepModel(cli: GuardCLI(), guardModel: nil, log: log)
+        up.took(.meter, .success(CLIResult(stdout: Data(#"{"error":"table unreadable"}"#.utf8), stderr: "")), "cpu-guard meter tick")
+        XCTAssertNotNil(up.problemLine)
+        XCTAssertTrue((try? String(contentsOf: log.fileURL, encoding: .utf8))?.contains("table unreadable") == true)
+    }
+
+    func testTheHeadShowsHowLongJobsBesideTheLineHaveHeldItUp() throws {
+        var s = try pro()
+        let head = try XCTUnwrap(s.queue.first)
+        XCTAssertNil(JobText.heldUp(s, head))
+        s.backfillDelay = .init(head: head.ticket, seconds: 95)
+        XCTAssertEqual(JobText.heldUp(s, head), "1m 35s, by jobs that started beside the line")
+        XCTAssertNil(JobText.heldUp(s, s.queue[1]), "only the head it is holding up")
+        s.backfillDelay = .init(head: head.ticket, seconds: 12)
+        XCTAssertEqual(JobText.heldUp(s, head), "12s, by jobs that started beside the line")
+        XCTAssertNil(JobText.heldUp(nil, head))
+    }
+
+    func testARunningRowShowsWhenItExpectsToEnd() throws {
+        let r = try pro().running
+        let end = try XCTUnwrap(Elapsed.date(try XCTUnwrap(r[0].estEnd)))
+        XCTAssertEqual(JobText.endsIn(r[0], now: end.addingTimeInterval(-250)), "about 4m from now")
+        XCTAssertEqual(JobText.endsIn(r[0], now: end.addingTimeInterval(-10)), "any moment now")
+        XCTAssertEqual(JobText.endsIn(r[0], now: end.addingTimeInterval(60)), "any moment now", "an estimate already passed")
+        XCTAssertNil(JobText.endsIn(r[1], now: end), "no estimate: nothing claimed")
+    }
+
     @MainActor func testTheModelSendsEachControlAsOneCall() async throws {
         try await withFakeAsync { cli, dir in
             let model = GuardModel(cli: cli)

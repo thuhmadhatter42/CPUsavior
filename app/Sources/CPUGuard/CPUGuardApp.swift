@@ -45,9 +45,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let behaviour = CustomizeCenter.shared.store("behaviour") else { return }
         Task {
             await behaviour.refresh()
-            LoginItem.sync(wanted: behaviour.shows("login"))
+            let switchOff: () -> Void = { Task { await behaviour.set("login", false) } }
+            LoginItem.sync(wanted: behaviour.shows("login"), onUserOff: switchOff)
             behaviour.$entry.dropFirst().map { _ in behaviour.shows("login") }.removeDuplicates()
-                .sink { LoginItem.sync(wanted: $0) }.store(in: &bag)
+                .sink { LoginItem.sync(wanted: $0, onUserOff: switchOff) }.store(in: &bag)
         }
     }
 

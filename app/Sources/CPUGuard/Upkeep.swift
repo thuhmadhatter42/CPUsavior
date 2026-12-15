@@ -16,6 +16,7 @@ final class UpkeepModel: ObservableObject {
     }
 
     private let cli: GuardCLI
+    private let log: AppLog
     private weak var guardModel: GuardModel?
     private let queue = DispatchQueue(label: "cpu-guard.upkeep")
     private var timer: Timer?
@@ -24,8 +25,9 @@ final class UpkeepModel: ObservableObject {
     @Published private(set) var failing: [Chore: String] = [:]
     private var nextTry: [Chore: Date] = [:]
 
-    init(cli: GuardCLI = GuardCLI(), guardModel: GuardModel?) {
+    init(cli: GuardCLI = GuardCLI(), guardModel: GuardModel?, log: AppLog = .shared) {
         self.cli = cli
+        self.log = log
         self.guardModel = guardModel
     }
 
@@ -43,7 +45,7 @@ final class UpkeepModel: ObservableObject {
     }
 
     func start() {
-        AppLog.shared.info("upkeep", "meter tick every \(Int(Self.meterSeconds)) s, link refresh every \(Int(Self.linkSeconds)) s while a Mac is linked")
+        log.info("upkeep", "meter tick every \(Int(Self.meterSeconds)) s, link refresh every \(Int(Self.linkSeconds)) s while a Mac is linked")
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.step() } }
         RunLoop.main.add(t, forMode: .common)
         timer = t
@@ -69,7 +71,7 @@ final class UpkeepModel: ObservableObject {
         }
     }
 
-    private func took(_ c: Chore, _ r: Result<CLIResult, CLIError>, _ shown: String) {
+    func took(_ c: Chore, _ r: Result<CLIResult, CLIError>, _ shown: String) {
         running.remove(c)
         var outcome = r
         if case let .success(res) = r, c.answersJSON, let why = Self.reportedError(res.stdout) {
@@ -77,11 +79,11 @@ final class UpkeepModel: ObservableObject {
         }
         switch outcome {
         case .success:
-            if failing[c] != nil { AppLog.shared.info("upkeep", "\(shown) works again") }
+            if failing[c] != nil { log.info("upkeep", "\(shown) works again") }
             failing[c] = nil
             nextTry[c] = nil
         case let .failure(e):
-            if failing[c] != e.description { AppLog.shared.error("upkeep", e.description) }
+            if failing[c] != e.description { log.error("upkeep", e.description) }
             failing[c] = e.description
             nextTry[c] = Date().addingTimeInterval(e.isUnknownCommand ? 60 : c.every)
         }

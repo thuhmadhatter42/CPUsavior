@@ -110,8 +110,10 @@ struct WorkRowView: View {
                 DetailLine(label: "Running", value: j.label.isEmpty ? "–" : j.label)
                 DetailLine(label: "Started with", value: "\(j.remote?.cores ?? j.cores) cores")
                 if j.remote == nil, let use = j.useText { DetailLine(label: "Using now", value: use + (j.starting == true ? ", starting" : "")) }
+                if let end = JobText.endsIn(j, now: model.now) { DetailLine(label: "Expected to end", value: end) }
             } else if let h = row.head {
                 DetailLine(label: "Waiting", value: h.label.isEmpty ? "–" : h.label)
+                if let held = JobText.heldUp(model.status, h) { DetailLine(label: "Held up", value: held) }
             }
             if let j = row.running, let r = j.remote {
                 DetailLine(label: "Away on", value: JobText.chip(for: j, status: model.status)?.text ?? MacNames.peer(r.peer))

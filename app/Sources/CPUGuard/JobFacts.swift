@@ -100,10 +100,24 @@ enum JobText {
         return s
     }
 
-    static func startsIn(_ iso: String?, now: Date) -> String? {
+    private static func secondsAway(_ iso: String?, now: Date) -> Int? {
         guard let iso, let d = Elapsed.date(iso) else { return nil }
-        let s = Int(d.timeIntervalSince(now))
+        return Int(d.timeIntervalSince(now))
+    }
+
+    static func startsIn(_ iso: String?, now: Date) -> String? {
+        guard let s = secondsAway(iso, now: now) else { return nil }
         return s < 30 ? "starts soon" : "starts ~" + Elapsed.short(seconds: s)
+    }
+
+    static func endsIn(_ job: GuardStatus.RunningJob, now: Date) -> String? {
+        guard let s = secondsAway(job.estEnd, now: now) else { return nil }
+        return s < 30 ? "any moment now" : "about " + Elapsed.short(seconds: s) + " from now"
+    }
+
+    static func heldUp(_ status: GuardStatus?, _ job: GuardStatus.WaitingJob) -> String? {
+        guard let d = status?.backfillDelay, d.head == job.ticket else { return nil }
+        return Elapsed.text(seconds: max(0, Int(d.seconds))) + ", by jobs that started beside the line"
     }
 
     static func headReason(_ status: GuardStatus?, _ job: GuardStatus.WaitingJob, now: Date) -> String? {
@@ -114,8 +128,6 @@ enum JobText {
     }
 
     static func besideTheLine(_ job: GuardStatus.RunningJob) -> Bool { job.how == "backfill" }
-
-    static let besideWords = "It started beside the line: the first job in line still goes in on time."
 
     static func keeperChip(_ job: GuardStatus.RunningJob) -> String? { job.keeper == "polling" ? "polling" : nil }
 

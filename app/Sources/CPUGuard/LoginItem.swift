@@ -6,6 +6,7 @@ enum LoginAction: Equatable {
     case register
     case reregister
     case unregister
+    case userTurnedOff
     case leaveAlone
 }
 
@@ -15,7 +16,7 @@ enum LoginPlan {
     static func decide(wanted: Bool, runningPath: String, registered: Bool, registeredPath: String?) -> LoginAction {
         guard runningPath == home else { return .leaveAlone }
         switch (wanted, registered) {
-        case (true, false): return .register
+        case (true, false): return registeredPath == nil ? .register : .userTurnedOff
         case (true, true): return registeredPath == runningPath ? .none : .reregister
         case (false, true): return .unregister
         case (false, false): return .none
@@ -23,54 +24,74 @@ enum LoginPlan {
     }
 }
 
+struct LoginSystem {
+    var registered: () -> Bool
+    var register: () throws -> Void
+    var unregister: () throws -> Void
+    var status: () -> String
+}
+
 @MainActor
 enum LoginItem {
     private static let pathKey = "loginItemRegisteredPath"
 
-    static func sync(wanted: Bool, runningPath: String = Bundle.main.bundlePath, defaults: UserDefaults = .standard) {
-        guard #available(macOS 13, *) else {
-            if wanted { AppLog.shared.warn("login", "start at login needs macOS 13 or later; this Mac runs \(ProcessInfo.processInfo.operatingSystemVersionString)") }
+    nonisolated static var live: LoginSystem? {
+        guard #available(macOS 13, *) else { return nil }
+        let service = SMAppService.mainApp
+        return LoginSystem(
+            registered: { service.status == .enabled || service.status == .requiresApproval },
+            register: { try service.register() },
+            unregister: { try service.unregister() },
+            status: { words(service.status) })
+    }
+
+    static func sync(wanted: Bool, runningPath: String = Bundle.main.bundlePath, defaults: UserDefaults = .standard,
+                     system: LoginSystem? = live, log: AppLog = .shared, onUserOff: () -> Void) {
+        guard let system else {
+            if wanted { log.warn("login", "start at login needs macOS 13 or later; this Mac runs \(ProcessInfo.processInfo.operatingSystemVersionString)") }
             return
         }
-        let service = SMAppService.mainApp
-        let registered = service.status == .enabled || service.status == .requiresApproval
-        let action = LoginPlan.decide(wanted: wanted, runningPath: runningPath, registered: registered, registeredPath: defaults.string(forKey: pathKey))
+        let recorded = defaults.string(forKey: pathKey)
+        let action = LoginPlan.decide(wanted: wanted, runningPath: runningPath, registered: system.registered(), registeredPath: recorded)
         switch action {
         case .none:
             return
         case .leaveAlone:
-            AppLog.shared.info("login", "start at login left alone: running from \(runningPath), only \(LoginPlan.home) owns it")
+            log.info("login", "start at login left alone: running from \(runningPath), only \(LoginPlan.home) owns it")
         case .register:
-            apply(service, "on", defaults: defaults, path: runningPath) { try service.register() }
+            apply(system, "on", defaults: defaults, path: runningPath, log: log) { try system.register() }
         case .unregister:
-            apply(service, "off", defaults: defaults, path: nil) { try service.unregister() }
+            apply(system, "off", defaults: defaults, path: nil, log: log) { try system.unregister() }
+        case .userTurnedOff:
+            defaults.removeObject(forKey: pathKey)
+            log.info("login", "start at login was switched off in System Settings, Login Items; Customize now says off too")
+            onUserOff()
         case .reregister:
-            AppLog.shared.info("login", "start at login was registered for another copy (\(defaults.string(forKey: pathKey) ?? "unknown")); moving it to \(runningPath)")
-            apply(service, "on", defaults: defaults, path: runningPath) {
-                do { try service.unregister() } catch { AppLog.shared.warn("login", "removing the old copy's start at login failed: \(error.localizedDescription); registering this copy anyway") }
-                try service.register()
+            log.info("login", "start at login was registered for another copy (\(recorded ?? "unknown")); moving it to \(runningPath)")
+            apply(system, "on", defaults: defaults, path: runningPath, log: log) {
+                do { try system.unregister() } catch { log.warn("login", "removing the old copy's start at login failed: \(error.localizedDescription); registering this copy anyway") }
+                try system.register()
             }
         }
     }
 
-    @available(macOS 13, *)
-    private static func apply(_ service: SMAppService, _ word: String, defaults: UserDefaults, path: String?, _ change: () throws -> Void) {
+    private static func apply(_ system: LoginSystem, _ word: String, defaults: UserDefaults, path: String?, log: AppLog, _ change: () throws -> Void) {
         do {
             try change()
             if let path { defaults.set(path, forKey: pathKey) } else { defaults.removeObject(forKey: pathKey) }
-            AppLog.shared.info("login", "start at login \(word): status \(words(service.status))")
+            log.info("login", "start at login \(word): status \(system.status())")
         } catch {
-            AppLog.shared.error("login", "start at login \(word) failed: \(error.localizedDescription)")
+            log.error("login", "start at login \(word) failed: \(error.localizedDescription)")
         }
     }
 
     static var state: String {
-        guard #available(macOS 13, *) else { return "needs macOS 13" }
-        return words(SMAppService.mainApp.status)
+        guard let live else { return "needs macOS 13" }
+        return live.status()
     }
 
     @available(macOS 13, *)
-    private static func words(_ s: SMAppService.Status) -> String {
+    nonisolated private static func words(_ s: SMAppService.Status) -> String {
         switch s {
         case .enabled: return "on"
         case .notRegistered: return "off"
