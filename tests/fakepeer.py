@@ -27,7 +27,7 @@ def forward(signum, frame):
 for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
     signal.signal(s, forward)
 import re
-found = re.search(r"__CPU_SAVIOR_RC_([0-9a-f]+)=", cmd)
+found = re.search(r"__CPU_SAVIOR_RC_([0-9a-f]+)=", cmd) or re.search(r"\b([0-9a-f]{24})\b", cmd)
 real = ("__CPU_SAVIOR_RC_" + found.group(1)).encode() if found else None
 running = "run --lane" in cmd
 drop = os.path.exists(os.path.join(home, "drop-sentinel")) and running
@@ -37,8 +37,11 @@ early = os.path.exists(os.path.join(home, "cut-early")) and running
 for line in child.stdout:
     if (drop or cut) and real and line.startswith(real):
         continue
-    sys.stdout.buffer.write(line)
-    sys.stdout.buffer.flush()
+    try:
+        sys.stdout.buffer.write(line)
+        sys.stdout.buffer.flush()
+    except BrokenPipeError:
+        os._exit(255)
     if early and line.strip() == b"go":
         os._exit(255)
 child.wait()

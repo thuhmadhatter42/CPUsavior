@@ -734,6 +734,11 @@
       "minimum": 0,
       "description": "Remote temp folders not yet cleaned (peers/<name>.cleanup.json)."
     },
+    "cleanup_corrupt": {
+      "type": "array",
+      "description": "Links whose cleanup queue file could not be read; the next cleanup moves it aside.",
+      "items": {"type": "string"}
+    },
     "cleanup_aged": {
       "type": "array",
       "description": "Remote temp folders still waiting after 24 hours: the Mac, the folder, its age in hours and a one-line note.",

@@ -4,6 +4,7 @@ import os
 import shlex
 import signal
 import subprocess
+import threading
 import time
 import unittest
 
@@ -63,7 +64,7 @@ class RouteAndRun(PeerCase):
 
     def test_the_status_shows_the_phase_and_times_while_it_runs(self):
         with open(os.path.join(self.repo, "Makefile"), "w") as f:
-            f.write("check:\n\t@touch started; sleep 30\n")
+            f.write("check:\n\t@touch started; exec sleep 30\n")
         subprocess.run(["/usr/bin/git", "-C", self.repo, "commit", "-aqm", "y", "--author=t <t@t>"], env=dict(os.environ, GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"))
         self.hog()
         p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo)
@@ -78,7 +79,7 @@ class RouteAndRun(PeerCase):
 
     def test_an_interrupted_job_is_cleaned_and_leaves_the_line(self):
         with open(os.path.join(self.repo, "Makefile"), "w") as f:
-            f.write("check:\n\t@touch started; sleep 30\n")
+            f.write("check:\n\t@touch started; exec sleep 30\n")
         subprocess.run(["/usr/bin/git", "-C", self.repo, "commit", "-aqm", "y", "--author=t <t@t>"], env=dict(os.environ, GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"))
         self.hog()
         p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo, env={"CPU_GUARD_CLEANUP_GRACE": "40"})
@@ -282,28 +283,27 @@ class CleanupQueue(helpers.GuardCase):
         self.assertNotIn("WARNING", self.log_text())
         self.assertEqual(json.loads(self.cli("status", "--json").stdout)["cleanup_aged"], [])
 
-    def test_a_corrupt_queue_file_is_reported_by_status_and_set_aside_only_by_a_cleanup(self):
+    def test_status_shows_a_corrupt_queue_without_writing_or_logging_and_a_cleanup_sets_it_aside_once(self):
         cg.cleanup.write("sofia", [{"tmp": "Downloads/a temp/x", "since_ts": 0, "not_before": 0}])
         bad = os.path.join(self.home, "peers", "bad.cleanup.json")
         with open(bad, "w") as f:
             f.write("{nope")
-        r = self.cli("status", "--json")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(json.loads(r.stdout)["cleanup_pending"], 1)
-        self.assertTrue(os.path.exists(bad))
-        self.assertIn("is corrupt", self.log_text())
-        self.assertEqual([n for n in os.listdir(os.path.join(self.home, "peers")) if ".corrupt-" in n], [])
+        before = sorted(os.listdir(os.path.join(self.home, "peers")))
+        for _ in range(3):
+            r = self.cli("status", "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        self.assertEqual(data["cleanup_pending"], 1)
+        self.assertEqual(data["cleanup_corrupt"], ["bad"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.home, "peers"))), before)
+        self.assertNotIn("is corrupt", self.log_text())
+        cg.cleanup.retry("bad", "h")
         cg.cleanup.retry("bad", "h")
         names = os.listdir(os.path.join(self.home, "peers"))
         self.assertFalse(os.path.exists(bad))
-        self.assertTrue([n for n in names if n.startswith("bad.cleanup.json.corrupt-")])
-
-    def test_a_corrupt_queue_file_is_reported_once_however_often_status_looks(self):
-        with open(os.path.join(self.home, "peers", "bad.cleanup.json"), "w") as f:
-            f.write("{nope")
-        for _ in range(3):
-            self.cli("status", "--json")
+        self.assertEqual(len([n for n in names if n.startswith("bad.cleanup.json.corrupt-")]), 1)
         self.assertEqual(self.log_text().count("is corrupt"), 1, self.log_text())
+        self.assertEqual(json.loads(self.cli("status", "--json").stdout)["cleanup_corrupt"], [])
 
     def test_queuing_a_folder_again_without_a_who_keeps_the_old_who(self):
         cg.cleanup.add("sofia", "Downloads/a temp/x", 0, "mbp-t-1")
@@ -600,57 +600,156 @@ class PeerCap(PeerCase):
         job.kill()
 
 
-class OrphanedChild(PeerCase):
-    def test_a_child_left_holding_the_job_output_never_holds_the_stream_and_is_never_signalled(self):
-        import io
-        spool = os.path.join(self.rhome, "spool dir")
-        os.makedirs(spool)
-        pidfile = os.path.join(self.rhome, "orphan.pid")
-        script = "sh -c 'while :; do echo orphan-noise; sleep 0.2; done' & echo $! > %s; echo hello" % shlex.quote(pidfile)
+class StreamCase(PeerCase):
+    def setUp(self):
+        PeerCase.setUp(self)
         saved = dict(os.environ)
         os.environ.update(self.env)
-        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
         os.environ["CPU_GUARD_HOME"] = self.home
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
         cg.log.reset_logs()
         self.addCleanup(cg.log.reset_logs)
-        sent = []
+        self.folder = os.path.join(self.rhome, "job folder")
+        os.makedirs(self.folder)
+        self.sent = []
         real_send = subprocess.Popen.send_signal
-        subprocess.Popen.send_signal = lambda child, signum: sent.append(signum) or real_send(child, signum)
+        subprocess.Popen.send_signal = lambda child, signum: self.sent.append(signum) or real_send(child, signum)
         self.addCleanup(setattr, subprocess.Popen, "send_signal", real_send)
-        out = io.BytesIO()
-        started = time.time()
-        rc = cg.transport.ssh_stream("fakehost", script, shlex.quote(spool), out)
-        took = time.time() - started
-        with open(pidfile) as f:
-            orphan = int(f.read())
-        self.addCleanup(self.reap, orphan)
-        self.assertEqual(rc, 0)
-        self.assertIn(b"hello\n", out.getvalue())
-        self.assertLess(took, 2.5)
-        self.assertEqual(sent, [])
-        time.sleep(0.8)
-        os.kill(orphan, 0)
-        self.reap(orphan)
 
-    def test_the_spool_files_are_emptied_when_the_stream_is_done(self):
-        import io
-        spool = os.path.join(self.rhome, "spool dir")
-        os.makedirs(spool)
-        saved = dict(os.environ)
-        os.environ.update(self.env)
-        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
-        out = io.BytesIO()
-        rc = cg.transport.ssh_stream("fakehost", "yes | head -n 20000; echo err >&2", shlex.quote(spool), out)
-        self.assertEqual(rc, 0)
-        self.assertEqual(out.getvalue().count(b"y\n"), 20000)
-        for name in (".cpu-savior.out", ".cpu-savior.err"):
-            self.assertEqual(os.path.getsize(os.path.join(spool, name)), 0)
+    def stream(self, script, out, abandon=None):
+        return cg.transport.ssh_stream("fakehost", script, shlex.quote(self.folder), out, abandon)
+
+    def pid_in(self, name):
+        with open(os.path.join(self.rhome, name)) as f:
+            return int(f.read())
 
     def reap(self, pid):
         try:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+
+    def alive(self, pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+
+class Recorder:
+    def __init__(self, abandon_on=None, event=None):
+        self.chunks = []
+        self.abandon_on = abandon_on
+        self.event = event
+
+    def write(self, data):
+        self.chunks.append((time.time(), data))
+        if self.abandon_on and self.abandon_on in data:
+            self.event.set()
+
+    def flush(self):
+        pass
+
+    def text(self):
+        return b"".join(d for _, d in self.chunks)
+
+
+class OrphanedChild(StreamCase):
+    def test_a_child_left_holding_the_job_output_never_holds_the_stream_and_is_never_signalled(self):
+        script = "sh -c 'while :; do echo orphan-noise; sleep 0.2; done' & echo $! > %s; echo hello" % shlex.quote(os.path.join(self.rhome, "orphan.pid"))
+        out = Recorder()
+        started = time.time()
+        rc = self.stream(script, out)
+        took = time.time() - started
+        orphan = self.pid_in("orphan.pid")
+        self.addCleanup(self.reap, orphan)
+        self.assertEqual(rc, 0)
+        self.assertIn(b"hello\n", out.text())
+        self.assertLess(took, 2.5)
+        self.assertEqual(self.sent, [])
+        time.sleep(0.8)
+        self.assertTrue(self.alive(orphan))
+        self.reap(orphan)
+
+    def test_output_is_live_stdout_and_stderr_stay_apart_and_big_output_arrives_whole(self):
+        out = Recorder()
+        started = time.time()
+        rc = self.stream("echo early; sleep 2; yes | head -n 200000; echo err >&2", out)
+        self.assertEqual(rc, 0)
+        self.assertLess(out.chunks[0][0] - started, 1.5)
+        self.assertEqual(out.chunks[0][1], b"early\n")
+        self.assertEqual(out.text().splitlines().count(b"y"), 200000)
+        self.assertNotIn(b"err", out.text())
+
+
+class AbandonedStream(StreamCase):
+    def test_a_job_printing_more_than_the_pipe_holds_after_abandon_still_finishes_with_its_own_code(self):
+        flag = os.path.join(self.rhome, "finished")
+        script = "echo first; sleep 1; trap 'echo sigpipe > %s' PIPE; yes | head -n 2000000; echo \"$?\" > %s; echo done > %s; exit 7" % (shlex.quote(flag + ".pipe"), shlex.quote(flag + ".rc"), shlex.quote(flag))
+        event = threading.Event()
+        rc = self.stream(script, Recorder(b"first", event), event)
+        self.assertIsNone(rc)
+        self.wait_until(lambda: os.path.exists(flag))
+        self.assertFalse(os.path.exists(flag + ".pipe"))
+        self.assertEqual(self.sent, [])
+        self.assertFalse(os.path.exists(os.path.join(self.rhome, "ssh-signalled")))
+
+    def test_the_abandoned_ssh_is_reaped_without_a_signal(self):
+        event = threading.Event()
+        before = len(cg.transport._ACTIVE)
+        self.stream("echo first; sleep 1", Recorder(b"first", event), event)
+        self.assertEqual(len(cg.transport._ACTIVE), before)
+        self.assertEqual(self.sent, [])
+
+
+class OutputNeverHoldsTheFolder(StreamCase):
+    def peer(self):
+        return {"trash": os.path.join(self.rhome, "fakebin", "trash")}
+
+    def test_a_folder_with_a_live_job_is_not_trashed_even_before_the_peer_shows_the_job(self):
+        script = "echo $$ > %s; sleep 3" % shlex.quote(os.path.join(self.rhome, "job.pid"))
+        tmp = "Downloads/repo temp/t-9-mbp"
+        folder = os.path.join(self.rhome, tmp)
+        os.makedirs(folder)
+        self.folder = folder
+        done = []
+        t = threading.Thread(target=lambda: done.append(self.stream(script, Recorder())))
+        t.start()
+        self.wait_until(lambda: os.path.exists(os.path.join(self.rhome, "job.pid")))
+        self.assertFalse(cg.cleanup.trash_folder("fakehost", self.peer(), tmp))
+        self.assertTrue(os.path.isdir(folder))
+        t.join()
+        self.wait_until(lambda: cg.cleanup.trash_folder("fakehost", self.peer(), tmp))
+        self.assertFalse(os.path.exists(folder))
+
+
+class PerlMissing(PeerCase):
+    def test_a_peer_without_perl_does_not_qualify_and_the_job_stays_here(self):
+        self.assertIn("@perl", cg.peers.PROBE)
+        parsed, _ = cg.peers.parse("sofia", "fakehost", self.probe_text(perl=True))
+        self.assertIsNone(parsed["unusable"])
+        parsed, _ = cg.peers.parse("sofia", "fakehost", self.probe_text(perl=False))
+        self.assertIn("no /usr/bin/perl", parsed["unusable"])
+        parsed["checked_ts"] = time.time() + 3600
+        self.ok("link", "refresh", "sofia")
+        cg.peers.write.__globals__["os"].environ["CPU_GUARD_HOME"] = self.home
+        with open(os.path.join(self.home, "peers", "sofia.json"), "w") as f:
+            json.dump(parsed, f)
+        self.hog()
+        job = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo)
+        self.wait_until(lambda: len(self.status()["queue"]) == 1)
+        time.sleep(2)
+        self.assertIsNone(job.poll())
+        self.assertEqual([r["host"] for r in self.status()["running"]], [self.status()["host"]])
+        self.assertIn("no /usr/bin/perl", self.log_text())
+        job.kill()
+
+    def probe_text(self, perl):
+        status = json.dumps(self.status())
+        lines = ["@arch", "arm64", "@os", "12.7", "@swift", "Swift version 5.7", "@ram", "34359738368", "@pagesize", "4096", "@vm", "Pages free: 1000.", "@disk", "/dev/x 1 2 900000000 1% /",
+                 "@rsync", "/usr/bin/rsync", "@trash", "/usr/local/bin/trash", "@perl"] + (["/usr/bin/perl"] if perl else []) + ["@status", status]
+        return "\n".join(lines)
 
 
 class Door(PeerCase):

@@ -118,6 +118,7 @@ def peers_part(ctx):
     return {"peers": [peer_row(config, state, n, l) for n, l in sorted(config["links"].items())],
             "cleanup_pending": sum(cleanup.pending().values()),
             "cleanup_aged": cleanup.aged(),
+            "cleanup_corrupt": cleanup.corrupt(),
             "link": {"enabled": link["enabled"], "default": link["default"], "cap_pct": link["cap_pct"]}}
 
 

@@ -12,7 +12,7 @@ from cpuguard import cleanup, errors, knobs, lanes, log, peers, say, slots, stor
 GLOB = re.compile(r"^[A-Za-z0-9._/*?\[\]+@%=,:-]+$")
 PEER_PATH = "PATH=/usr/local/bin:/opt/homebrew/bin:$PATH"
 PIDFILE = ".cpu-savior.pid"
-PID_WRAPPER = 'echo $$ > "$1"; shift; exec /usr/bin/perl -MPOSIX -e "POSIX::setsid(); exec @ARGV" "$@"'
+PID_WRAPPER = 'echo $$ > "$1"; shift; exec "$@"'
 
 
 class NotStarted(errors.GuardError):

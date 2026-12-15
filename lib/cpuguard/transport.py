@@ -6,6 +6,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 
 from cpuguard import errors, log
 
@@ -43,22 +44,78 @@ def with_sentinel(script, nonce):
     return "( %s\n); printf '\\n__CPU_SAVIOR_RC_%s=%%s\\n' $?" % (script, nonce)
 
 
-STREAM_WRAPPER = (
-    'f=%(dir)s/.cpu-savior.out; e=%(dir)s/.cpu-savior.err; d=%(dir)s/.cpu-savior.done; : >"$f" && : >"$e" && [ ! -e "$d" ] || exit 1; '
-    'cp_() { n=$(wc -c <"$1"); if [ "$n" -gt "$o" ]; then tail -c +$((o+1)) "$1" | head -c $((n-o)) >&"$2"; o=$n; fi; }; '
-    'rd() { o=0; while [ ! -e "$d" ]; do cp_ "$1" "$2"; sleep 0.2; done; cp_ "$1" "$2"; }; '
-    'rd "$f" 1 & r1=$!; rd "$e" 2 & r2=$!; '
-    '( %(script)s\n) >>"$f" 2>>"$e" </dev/null; rc=$?; : >"$d"; wait $r1 $r2; : >"$f"; : >"$e"; '
-    "printf '\\n__CPU_SAVIOR_RC_%(nonce)s=%%s\\n' $rc"
-)
+ALIVE = ".cpu-savior.alive"
+RELAY = r'''
+use POSIX qw(setsid WNOHANG);
+my ($alive, $nonce, $script) = @ARGV;
+my $c = fork();
+defined $c or die "fork: $!";
+if ($c) { open(my $f, ">", $alive) or exit 1; print $f $c; close $f; exit 0; }
+setsid();
+$SIG{PIPE} = "IGNORE";
+$SIG{HUP} = "IGNORE";
+pipe(my $or, my $ow) or die "pipe: $!";
+pipe(my $er, my $ew) or die "pipe: $!";
+my $pid = fork();
+defined $pid or die "fork: $!";
+if (!$pid) {
+    close $or; close $er;
+    open(STDIN, "<", "/dev/null");
+    open(STDOUT, ">&", $ow);
+    open(STDERR, ">&", $ew);
+    close $ow; close $ew;
+    $SIG{PIPE} = "DEFAULT";
+    $SIG{HUP} = "DEFAULT";
+    exec("/bin/sh", "-c", $script);
+    exit 127;
+}
+close $ow; close $ew;
+my %in = (o => $or, e => $er);
+my %out = (o => \*STDOUT, e => \*STDERR);
+my $rc;
+sub pump {
+    my $k = shift;
+    my $n = sysread($in{$k}, my $b, 65536);
+    if (!$n) { close $in{$k}; delete $in{$k}; return; }
+    my $w = $out{$k} or return;
+    my $off = 0;
+    while ($off < $n) {
+        my $x = syswrite($w, $b, $n - $off, $off);
+        if (!defined $x) { next if $!{EINTR}; $out{$k} = undef; last; }
+        $off += $x;
+    }
+}
+sub ready {
+    my $t = shift;
+    return () unless %in;
+    my $r = "";
+    vec($r, fileno($in{$_}), 1) = 1 for keys %in;
+    my $n = select(my $o = $r, undef, undef, $t);
+    return () unless $n > 0;
+    return grep { vec($o, fileno($in{$_}), 1) } keys %in;
+}
+sub finish {
+    my $st = shift;
+    $rc = ($st & 127) ? 128 + ($st & 127) : $st >> 8;
+    for (1 .. 256) { my @r = ready(0); last unless @r; pump($_) for @r; }
+    syswrite(STDOUT, "\n__CPU_SAVIOR_RC_${nonce}=$rc\n") if $out{o};
+    close STDOUT; close STDERR;
+    $out{o} = $out{e} = undef;
+}
+while (%in || !defined $rc) {
+    if (!%in) { waitpid($pid, 0); finish($?); next; }
+    pump($_) for ready(0.2);
+    if (!defined $rc && waitpid($pid, WNOHANG) == $pid) { finish($?); }
+}
+'''
 
 
 def remote_command(script, nonce):
     return "/bin/sh -c " + shlex.quote(with_sentinel(script, nonce))
 
 
-def stream_command(script, nonce, spool):
-    return "/bin/sh -c " + shlex.quote(STREAM_WRAPPER % {"dir": spool, "script": script, "nonce": nonce})
+def stream_command(script, nonce, folder):
+    return "/bin/sh -c " + shlex.quote("exec /usr/bin/perl -e %s %s/%s %s %s" % (shlex.quote(RELAY), folder, ALIVE, shlex.quote(nonce), shlex.quote(script)))
 
 
 def interrupt(signum):
@@ -125,11 +182,11 @@ def _lines(buf, final):
     return out, rest
 
 
-def ssh_stream(host, script, spool, out=None, abandon=None):
+def ssh_stream(host, script, folder, out=None, abandon=None):
     out = out or sys.stdout.buffer
     nonce = new_nonce()
     pattern = sentinel_pattern(nonce)
-    argv = [ssh_bin()] + SSH_OPTIONS + [host, stream_command(script, nonce, spool)]
+    argv = [ssh_bin()] + SSH_OPTIONS + [host, stream_command(script, nonce, folder)]
     child = _spawn(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     fd = child.stdout.fileno()
     held = None
@@ -174,6 +231,7 @@ def ssh_stream(host, script, spool, out=None, abandon=None):
         out.write(held)
     out.flush()
     if left:
+        threading.Thread(target=child.wait, daemon=True).start()
         log.warning("transport: stopped waiting on ssh to %s; it and the job are left alone" % host)
         return None
     if child.returncode == SSH_FAILED:

@@ -16,6 +16,7 @@ echo @disk; mkdir -p "$HOME/Downloads"; df -k "$HOME/Downloads" | tail -1
 echo @rsync; for p in /usr/local/bin/rsync /opt/homebrew/bin/rsync /usr/bin/rsync; do [ -x "$p" ] && { echo "$p"; break; }; done
 echo @trash; command -v trash || for p in /usr/local/bin/trash /opt/homebrew/bin/trash /usr/bin/trash; do [ -x "$p" ] && { echo "$p"; break; }; done
 echo @guard; [ -x "$HOME/.claude/scripts/cpu-guard" ] && echo "$HOME/.claude/scripts/cpu-guard"
+echo @perl; [ -x /usr/bin/perl ] && echo /usr/bin/perl
 echo @status; "$HOME/.claude/scripts/cpu-guard" status --json
 """
 GUARD = "\"$HOME/.claude/scripts/cpu-guard\""
@@ -62,7 +63,7 @@ def write(name, peer):
 def sections(text):
     out, key = {}, None
     for line in text.splitlines():
-        if line.startswith("@") and line[1:] in ("arch", "os", "swift", "ram", "pagesize", "vm", "disk", "rsync", "trash", "guard", "status"):
+        if line.startswith("@") and line[1:] in ("arch", "os", "swift", "ram", "pagesize", "vm", "disk", "rsync", "trash", "guard", "perl", "status"):
             key = line[1:]
             out[key] = []
         elif key:
@@ -111,7 +112,7 @@ def parse(name, host, text):
             "running": len(status["running"]), "waiting": len(status["queue"]),
             "marks": [e["who"] for e in status["running"] + status["queue"] if e.get("who")],
             "ram_gb": round(ram_gb, 2), "ram_avail_gb": round(avail, 2), "disk_free_gb": round(disk_kb / float(1 << 20), 1),
-            "rsync": s.get("rsync") or None, "trash": s.get("trash") or None,
+            "rsync": s.get("rsync") or None, "perl": bool(s.get("perl")), "trash": s.get("trash") or None,
             "gate": {"start_fraction": status.get("start_fraction", knobs.START_FRACTION_DEFAULT), "ceiling_factor": status.get("ceiling_factor", knobs.CEILING_FACTOR_DEFAULT),
                      "load_limit": status.get("load_limit"), "memory_limit": status.get("memory_limit", knobs.MEMORY_GATE_DEFAULT), "memory_level": status["memory"]["level"]},
             "unusable": None}
@@ -119,6 +120,8 @@ def parse(name, host, text):
         peer["unusable"] = "no trash command on %s (jobs never rm)" % host
     elif not peer["rsync"]:
         peer["unusable"] = "no rsync on %s" % host
+    elif not peer["perl"]:
+        peer["unusable"] = "no /usr/bin/perl on %s (the remote runner needs it)" % host
     return peer, None
 
 

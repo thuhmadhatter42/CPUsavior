@@ -264,12 +264,14 @@ class PeerView(unittest.TestCase):
         status = {"version": "0.1.9", "logical_cpus": 24, "pool": 22, "cores_free": 17.0, "cores_busy": 6.0, "cores_in_use": 0, "running": [{"who": "mbp-t-3"}], "queue": [],
                   "memory": {"level": 1}, "memory_limit": "warn"}
         text = "@arch\nx86_64\n@os\n12.7.6\n@swift\nswift-driver version: 1 Apple Swift version 5.7.2 (x)\n@ram\n68719476736\n@pagesize\n4096\n@vm\n" + VM + \
-               "@disk\n/dev/disk 1000 1 524288000 1% / /\n@rsync\n/usr/local/bin/rsync\n@trash\n/usr/local/bin/trash\n@guard\n/x\n@status\n" + json.dumps(status) + "\n"
+               "@disk\n/dev/disk 1000 1 524288000 1% / /\n@rsync\n/usr/local/bin/rsync\n@trash\n/usr/local/bin/trash\n@guard\n/x\n@perl\n/usr/bin/perl\n@status\n" + json.dumps(status) + "\n"
         p, why = cg.peers.parse("sofia", "h", text)
         self.assertIsNone(why)
         self.assertEqual((p["arch"], p["os"], p["swift"], p["ram_gb"], p["disk_free_gb"], p["marks"], p["unusable"]), ("x86_64", "12.7", "5.7.2", 64.0, 500.0, ["mbp-t-3"], None))
         gone, why = cg.peers.parse("sofia", "h", text.replace("@trash\n/usr/local/bin/trash\n", "@trash\n"))
         self.assertIn("no trash", gone["unusable"])
+        noperl, why = cg.peers.parse("sofia", "h", text.replace("@perl\n/usr/bin/perl\n", "@perl\n"))
+        self.assertIn("no /usr/bin/perl", noperl["unusable"])
         broken, why = cg.peers.parse("sofia", "h", text.replace("@status", "@x"))
         self.assertIsNone(broken)
 

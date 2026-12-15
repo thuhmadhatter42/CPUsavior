@@ -16,53 +16,35 @@ def path_of(name):
     return peers.path_of(name, ".cleanup.json")
 
 
-def _first_report(path):
-    try:
-        st = os.stat(path)
-    except OSError:
-        return True
-    key = "%d %d" % (st.st_size, st.st_mtime_ns)
-    seen = path + ".reported"
-    try:
-        with open(seen) as f:
-            if f.read() == key:
-                return False
-    except OSError:
-        pass
-    try:
-        with open(seen, "w") as f:
-            f.write(key)
-    except OSError as e:
-        log.error("cleanup queue %s: could not record that its corruption was reported: %s" % (path, e))
-    return True
-
-
-def read(name, repair=False):
+def load(name):
     path = path_of(name)
     try:
         with open(path) as f:
             items = json.load(f)["items"]
         if not isinstance(items, list) or not all(isinstance(i, dict) and all(k in i for k in ITEM_KEYS) for i in items):
             raise ValueError("items are not a list of folders")
-        return items
+        return items, None
     except FileNotFoundError:
-        return []
+        return [], None
     except (ValueError, KeyError, TypeError) as e:
-        if not repair:
-            if _first_report(path):
-                log.warning("cleanup queue %s is corrupt (%s: %s); left in place until the next cleanup moves it aside" % (path, type(e).__name__, e))
-            return []
+        return [], "%s: %s" % (type(e).__name__, e)
+
+
+def read(name, repair=False):
+    items, bad = load(name)
+    if bad and repair:
+        path = path_of(name)
         aside = "%s.corrupt-%s" % (path, time.strftime("%Y%m%d-%H%M%S"))
-        try:
-            os.unlink(path + ".reported")
-        except OSError:
-            pass
         try:
             os.replace(path, aside)
         except OSError:
             aside = "(could not move aside)"
-        log.error("cleanup queue %s is corrupt (%s: %s); moved to %s" % (path, type(e).__name__, e, aside))
-        return []
+        log.warning("cleanup queue %s is corrupt (%s); moved to %s" % (path, bad, aside))
+    return items
+
+
+def corrupt():
+    return [n for n in sorted(_names()) if load(n)[1]]
 
 
 def write(name, items):
@@ -101,7 +83,7 @@ def aged():
     out = []
     now = time.time()
     for name in sorted(pending()):
-        for item in read(name):
+        for item in load(name)[0]:
             age = now - item["since_ts"]
             if age > AGED_S:
                 out.append({"peer": name, "tmp": item["tmp"], "age_h": round(age / 3600.0, 1),
@@ -122,22 +104,23 @@ def warn_aged(name):
         log.warning("cleanup on %s: %s has waited %.0f h and is still there" % (name, i["tmp"], (now - i["since_ts"]) / 3600.0))
 
 
-def pending():
-    out = {}
+def _names():
     folder = os.path.join(home.guard_home(), "peers")
     if not os.path.isdir(folder):
-        return out
-    for f in sorted(os.listdir(folder)):
-        if f.endswith(".cleanup.json"):
-            n = f[:-len(".cleanup.json")]
-            out[n] = len(read(n))
-    return out
+        return []
+    return [f[:-len(".cleanup.json")] for f in sorted(os.listdir(folder)) if f.endswith(".cleanup.json")]
+
+
+def pending():
+    return dict((n, len(load(n)[0])) for n in _names())
 
 
 def trash_folder(host, peer, tmp):
     safe_folder(tmp)
     quoted = "\"$HOME\"/" + shlex.quote(tmp)
-    script = "[ ! -e %s ] || %s %s; [ ! -e %s ]" % (quoted, shlex.quote(peer["trash"]), quoted, quoted)
+    alive = quoted + "/" + transport.ALIVE
+    script = ("[ ! -e %s ] || { { [ ! -s %s ] || ! kill -0 \"$(cat %s)\" 2>/dev/null; } || exit 3; %s %s; }; [ ! -e %s ]"
+              % (quoted, alive, alive, shlex.quote(peer["trash"]), quoted, quoted))
     rc, text = transport.ssh_capture(host, script)
     return rc == 0
 
