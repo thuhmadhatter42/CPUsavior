@@ -424,6 +424,18 @@ final class StatusController: NSObject, NSPopoverDelegate, NSMenuItemValidation 
     }
 }
 
+enum LabelTone: Equatable {
+    case alarm, warn, running, idle
+
+    static func isOverPool(use: Double?, pool: Int) -> Bool { (use ?? 0) > Double(pool) }
+
+    static func pick(hot: Bool, failing: Bool, use: Double?, pool: Int, running: Bool) -> LabelTone {
+        if hot || isOverPool(use: use, pool: pool) { return .alarm }
+        if failing { return .warn }
+        return running ? .running : .idle
+    }
+}
+
 struct StatusLabel: View {
     @ObservedObject var model: GuardModel
     @ObservedObject var agents: AgentsModel
@@ -433,13 +445,15 @@ struct StatusLabel: View {
         let s = model.status
         let text = s.map { $0.inUseText(pool: model.pool) } ?? "–/–"
         let failing = model.error != nil && s == nil
+        let overPool = LabelTone.isOverPool(use: s?.use, pool: model.pool)
+        let tone = LabelTone.pick(hot: agents.anyHot, failing: failing, use: s?.use, pool: model.pool, running: model.running)
         Text(text)
             .font(.system(size: 12, weight: .semibold, design: .monospaced))
-            .foregroundColor(agents.anyHot ? Look.alarm : failing ? Look.warn : (model.running ? theme.color : Color(nsColor: .labelColor)))
+            .foregroundColor(tone == .alarm ? Look.alarm : tone == .warn ? Look.warn : tone == .running ? theme.color : Color(nsColor: .labelColor))
             .accentGlow(HouseGlow.Full.litText, active: model.running)
             .fixedSize()
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(House.appName): \(failing ? "no reading" : "guarded jobs use \(text) cores, \(s?.coresInUse ?? 0) booked")" + (agents.anyHot ? ", an agent is hot" : ""))
+            .accessibilityLabel("\(House.appName): \(failing ? "no reading" : "guarded jobs use \(s.map { $0.spokenUse(pool: model.pool) } ?? text), \(s?.coresInUse ?? 0) booked")" + (agents.anyHot ? ", an agent is hot" : "") + (overPool ? ", past the pool" : ""))
     }
 }
 

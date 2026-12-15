@@ -43,7 +43,7 @@ struct PopoverView: View {
                 list(built.rows, display: display, rows: rows, colors: colors)
             }
             Hairline()
-            Footer(model: model, idle: built.hiddenLanes.count, lanesOpen: lanesOpen) { lanesOpen.toggle() }
+            Footer(model: model, upkeep: UpkeepModel.shared, idle: built.hiddenLanes.count, lanesOpen: lanesOpen) { lanesOpen.toggle() }
         }
         .frame(width: Self.width)
         .background(Look.bg)
@@ -169,6 +169,7 @@ struct GuardStrip: View {
 
 struct Footer: View {
     @ObservedObject var model: GuardModel
+    @ObservedObject var upkeep: UpkeepModel
     let idle: Int
     let lanesOpen: Bool
     let toggle: () -> Void
@@ -180,6 +181,15 @@ struct Footer: View {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundColor(Look.alarm)
                     Text(e.short).foregroundColor(Look.alarm)
                     Text("Help › Show Log").foregroundColor(Look.dim)
+                }
+                .font(Look.font(11))
+                .padding(.horizontal, 12).padding(.top, 6)
+                .tip(HouseTips.inLog)
+            }
+            if let line = upkeep.problemLine {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundColor(Look.warn)
+                    Text(line).foregroundColor(Look.warn)
                 }
                 .font(Look.font(11))
                 .padding(.horizontal, 12).padding(.top, 6)
