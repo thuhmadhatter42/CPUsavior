@@ -71,6 +71,7 @@ def clean(name, host, tmp, grace=0.0):
     if trash_folder(host, peer, tmp):
         log.info("cleanup done on %s: %s" % (name, tmp))
         return True
+    log.error("cleanup on %s failed for %s; queued for retry" % (name, tmp))
     add(name, tmp, time.time() + grace)
     return False
 
