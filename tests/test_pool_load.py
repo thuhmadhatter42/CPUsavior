@@ -25,7 +25,7 @@ class InProcess(object):
             os.environ.pop(k, None)
         os.environ["CPU_GUARD_HOME"] = self.test.home
         os.environ.update(self.env)
-        cg.reset_logs()
+        cg.log.reset_logs()
         return self
 
     def __exit__(self, *a):
@@ -34,7 +34,7 @@ class InProcess(object):
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
-        cg.reset_logs()
+        cg.log.reset_logs()
 
 
 def job(ticket, lane, seq):
@@ -58,7 +58,7 @@ class PoolCase(GuardCase):
 class PoolMath(PoolCase):
     def calculated(self, logical, gb):
         with InProcess(self, CPU_GUARD_FAKE_SYSCTL=fake_sysctl(logical, gb)):
-            return cg.calculated_pool()
+            return cg.knobs.calculated_pool()
 
     def test_calculated_is_the_min_of_logical_cpus_and_half_the_ram(self):
         self.assertEqual(self.calculated(10, 32), 10)
@@ -71,8 +71,8 @@ class PoolMath(PoolCase):
     def test_unreadable_hardware_numbers_are_an_error_never_a_guess(self):
         for fake, missing in (("hw.logicalcpu=6", "hw.memsize"), ("hw.memsize=%d" % (64 << 30), "hw.logicalcpu")):
             with InProcess(self, CPU_GUARD_FAKE_SYSCTL=fake):
-                with self.assertRaises(cg.GuardError) as ctx:
-                    cg.calculated_pool()
+                with self.assertRaises(cg.errors.GuardError) as ctx:
+                    cg.knobs.calculated_pool()
                 self.assertIn(missing, str(ctx.exception))
         r = self.cli("status", "--json", env={"CPU_GUARD_FAKE_SYSCTL": "hw.logicalcpu=6"})
         self.assertEqual(r.returncode, 1)
@@ -124,8 +124,8 @@ class Reserve(PoolCase):
         self.assertEqual(self.status()["lanes"], [])
         self.assertIn("reserve '2'", self.log_text())
         with InProcess(self, CPU_GUARD_FAKE_SYSCTL=MBP):
-            with self.assertRaises(cg.GuardError) as ctx:
-                cg.pool_size(dict(cg.default_config(), reserve=10))
+            with self.assertRaises(cg.errors.GuardError) as ctx:
+                cg.knobs.pool_size(dict(cg.store.default_config(), reserve=10))
             self.assertIn("leaves no cores", str(ctx.exception))
 
 
@@ -133,11 +133,11 @@ class LoadGate(PoolCase):
     def test_off_by_default_and_never_holds_a_job_with_free_cores(self):
         s = self.status()
         self.assertEqual((s["load_limit"], s["load_limit_mode"]), (None, "off"))
-        c = dict(cg.default_config(), pool=8)
+        c = dict(cg.store.default_config(), pool=8)
         st = {"seq": 9, "running": [run("r", "B", 4)], "queue": [job("a", "A", 1)]}
         for busy in (None, 0.0, 99.9, 100.0):
-            self.assertIsNone(cg.blocked_by(c, st, job("a", "A", 1), 8, busy))
-            self.assertEqual(cg.pick_head(c, st, 8, busy)["ticket"], "a")
+            self.assertIsNone(cg.admission.blocked_by(c, st, job("a", "A", 1), 8, busy))
+            self.assertEqual(cg.admission.pick_head(c, st, 8, busy)["ticket"], "a")
 
     def test_set_load_takes_off_auto_or_a_busy_percent(self):
         self.assertEqual(self.cli("pool", "set-load", "70").returncode, 0)
@@ -162,24 +162,24 @@ class LoadGate(PoolCase):
         self.assertIn("load_gate 250", self.log_text())
 
     def test_the_gate_reads_cpu_busy_only_while_a_job_runs(self):
-        c = dict(cg.default_config(), pool=8, load_gate=70)
+        c = dict(cg.store.default_config(), pool=8, load_gate=70)
         idle = {"seq": 9, "running": [], "queue": [job("a", "A", 1)]}
         busy = {"seq": 9, "running": [run("r", "B", 2)], "queue": [job("a", "A", 1)]}
-        self.assertIsNone(cg.blocked_by(c, idle, job("a", "A", 1), 8, 99.0))
-        self.assertEqual(cg.blocked_by(c, busy, job("a", "A", 1), 8, 70.0), "load")
-        self.assertIsNone(cg.blocked_by(c, busy, job("a", "A", 1), 8, 69.9))
-        self.assertIsNone(cg.blocked_by(c, busy, job("a", "A", 1), 8, None))
-        self.assertEqual(cg.wait_reasons(c, busy, 8, 90.0)["a"]["blocked_by"], "load")
-        self.assertEqual(cg.wait_reasons(c, busy, 8, 90.0)["a"]["reason"], "CPU 90% busy, the load gate waits at 70%")
-        p = cg.line_place(c, {"seq": 9, "running": [run("r", "B", 2)], "queue": []}, job("n", "D", 2), 8, 90.0)
+        self.assertIsNone(cg.admission.blocked_by(c, idle, job("a", "A", 1), 8, 99.0))
+        self.assertEqual(cg.admission.blocked_by(c, busy, job("a", "A", 1), 8, 70.0), "load")
+        self.assertIsNone(cg.admission.blocked_by(c, busy, job("a", "A", 1), 8, 69.9))
+        self.assertIsNone(cg.admission.blocked_by(c, busy, job("a", "A", 1), 8, None))
+        self.assertEqual(cg.admission.wait_reasons(c, busy, 8, 90.0)["a"]["blocked_by"], "load")
+        self.assertEqual(cg.admission.wait_reasons(c, busy, 8, 90.0)["a"]["reason"], "CPU 90% busy, the load gate waits at 70%")
+        p = cg.admission.line_place(c, {"seq": 9, "running": [run("r", "B", 2)], "queue": []}, job("n", "D", 2), 8, 90.0)
         self.assertEqual((p["position"], p["ahead"]), (1, []))
-        self.assertTrue(cg.place_text(p, "you're").endswith("(nobody ahead); waiting: CPU 90% busy, the load gate waits at 70%"))
+        self.assertTrue(cg.say.place_text(p, "you're").endswith("(nobody ahead); waiting: CPU 90% busy, the load gate waits at 70%"))
 
     def test_nobody_jumps_ahead_while_the_gate_holds_the_head(self):
-        c = dict(cg.default_config(), pool=8, load_gate=50, lanes={"E": {"cores": 4}, "F": {"cores": 2}, "R": {"cores": 2}})
+        c = dict(cg.store.default_config(), pool=8, load_gate=50, lanes={"E": {"cores": 4}, "F": {"cores": 2}, "R": {"cores": 2}})
         st = {"seq": 9, "running": [run("r", "R", 2)], "queue": [job("e", "E", 1), job("f", "F", 2)]}
-        self.assertIsNone(cg.pick_head(c, st, 8, 60.0))
-        self.assertEqual(cg.pick_head(c, st, 8, 10.0)["ticket"], "e")
+        self.assertIsNone(cg.admission.pick_head(c, st, 8, 60.0))
+        self.assertEqual(cg.admission.pick_head(c, st, 8, 10.0)["ticket"], "e")
 
     def test_a_waiter_holds_for_cpu_busy_then_goes_in(self):
         cpu = os.path.join(self.work, "cpu")
@@ -268,34 +268,34 @@ class CpuMeter(PoolCase):
     def test_the_real_reading_is_short_and_adds_up(self):
         with InProcess(self):
             t0 = time.time()
-            c = cg.cpu_reading()
+            c = cg.machine.cpu_reading()
             took = time.time() - t0
-        self.assertLess(took, cg.CPU_WINDOW_MAX + 0.5)
-        self.assertGreaterEqual(c["window_s"], cg.CPU_WINDOW - 0.05)
+        self.assertLess(took, cg.machine.CPU_WINDOW_MAX + 0.5)
+        self.assertGreaterEqual(c["window_s"], cg.machine.CPU_WINDOW - 0.05)
         for k in ("user", "system", "idle"):
             self.assertTrue(0 <= c[k] <= 100, c)
         self.assertAlmostEqual(c["user"] + c["system"] + c["idle"], 100, delta=0.5)
 
     def test_ticks_that_have_not_moved_yet_are_read_again_never_an_error(self):
         samples = iter([[10, 10, 10, 0], [10, 10, 10, 0], [10, 10, 10, 0], [16, 12, 12, 0]])
-        saved = cg.cpu_ticks
-        cg.cpu_ticks = lambda: next(samples)
+        saved = cg.machine.cpu_ticks
+        cg.machine.cpu_ticks = lambda: next(samples)
         try:
             with InProcess(self):
-                c = cg.cpu_reading()
+                c = cg.machine.cpu_reading()
         finally:
-            cg.cpu_ticks = saved
+            cg.machine.cpu_ticks = saved
         self.assertEqual((c["user"], c["system"], c["idle"]), (60.0, 20.0, 20.0))
 
     def test_ticks_that_never_move_are_an_error(self):
-        saved = cg.cpu_ticks
-        cg.cpu_ticks = lambda: [10, 10, 10, 0]
+        saved = cg.machine.cpu_ticks
+        cg.machine.cpu_ticks = lambda: [10, 10, 10, 0]
         try:
             with InProcess(self):
-                with self.assertRaises(cg.GuardError):
-                    cg.cpu_reading()
+                with self.assertRaises(cg.errors.GuardError):
+                    cg.machine.cpu_reading()
         finally:
-            cg.cpu_ticks = saved
+            cg.machine.cpu_ticks = saved
 
     def test_one_load_reading_for_status_and_procs(self):
         for env in ({"CPU_GUARD_FAKE_LOAD": "50"}, {"CPU_GUARD_FAKE_LOAD": "50", "CPU_GUARD_FAKE_PS": self.write("ps.txt", "1 0 0.0 100 1:00 launchd\t/sbin/launchd")}):

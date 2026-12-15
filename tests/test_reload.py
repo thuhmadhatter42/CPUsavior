@@ -17,6 +17,7 @@ class Reload(GuardCase):
         self.tree = os.path.join(self.work, "kit")
         for d in ("bin", "lib", "hooks"):
             os.makedirs(os.path.join(self.tree, d))
+        shutil.copytree(os.path.join(ROOT, "lib", "cpuguard"), os.path.join(self.tree, "lib", "cpuguard"), ignore=shutil.ignore_patterns("__pycache__"))
         self.copy = os.path.join(self.tree, "bin", "cpu-guard")
         shutil.copy(CLI, self.copy)
         shutil.copy(os.path.join(ROOT, "lib", "houselog.py"), os.path.join(self.tree, "lib", "houselog.py"))
@@ -72,13 +73,15 @@ class Reload(GuardCase):
 
     def test_code_that_changes_again_while_checked_is_not_run_until_it_settles(self):
         marker = self.copy + ".probed"
-        hook = 'sys.stdout.write(RESUME_PROTOCOL + "\\n")\n        return 0'
-        src = self.source()
+        main_py = os.path.join(self.tree, "lib", "cpuguard", "main.py")
+        hook = 'sys.stdout.write(reload.RESUME_PROTOCOL + "\\n")\n        return 0'
+        with open(main_py) as f:
+            src = f.read()
         self.assertIn(hook, src)
-        moving = src.replace(hook, 'sys.stdout.write(RESUME_PROTOCOL + "\\n")\n'
-                             '        if not os.path.exists(SELF_PATH + ".probed"):\n'
-                             '            open(SELF_PATH + ".probed", "w").close()\n'
-                             '            with open(SELF_PATH, "a") as f:\n'
+        moving = src.replace(hook, 'sys.stdout.write(reload.RESUME_PROTOCOL + "\\n")\n'
+                             '        if not __import__("os").path.exists(home.entry_path() + ".probed"):\n'
+                             '            open(home.entry_path() + ".probed", "w").close()\n'
+                             '            with open(home.entry_path(), "a") as f:\n'
                              '                f.write("\\n")\n'
                              '        return 0')
         self.first_job()
@@ -86,7 +89,9 @@ class Reload(GuardCase):
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
         self.procs.append(w)
         self.wait_until(lambda: self.queued() == [("t-2", 1)])
-        self.put(moving)
+        with open(main_py + ".new", "w") as f:
+            f.write(moving)
+        os.replace(main_py + ".new", main_py)
         self.wait_until(lambda: "resumed t-2" in self.log_text())
         self.assertTrue(os.path.exists(marker))
         log = self.log_text()

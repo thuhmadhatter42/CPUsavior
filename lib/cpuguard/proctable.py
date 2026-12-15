@@ -1,0 +1,169 @@
+import ctypes
+import errno
+import os
+import re
+import subprocess
+
+from cpuguard import errors
+
+
+PS = "/bin/ps"
+LSOF = "/usr/sbin/lsof"
+LIBPROC = "/usr/lib/libproc.dylib"
+PROC_PIDT_SHORTBSDINFO, SHORTBSDINFO_WORDS, SZOMB = 13, 16, 5
+_LIBPROC = []
+
+
+def libproc():
+    if not _LIBPROC:
+        try:
+            lib = ctypes.CDLL(LIBPROC, use_errno=True)
+        except OSError as e:
+            raise errors.GuardError("the process table could not be read: %s" % e)
+        lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+        lib.proc_pidinfo.restype = ctypes.c_int
+        _LIBPROC.append(lib)
+    return _LIBPROC[0]
+
+
+def live_pids(pids):
+    lib = libproc()
+    alive = set()
+    for pid in sorted(set(pids)):
+        buf = (ctypes.c_uint32 * SHORTBSDINFO_WORDS)()
+        ctypes.set_errno(0)
+        n = lib.proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, buf, ctypes.sizeof(buf))
+        if n == ctypes.sizeof(buf):
+            if buf[3] != SZOMB:
+                alive.add(pid)
+            continue
+        err = ctypes.get_errno()
+        if n != 0 or err != errno.ESRCH:
+            raise errors.GuardError("the process table could not be read for pid %d: returned %d, %s" % (pid, n, os.strerror(err)))
+    return alive
+
+
+_SHELLS = ("sh", "bash", "zsh", "dash", "ksh")
+
+
+def _ps_parent(pid):
+    out = subprocess.run([PS, "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True, text=True, timeout=2).stdout.strip()
+    parts = out.split(None, 1)
+    return int(parts[0]), (parts[1] if len(parts) > 1 else "")
+
+
+def default_holder():
+    pid = os.getppid()
+    best = pid
+    cur = pid
+    for _ in range(3):
+        ppid, comm = _ps_parent(cur)
+        if os.path.basename(comm).lstrip("-") not in _SHELLS:
+            break
+        best = cur
+        cur = ppid
+        if cur <= 1:
+            break
+    return best
+
+
+PS_COLUMNS = "pid=,ppid=,pcpu=,rss=,etime=,args="
+_PS_LINE = re.compile(r"^\s*(\d+)\s+(\d+)\s+([\d.]+)\s+(\d+)\s+(\S+)\s+(.*)$")
+ARGS_CAP = 2000
+_VERSIONISH = re.compile(r"^\d+(\.\d+)+$")
+
+
+def readable_name(comm, args):
+    if _VERSIONISH.match(comm):
+        exe = args.split(" ", 1)[0]
+        parts = [x for x in exe.split("/") if x]
+        if "versions" in parts[:-1]:
+            k = len(parts) - 1 - parts[::-1].index("versions")
+            if k > 0:
+                return parts[k - 1]
+        base = os.path.basename(os.path.dirname(exe))
+        return base or comm
+    return comm
+
+
+def parse_ps(text):
+    rows = []
+    for line in text.splitlines():
+        m = _PS_LINE.match(line)
+        if not m:
+            continue
+        name, _, args = m.group(6).partition("\t")
+        name = name.strip()
+        if not name:
+            continue
+        args = args.strip()[:ARGS_CAP]
+        rows.append({"pid": int(m.group(1)), "ppid": int(m.group(2)), "cpu": float(m.group(3)), "rss_kb": int(m.group(4)),
+                     "etime": m.group(5), "name": readable_name(name, args), "args": args})
+    return rows
+
+
+def read_ps():
+    fake = os.environ.get("CPU_GUARD_FAKE_PS")
+    if fake:
+        with open(fake) as f:
+            return f.read()
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        fa = ex.submit(subprocess.run, [PS, "-wwAo", PS_COLUMNS], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=5)
+        fn = ex.submit(subprocess.run, [PS, "-cAo", "pid=,comm="], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=5)
+        p_args, p_names = fa.result(), fn.result()
+    out_a, err_a, out_n = p_args.stdout, p_args.stderr, p_names.stdout
+    if p_args.returncode != 0 and not out_a:
+        raise errors.GuardError("ps failed: %s" % err_a.strip()[:200])
+    names = {}
+    for line in out_n.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            names[int(parts[0])] = parts[1].strip()
+    lines = []
+    for line in out_a.splitlines():
+        m = _PS_LINE.match(line)
+        if not m:
+            continue
+        pid = int(m.group(1))
+        args = m.group(6).strip()
+        name = names.get(pid) or os.path.basename(args.split(" ", 1)[0]) or "?"
+        lines.append("%s %s %s %s %s %s\t%s" % (m.group(1), m.group(2), m.group(3), m.group(4), m.group(5), name.lstrip("-"), args))
+    return "\n".join(lines)
+
+
+def parse_lsof(text):
+    res, pid = {}, None
+    for line in text.splitlines():
+        if line.startswith("p") and line[1:].isdigit():
+            pid = int(line[1:])
+        elif line.startswith("n") and pid is not None and pid not in res:
+            res[pid] = line[1:]
+    return res
+
+
+def read_cwds(pids):
+    if not pids:
+        return {}
+    fake = os.environ.get("CPU_GUARD_FAKE_LSOF")
+    if fake:
+        with open(fake) as f:
+            return parse_lsof(f.read())
+    out = subprocess.run([LSOF, "-a", "-d", "cwd", "-Fn", "-p", ",".join(str(p) for p in sorted(pids))],
+                         capture_output=True, text=True, timeout=5)
+    return parse_lsof(out.stdout)
+
+
+def held_tree(rows, running):
+    kids = {}
+    for r in rows:
+        kids.setdefault(r["ppid"], []).append(r["pid"])
+    seen = set()
+    stack = [p for run in running for p in run["pids"]]
+    while stack:
+        p = stack.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        stack.extend(kids.get(p, ()))
+    return seen

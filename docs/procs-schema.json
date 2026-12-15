@@ -1,46 +1,191 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "cpu-guard procs --json",
-  "description": "Machine view of every process linked to the agent (Claude Code session) that started it. One snapshot, read only, nothing is paused or stopped. Frozen for 0.1.x: keys may be added, never renamed or removed. On failure the command still exits 0 and prints {\"error\": \"...\"} (the poll never crashes); check for the error key first. cpu = ps %CPU summed (100 = one core). An agent is the nearest ancestor process named claude (the Chrome native host is not one). top = the agent's biggest process groups (same program name, Claude Code's own processes kept apart as kind agent-runtime) outside an admitted job. Program names are readable: the versioned Claude binary is `claude`. Suggest gating only groups whose kind is not agent-runtime and whose gate_rule is null.",
+  "description": "Machine view of every process linked to the agent (Claude Code session) that started it. One snapshot, read only, nothing is paused or stopped. Frozen for 0.1.x and 0.2.x: keys may be added, never renamed or removed. On failure the command still exits 0 and prints {\"error\": \"...\"} (the poll never crashes); check for the error key first. cpu = ps %CPU summed (100 = one core). An agent is the nearest ancestor process named claude (the Chrome native host is not one). top = the agent's biggest process groups (same program name, Claude Code's own processes kept apart as kind agent-runtime) outside an admitted job. Program names are readable: the versioned Claude binary is `claude`. Suggest gating only groups whose kind is not agent-runtime and whose gate_rule is null. Properties marked x-pending are schema 2: frozen by lane 0 of 0.2.0, not sent yet; lane D deletes the x-pending line of each as it starts sending it.",
   "type": "object",
-  "required": ["at", "logical_cpus", "load", "agents", "other"],
+  "required": [
+    "at",
+    "logical_cpus",
+    "load",
+    "agents",
+    "other"
+  ],
   "properties": {
-    "error": {"type": "string", "description": "Present only when the snapshot failed; then no other key is guaranteed."},
-    "at": {"type": "string", "description": "Local time with its offset (ISO 8601)."},
-    "logical_cpus": {"type": "integer", "minimum": 1},
-    "load": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "1, 5, 15 minute load average."},
+    "error": {
+      "type": "string",
+      "description": "Present only when the snapshot failed; then no other key is guaranteed."
+    },
+    "at": {
+      "type": "string",
+      "description": "Local time with its offset (ISO 8601)."
+    },
+    "logical_cpus": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "load": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 3,
+      "description": "1, 5, 15 minute load average."
+    },
     "agents": {
       "type": "array",
       "description": "Sorted by cpu, biggest first.",
       "items": {
         "type": "object",
-        "required": ["claude_pid", "folder", "lane", "cpu", "rss_mb", "procs", "gated_cpu", "ungated_cpu", "top"],
+        "required": [
+          "claude_pid",
+          "folder",
+          "lane",
+          "cpu",
+          "rss_mb",
+          "procs",
+          "gated_cpu",
+          "ungated_cpu",
+          "top"
+        ],
         "properties": {
-          "claude_pid": {"type": "integer"},
-          "folder": {"type": "string", "description": "The session's working folder (lsof cwd), ~ for home; empty when it could not be read."},
-          "lane": {"type": "string", "description": "derive_lane of the folder (repo name, else folder name); empty when folder is empty."},
-          "cpu": {"type": "number", "minimum": 0, "description": "Sum of %CPU of every process of this agent, the session included."},
-          "rss_mb": {"type": "integer", "minimum": 0},
-          "procs": {"type": "integer", "minimum": 1, "description": "Process count, the session included."},
-          "gated_cpu": {"type": "number", "minimum": 0, "description": "cpu of processes inside an admitted job (the job's recorded pids and everything below them)."},
-          "ungated_cpu": {"type": "number", "minimum": 0, "description": "cpu - gated_cpu."},
+          "claude_pid": {
+            "type": "integer"
+          },
+          "folder": {
+            "type": "string",
+            "description": "The session's working folder (lsof cwd), ~ for home; empty when it could not be read."
+          },
+          "lane": {
+            "type": "string",
+            "description": "derive_lane of the folder (repo name, else folder name); empty when folder is empty."
+          },
+          "cpu": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Sum of %CPU of every process of this agent, the session included."
+          },
+          "rss_mb": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "procs": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Process count, the session included."
+          },
+          "gated_cpu": {
+            "type": "number",
+            "minimum": 0,
+            "description": "cpu of processes inside an admitted job (the job's recorded pids and everything below them)."
+          },
+          "ungated_cpu": {
+            "type": "number",
+            "minimum": 0,
+            "description": "cpu - gated_cpu."
+          },
           "top": {
             "type": "array",
             "maxItems": 5,
             "description": "Biggest ungated process groups by cpu.",
             "items": {
               "type": "object",
-              "required": ["pid", "comm", "count", "cpu", "rss_mb", "kind", "gate_rule"],
+              "required": [
+                "pid",
+                "comm",
+                "count",
+                "cpu",
+                "rss_mb",
+                "kind",
+                "gate_rule"
+              ],
               "properties": {
-                "pid": {"type": "integer", "description": "The group's busiest process."},
-                "comm": {"type": "string", "description": "Readable program name (ps -c; a version-number binary takes its folder name, e.g. claude)."},
-                "count": {"type": "integer", "minimum": 1},
-                "cpu": {"type": "number", "minimum": 0},
-                "rss_mb": {"type": "integer", "minimum": 0},
-                "kind": {"type": ["string", "null"], "enum": ["build", "browser", "custom", "agent-runtime", null], "description": "The door's classification of a member's command line, null when it is not one the door gates. agent-runtime = Claude Code itself or its MCP servers / node helpers: shown, gate_rule always null, never offer to gate it."},
-                "gate_rule": {"type": ["string", "null"], "description": "builtin:<tool> (make, waf, xcodebuild, browser, ...) or custom:<rule id>; null = the door would not gate it. null means: offer `cpu-guard rule add --comm <comm>`."}
+                "pid": {
+                  "type": "integer",
+                  "description": "The group's busiest process."
+                },
+                "comm": {
+                  "type": "string",
+                  "description": "Readable program name (ps -c; a version-number binary takes its folder name, e.g. claude)."
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "cpu": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "rss_mb": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "kind": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "build",
+                    "browser",
+                    "custom",
+                    "agent-runtime",
+                    null
+                  ],
+                  "description": "The door's classification of a member's command line, null when it is not one the door gates. agent-runtime = Claude Code itself or its MCP servers / node helpers: shown, gate_rule always null, never offer to gate it."
+                },
+                "gate_rule": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "builtin:<tool> (make, waf, xcodebuild, browser, ...) or custom:<rule id>; null = the door would not gate it. null means: offer `cpu-guard rule add --comm <comm>`."
+                }
               }
             }
+          },
+          "session": {
+            "type": "string",
+            "description": "First 8 characters of the agent's session id, empty when unknown. Schema 2, frozen by lane 0 of 0.2.0; sent once lane D merges.",
+            "x-pending": true
+          },
+          "outside_cores": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Cores the agent's processes outside the line use (ungated_cpu / 100). Schema 2, frozen by lane 0 of 0.2.0; sent once lane D merges.",
+            "x-pending": true
+          },
+          "hot_since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO time since an outside process of this agent has been at or above the renice threshold, null when none. Schema 2, frozen by lane 0 of 0.2.0; sent once lane D merges.",
+            "x-pending": true
+          },
+          "reniced": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "pid",
+                "comm",
+                "at"
+              ],
+              "properties": {
+                "pid": {
+                  "type": "integer"
+                },
+                "comm": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Processes lowered to nice 10 by the meter, newest last. Schema 2, frozen by lane 0 of 0.2.0; sent once lane D merges.",
+            "x-pending": true
           }
         }
       }
@@ -50,14 +195,140 @@
       "description": "Biggest processes that belong to no agent (cpu > 0), at most 8.",
       "items": {
         "type": "object",
-        "required": ["pid", "comm", "cpu", "rss_mb"],
+        "required": [
+          "pid",
+          "comm",
+          "cpu",
+          "rss_mb"
+        ],
         "properties": {
-          "pid": {"type": "integer"},
-          "comm": {"type": "string"},
-          "cpu": {"type": "number", "minimum": 0},
-          "rss_mb": {"type": "integer", "minimum": 0}
+          "pid": {
+            "type": "integer"
+          },
+          "comm": {
+            "type": "string"
+          },
+          "cpu": {
+            "type": "number",
+            "minimum": 0
+          },
+          "rss_mb": {
+            "type": "integer",
+            "minimum": 0
+          }
         }
       }
+    },
+    "schema": {
+      "type": "integer",
+      "enum": [
+        1,
+        2
+      ],
+      "description": "2 when classes, system_top and j_apps_top are present. Schema 2, frozen by lane 0 of 0.2.0; sent once lane D merges.",
+      "x-pending": true
+    },
+    "classes": {
+      "type": "object",
+      "required": [
+        "in_line",
+        "agents_outside",
+        "agent_runtime",
+        "j_apps",
+        "system",
+        "other",
+        "idle"
+      ],
+      "properties": {
+        "in_line": {
+          "type": "number",
+          "minimum": 0
+        },
+        "agents_outside": {
+          "type": "number",
+          "minimum": 0
+        },
+        "agent_runtime": {
+          "type": "number",
+          "minimum": 0
+        },
+        "j_apps": {
+          "type": "number",
+          "minimum": 0
+        },
+        "system": {
+          "type": "number",
+          "minimum": 0
+        },
+        "other": {
+          "type": "number",
+          "minimum": 0
+        },
+        "idle": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "description": "Cores of CPU use by class, summing to logical_cpus: in_line (inside an admitted job), agents_outside (an agent's processes outside the line), agent_runtime (Claude Code itself and its MCP servers), j_apps (J's apps), system (other users and system paths), other, idle. Schema 2, frozen by lane 0 of 0.2.0; sent once lane D merges.",
+      "x-pending": true
+    },
+    "system_top": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "comm",
+          "cores",
+          "approx"
+        ],
+        "properties": {
+          "pid": {
+            "type": "integer"
+          },
+          "comm": {
+            "type": "string"
+          },
+          "cores": {
+            "type": "number",
+            "minimum": 0
+          },
+          "approx": {
+            "type": "boolean",
+            "description": "True when the reading is ps %cpu of another user's process (libproc refuses it without sudo)."
+          }
+        }
+      },
+      "description": "Biggest system processes, read only. Schema 2, frozen by lane 0 of 0.2.0; sent once lane D merges.",
+      "x-pending": true
+    },
+    "j_apps_top": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "comm",
+          "cores",
+          "approx"
+        ],
+        "properties": {
+          "pid": {
+            "type": "integer"
+          },
+          "comm": {
+            "type": "string"
+          },
+          "cores": {
+            "type": "number",
+            "minimum": 0
+          },
+          "approx": {
+            "type": "boolean",
+            "description": "True when the reading is ps %cpu of another user's process (libproc refuses it without sudo)."
+          }
+        }
+      },
+      "description": "Biggest processes of J's apps, read only. Schema 2, frozen by lane 0 of 0.2.0; sent once lane D merges.",
+      "x-pending": true
     }
   }
 }

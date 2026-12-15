@@ -48,7 +48,7 @@ enum Smoke {
             check("uninstall bundled", false, "uninstall.sh or uninstall.manifest missing")
         }
         let kit = ConnectPaths.current()
-        let kitFiles = ["install.sh", "uninstall.sh", "VERSION", "bin/cpu-guard", "lib/houselog.py", "hooks/cpu-guard-door", "hooks/cpu-guard-door.py"]
+        let kitFiles = ["install.sh", "uninstall.sh", "VERSION", "bin/cpu-guard", "lib/houselog.py", "lib/cpuguard/__init__.py", "lib/cpuguard/main.py", "hooks/cpu-guard-door", "hooks/cpu-guard-door.py"]
         let missing = kitFiles.filter { f in kit.kit.map { !FileManager.default.fileExists(atPath: $0.appendingPathComponent(f).path) } ?? true }
         check("claude-connect kit", missing.isEmpty, missing.isEmpty ? "version \(kit.bundledVersion ?? "?")" : "missing \(missing)")
         check("kit version = app version", kit.bundledVersion == House.version, "\(kit.bundledVersion ?? "none") vs \(House.version)")

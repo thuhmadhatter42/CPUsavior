@@ -583,13 +583,12 @@ def analyze(cmd, rules=None):
 # --------------------------------------------------------------------------------------------
 
 
-CLI_LAYOUTS = (os.path.join("..", "scripts", "cpu-guard"),  # installed: ~/.claude/hooks + ~/.claude/scripts
-               os.path.join("..", "bin", "cpu-guard"))      # this repo, and the app's claude-connect kit
+CLI_LAYOUTS = (os.path.join("..", "scripts", "cpu-guard"),
+               os.path.join("..", "bin", "cpu-guard"))
 _CLI = []
 
 
 def cli_path():
-    """The CLI beside this hook, in one of its two layouts, or None."""
     for rel in CLI_LAYOUTS:
         c = os.path.join(HERE, rel)
         if os.path.isfile(c):
@@ -598,16 +597,15 @@ def cli_path():
 
 
 def cli_module():
-    """The CLI, loaded once (it owns state, lanes, admission and the house log). Raises when it is not there."""
     if not _CLI:
         path = cli_path()
         if path is None:
             raise RuntimeError("cpu-guard CLI not found beside the hook (looked for %s)" % ", ".join(CLI_LAYOUTS))
         loader = importlib.machinery.SourceFileLoader("cpu_guard_cli", path)
         spec = importlib.util.spec_from_loader("cpu_guard_cli", loader)
-        mod = importlib.util.module_from_spec(spec)
-        loader.exec_module(mod)
-        _CLI.append(mod)
+        entry = importlib.util.module_from_spec(spec)
+        loader.exec_module(entry)
+        _CLI.append(entry.attach())
     return _CLI[0]
 
 
@@ -623,9 +621,8 @@ def emergency_log(msg):
 
 
 def door_error(msg):
-    """Every door failure goes to door-errors.log through the house log (houselog, via the CLI)."""
     try:
-        cli_module().get_log("door-errors").error(msg)
+        cli_module().log.get_log("door-errors").error(msg)
     except Exception as e:
         emergency_log("%s (house log unavailable: %s: %s)" % (msg, type(e).__name__, e))
 
@@ -656,19 +653,6 @@ def display_path(p):
     return shlex.quote(p)
 
 
-def line_now(cli, lane):
-    config = cli.load_config(heal=False)
-    state = cli.load_state(heal=False)
-    cli.reap(state, quiet=True)
-    pool = cli.pool_size(config)
-    reading = cli.cpu_reading()
-    now = time.time()
-    free = cli.free_cores(config, state, cli.smooth_idle(state, reading, now), now)
-    probe = {"ticket": "~new", "seq": 10 ** 12, "lane": lane}
-    place = cli.line_place(config, state, probe, pool, cli.cpu_busy(reading), cli.gate_memory(config), free)
-    return {"place": place, "running": len(state["running"])}
-
-
 def run():
     raw = sys.stdin.read()
     if not raw.strip():
@@ -683,8 +667,8 @@ def run():
     if os.environ.get("CPU_GUARD_HELD") == "1":
         return None
     if "cpu-guard enter" in cmd or "cpu-guard run" in cmd:
-        return None  # already gated
-    segs, hits = analyze(cmd, read_rules(_rules_log))  # the one heavy list: the classifier
+        return None
+    segs, hits = analyze(cmd, read_rules(_rules_log))
     if not hits:
         return None
 
@@ -694,23 +678,21 @@ def run():
         cwd = data.get("cwd") or os.getcwd()
         si, hit, env = hits[0]
         cwd = effective_cwd(segs, si, cwd)
-        lane = cli.resolve_lane(env.get("CPU_GUARD_LANE"), cwd)
+        lane = cli.lanes.resolve_lane(env.get("CPU_GUARD_LANE"), cwd)
         who = str(data.get("session_id") or "")[:8]
         label = (ti.get("description") or "").strip()
         if not label:
             seg = segs[si]
             label = cmd[seg[0].start:seg[-1].end]
-        label = cli.clean_label(label)
+        label = cli.lanes.clean_label(label)
 
-        # rewrite explicit -j, inject caps where a tool ignores the env
         edits = []
         for hsi, h, _ in hits:
             edits.extend(build_edits(segs[hsi], h))
         rewritten = apply_edits(cmd, edits)
 
-        # the line right now, for the deny text only: the gate never depends on it
         try:
-            line = line_now(cli, lane)
+            line = cli.admission.preview(lane)
         except Exception as e:
             door_error("door: could not read the line (%s: %s); gated anyway (enter, the one writer, sorts the files out)" % (type(e).__name__, e))
             line = None
@@ -726,12 +708,12 @@ def run():
         else:
             place = line["place"]
             ctx = "%s; %d running. You are not in line until you send the gated command; once sent, do not retry it." % (
-                cli.place_text(place, "you'll be"), line["running"])
+                cli.say.place_text(place, "you'll be"), line["running"])
             if place["ahead"] or place["wait"]["blocked_by"] != "ready":
                 ctx += " Use run_in_background: true; it prints \"you're in\" when your turn comes."
             else:
                 ctx += " It starts at once."
-        cli.info("door: gated lane=%s who=%s place=%s label=%r" % (lane, who, line["place"]["position"] if line else "?", label))
+        cli.log.info("door: gated lane=%s who=%s place=%s label=%r" % (lane, who, line["place"]["position"] if line else "?", label))
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": reason, "additionalContext": ctx}}
     except Exception as e:

@@ -1,0 +1,73 @@
+import argparse
+
+from cpuguard import store
+
+
+def posint(s):
+    try:
+        v = int(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError("a whole number, 1 or more")
+    if v < 1 or v > 1024:
+        raise argparse.ArgumentTypeError("a whole number, 1 to 1024")
+    return v
+
+
+def holder_arg(s):
+    try:
+        v = int(s)
+    except ValueError:
+        v = 0
+    if not store.is_pid(v):
+        raise argparse.ArgumentTypeError("a process id, 2 or more")
+    return v
+
+
+def pool_arg(s):
+    return "auto" if s == "auto" else posint(s)
+
+
+def load_arg(s):
+    if s in ("off", "auto"):
+        return s
+    try:
+        v = float(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError("a CPU busy percent from 1 to 100, auto or off")
+    if not store.is_percent(v):
+        raise argparse.ArgumentTypeError("a CPU busy percent from 1 to 100, auto or off")
+    return int(v) if v == int(v) else v
+
+
+def range_arg(lo_hi, what):
+    def parse(s):
+        try:
+            v = float(s)
+        except ValueError:
+            v = None
+        if v is None or not store.in_range(v, lo_hi):
+            raise argparse.ArgumentTypeError("%s from %g to %g" % ((what,) + lo_hi))
+        return v
+    return parse
+
+
+def reserve_arg(s):
+    try:
+        v = int(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError("a whole number, 0 or more")
+    if v < 0:
+        raise argparse.ArgumentTypeError("a whole number, 0 or more")
+    return v
+
+
+def mem_arg(s):
+    if s == "auto":
+        return s
+    try:
+        v = float(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError("RAM in GB, more than 0, or auto")
+    if v <= 0:
+        raise argparse.ArgumentTypeError("RAM in GB, more than 0, or auto")
+    return v

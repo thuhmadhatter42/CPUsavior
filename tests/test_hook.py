@@ -1,4 +1,3 @@
-"""The door hook (PLAN section 2): fixtures, rewrites, lanes, line length, fail-open, end to end."""
 import json
 import os
 import shlex
@@ -79,7 +78,7 @@ class Fixtures(DoorCase):
             self.assertTrue(line.split(")\" && ", 1)[1].startswith(cmd.split(" && ")[0]) or " && " in cmd, line)
         line, _ = self.gated(incident + " --max 1200")
         self.assertTrue(line.endswith(incident + " --max 1200"), line)
-        line, _ = self.gated("npx playwright test -j 4")  # no -j rewrite for browser jobs
+        line, _ = self.gated("npx playwright test -j 4")
         self.assertTrue(line.endswith("npx playwright test -j 4"), line)
         self.assertNotIn("CPU_GUARD_JOBS", line.split(")\" && ", 1)[1])
 
@@ -147,7 +146,6 @@ class Fixtures(DoorCase):
                 self.assertIn(m, line, "%r -> %s" % (cmd, line))
             for m in must_not:
                 self.assertNotIn(m, line.split("&& ", 1)[1], "%r -> %s" % (cmd, line))
-            # everything after the gate is the original, only -j changed: strip the prefix and compare shape
             self.assertTrue(line.split(")\" && ", 1)[1].strip(), line)
 
     def test_a_command_inside_sh_c_is_gated_by_its_own_kind_and_left_as_typed(self):
@@ -179,7 +177,6 @@ class Fixtures(DoorCase):
         self.assertIn("not in line until you send", h["additionalContext"])
         self.assertIn("do not retry", h["additionalContext"].lower())
         self.assertNotIn("run_in_background", h["additionalContext"])
-        # shape of the whole JSON: only the documented keys
         r = self.door("make")
         self.assertEqual(set(r.out), {"hookSpecificOutput"})
         self.assertEqual(set(r.out["hookSpecificOutput"]), {"hookEventName", "permissionDecision", "permissionDecisionReason", "additionalContext"})
@@ -192,16 +189,15 @@ class Fixtures(DoorCase):
     def test_the_door_shapes_a_label_with_the_clis_one_label_shaper(self):
         cli = helpers.load_cli_module()
         src = open(os.path.join(ROOT, "hooks", "cpu-guard-door.py")).read()
-        self.assertIn("cli.clean_label(", src)
-        self.assertNotIn("[:60]", src)  # the cap lives in the CLI only (LABEL_MAX)
+        self.assertIn("cli.lanes.clean_label(", src)
+        self.assertNotIn("[:60]", src)
         desc = "line one\n\n   line  two " + "x" * 100
         line, _ = self.gated("make", desc=desc)
         label = shlex.split(line.split("--label ", 1)[1].split(")\" &&")[0])[0]
-        self.assertEqual(label, cli.clean_label(desc))
-        self.assertEqual((len(label), label[:17]), (cli.LABEL_MAX, "line one line two"))
+        self.assertEqual(label, cli.lanes.clean_label(desc))
+        self.assertEqual((len(label), label[:17]), (cli.lanes.LABEL_MAX, "line one line two"))
 
     def test_the_classifier_is_the_only_heavy_list(self):
-        # a kind added to the classifier is gated with no second list to keep in step (there was a pre-filter regex)
         import io
         import sys
         door = helpers.load_module(os.path.join(ROOT, "hooks", "cpu-guard-door.py"), "door_one_list")
@@ -298,7 +294,6 @@ class Lanes(DoorCase):
             self.assertEqual(self.lane_of(line), "bigrepo", cwd)
 
     def test_the_lane_needs_no_git_process(self):
-        # the lane is read from git's own files: no git on PATH (or a git too slow under load) gives the same answer
         repo = os.path.join(self.work, "bigrepo")
         os.makedirs(repo)
         self.git(repo, "init")
@@ -315,16 +310,14 @@ class Lanes(DoorCase):
         cli = helpers.load_cli_module()
         plain = os.path.join(self.work, "plain")
         os.makedirs(plain)
-        self.assertEqual(cli.derive_lane(plain), "plain")
-        self.assertEqual(cli.derive_lane("/"), "default")
-        # a submodule: .git is a file naming <super>/.git/modules/<name>, with no commondir
+        self.assertEqual(cli.lanes.derive_lane(plain), "plain")
+        self.assertEqual(cli.lanes.derive_lane("/"), "default")
         os.makedirs(os.path.join(self.work, "super", ".git", "modules", "widget"))
         sm = os.path.join(self.work, "super", "widget")
         os.makedirs(sm)
         with open(os.path.join(sm, ".git"), "w") as f:
             f.write("gitdir: ../.git/modules/widget\n")
-        self.assertEqual(cli.derive_lane(sm), "widget")
-        # a linked worktree: gitdir/commondir points at the main repo's .git
+        self.assertEqual(cli.lanes.derive_lane(sm), "widget")
         wt_gitdir = os.path.join(self.work, "main.git", "worktrees", "x")
         os.makedirs(wt_gitdir)
         with open(os.path.join(wt_gitdir, "commondir"), "w") as f:
@@ -333,21 +326,18 @@ class Lanes(DoorCase):
         os.makedirs(os.path.join(wt, "a"))
         with open(os.path.join(wt, ".git"), "w") as f:
             f.write("gitdir: %s\n" % wt_gitdir)
-        self.assertEqual(cli.derive_lane(os.path.join(wt, "a")), "main")
-        # a bare repo is its own git folder (git rev-parse gives the same)
+        self.assertEqual(cli.lanes.derive_lane(os.path.join(wt, "a")), "main")
         bare = os.path.join(self.work, "store.git")
         self.git(self.work, "init", "--bare", bare)
-        self.assertEqual(cli.derive_lane(bare), "store")
-        # a .git file that is not a gitdir line is a broken repo: it raises (the door then logs and passes)
+        self.assertEqual(cli.lanes.derive_lane(bare), "store")
         bad = os.path.join(self.work, "bad")
         os.makedirs(bad)
         with open(os.path.join(bad, ".git"), "w") as f:
             f.write("nonsense\n")
-        with self.assertRaises(cli.GuardError):
-            cli.derive_lane(bad)
-        # resolve_lane: an explicit or env name wins; blank means derive
-        self.assertEqual(cli.resolve_lane("forced", plain), "forced")
-        self.assertEqual(cli.resolve_lane("  ", plain), "plain")
+        with self.assertRaises(cli.errors.GuardError):
+            cli.lanes.derive_lane(bad)
+        self.assertEqual(cli.lanes.resolve_lane("forced", plain), "forced")
+        self.assertEqual(cli.lanes.resolve_lane("  ", plain), "plain")
 
     def test_env_overrides_the_lane(self):
         line, _ = self.gated("make", env={"CPU_GUARD_LANE": "forced"})
@@ -364,7 +354,6 @@ class Lanes(DoorCase):
         self.assertEqual(self.lane_of(line), "target-proj")
 
     def test_one_follower_of_cd_serves_the_classifier_and_the_lane(self):
-        # follow_cd is the only code that reads `cd` / `pushd`; analyze (browser jobs in real-search) and effective_cwd (the lane) both call it
         door = helpers.load_module(os.path.join(ROOT, "hooks", "cpu-guard-door.py"), "door_cd")
         src = open(os.path.join(ROOT, "hooks", "cpu-guard-door.py")).read()
         self.assertEqual(src.count('("cd", "pushd")'), 1)
@@ -375,7 +364,6 @@ class Lanes(DoorCase):
                                    ("cd -", "/a", "/a"), ("cd $NOPE_UNSET/x", "/a", "/a"), ("cd /a*", "/a", "/a"), ("nice cd /z", "/a", "/z"),
                                    ("make", "/a", "/a"), ("cd", "/a", "/a"), ("cd rel", "", "rel")):
             self.assertEqual(door.follow_cd(seg(cmd), before), after, cmd)
-        # caller 1, the classifier: a cd into real-search (the folder need not exist; a later cd out undoes it; only a cd counts)
         rs = "/nowhere/real-search/scripts"
         for cmd, hit in (("cd %s && python3 render.py https://x.org" % rs, True),
                          ("cd /nowhere/real-search && cd scripts && python3 render.py https://x.org", True),
@@ -385,7 +373,6 @@ class Lanes(DoorCase):
                          ("cd %s; python3 render.py https://x.org" % rs, True),
                          ("python3 render.py https://x.org", False)):
             self.assertEqual(bool(door.analyze(cmd)[1]), hit, cmd)
-        # caller 2, the lane: relative cds join up, the result must be a real folder, else the session's cwd stays
         d = os.path.join(self.work, "a", "b")
         os.makedirs(d)
         segs = door.tokenize("cd a && cd b && make")
@@ -411,7 +398,7 @@ class FailOpen(DoorCase):
         path = os.path.join(self.home, name)
         with open(path, "w") as f:
             f.write(text)
-        line, h = self.gated("make -j8")  # an unreadable line never opens the door
+        line, h = self.gated("make -j8")
         self.assertIn("could not be read", h["additionalContext"])
         err = self.log_text("door-errors.log")
         self.assertIn("could not read the line", err)
@@ -419,11 +406,10 @@ class FailOpen(DoorCase):
         with open(path) as f:
             self.assertEqual(f.read(), text, "the door never writes or moves a file")
         self.assertEqual([n for n in os.listdir(self.home) if ".corrupt-" in n], [])
-        # the gated command's enter (the one writer) moves it aside and lets the job in
         r = self.cli("enter", "--lane", "L", "--holder", str(self.holder().pid))
         self.assertIn("CPU_GUARD_TICKET=t-1", r.stdout, r.stderr)
         self.assertEqual(len([n for n in os.listdir(self.home) if n.startswith(name + ".corrupt-")]), 1)
-        _, h = self.gated("make")  # and the door reads the line again
+        _, h = self.gated("make")
         self.assertIn("--cores 4 ", h["permissionDecisionReason"])
         self.assertIn("(nobody ahead)", h["additionalContext"])
 
@@ -441,7 +427,7 @@ class FailOpen(DoorCase):
         self.assertEqual((r.returncode, r.stdout), (0, ""))
 
     def test_missing_cli_passes_and_is_logged(self):
-        lone = os.path.join(self.work, "lone", "hooks")  # the hook with no CLI beside it, in neither layout
+        lone = os.path.join(self.work, "lone", "hooks")
         os.makedirs(lone)
         for f in ("cpu-guard-door", "cpu-guard-door.py"):
             shutil.copy(os.path.join(ROOT, "hooks", f), lone)
@@ -455,15 +441,14 @@ class FailOpen(DoorCase):
     def test_launcher_fails_open_but_loud_when_the_door_script_is_missing(self):
         lone = os.path.join(self.work, "lone2", "hooks")
         os.makedirs(lone)
-        shutil.copy(os.path.join(ROOT, "hooks", "cpu-guard-door"), lone)  # the launcher alone: no cpu-guard-door.py beside it
+        shutil.copy(os.path.join(ROOT, "hooks", "cpu-guard-door"), lone)
         data = {"tool_name": "Bash", "session_id": SESSION, "cwd": self.work, "tool_input": {"command": "make"}}
         launcher = os.path.join(lone, "cpu-guard-door")
         r = subprocess.run(["/bin/sh", launcher], input=json.dumps(data), capture_output=True, text=True, env=self.env)
-        self.assertEqual((r.returncode, r.stdout), (0, ""))  # never blocks
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
         line = self.log_text("door-errors.log").strip()
         self.assertRegex(line, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d ERROR door: cpu-guard-door\.py is missing beside the launcher \(")
         self.assertIn("command passes ungated", line)
-        # the door runs on every Bash call: the same fault is written once per 5 minutes, not once per call
         subprocess.run(["/bin/sh", launcher], input=json.dumps(data), capture_output=True, text=True, env=self.env)
         self.assertEqual(len(self.log_text("door-errors.log").strip().splitlines()), 1)
 
@@ -488,7 +473,6 @@ class FailOpen(DoorCase):
             json.dump({"rules": ["garbage"]}, f)
         self.passes("echo hi")
         line = [l for l in self.log_text("door-errors.log").splitlines() if "malformed" in l][0]
-        # houselog's line: local time with milliseconds and a colon offset, then the level
         self.assertRegex(line, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d ERROR door: rule #0 is malformed")
 
     def test_door_and_cli_agree_on_the_data_folder(self):
@@ -497,9 +481,9 @@ class FailOpen(DoorCase):
         saved = os.environ.get("CPU_GUARD_HOME")
         try:
             os.environ["CPU_GUARD_HOME"] = self.home
-            self.assertEqual(door.guard_home(), cli.guard_home())
+            self.assertEqual(door.guard_home(), cli.home.guard_home())
             os.environ.pop("CPU_GUARD_HOME")
-            self.assertEqual(door.guard_home(), cli.guard_home())
+            self.assertEqual(door.guard_home(), cli.home.guard_home())
             self.assertEqual(door.guard_home(), os.path.expanduser("~/.cpu-guard"))
         finally:
             if saved is not None:
@@ -509,13 +493,11 @@ class FailOpen(DoorCase):
         blocker = self.write("blocker", "x")
         r = self.door("make", env={"CPU_GUARD_HOME": os.path.join(blocker, "sub")})
         self.assertEqual(r.returncode, 0)
-        # either a gated deny (the CLI will fail open itself) or silence: never a failure
         self.assertIn(r.stdout.strip()[:1], ("", "{"))
 
 
 @unittest.skipUnless(shutil.which("bash"), "needs bash")
 class EndToEnd(DoorCase):
-    """The deny's command, run for real in a shell, against fake tools."""
 
     def fake_tools(self):
         d = os.path.join(self.work, "bin")

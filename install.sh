@@ -1,9 +1,12 @@
 #!/bin/sh
-# CPU Savior install. Copies the CLI + door hook into ~/.claude and registers the hook in settings.json.
+# CPU Savior install. Copies the CLI, its cpuguard package and the door hook into ~/.claude and registers the hook in settings.json.
+# The package goes to scripts/cpu-guard-lib/cpuguard-<VERSION>-<hash of its files>/ and the one-line file scripts/cpu-guard-lib/current
+# is swapped to name it (write a temp file, rename it over: atomic). The entry scripts/cpu-guard is replaced last, so a waiter
+# that sees the new entry always finds its package. The previous release stays; older ones go to the Trash.
 # Idempotent. Backs settings.json up into <claude dir>/archive/ before changing it. Never touches ~/.cpu-guard data.
 # After this, run ~/.claude/scripts/sync-claude-setup.sh to carry it to account #2 and Sofia.
 # Env (tests): CPU_GUARD_CLAUDE_DIR (default ~/.claude), CPU_GUARD_SETTINGS (default <claude dir>/settings.json),
-#              CPU_GUARD_HOME (default ~/.cpu-guard).
+#              CPU_GUARD_HOME (default ~/.cpu-guard), CPU_GUARD_TRASH (trash command for old releases).
 # Usage: sh install.sh [--help] [--version]
 set -eu
 REPO=$(cd "$(dirname "$0")" && pwd)
@@ -32,6 +35,13 @@ fi
 
 mkdir -p "$CLAUDE_DIR/scripts/cpu-guard-lib" "$CLAUDE_DIR/hooks" "$CLAUDE_DIR/archive" "$GUARD_HOME/logs"
 
+TRASH=${CPU_GUARD_TRASH:-}
+if [ -z "$TRASH" ]; then
+  for t in /usr/bin/trash /usr/local/bin/trash; do
+    if [ -x "$t" ]; then TRASH=$t; break; fi
+  done
+fi
+
 put() { # src dest mode
   if [ -f "$2" ] && ! cmp -s "$1" "$2"; then
     cp "$2" "$CLAUDE_DIR/archive/$(basename "$2").$STAMP-before-cpu-guard-$VERSION"
@@ -43,8 +53,37 @@ put() { # src dest mode
   chmod "$3" "$2.new.$$"
   mv -f "$2.new.$$" "$2"
 }
+LIBDIR="$CLAUDE_DIR/scripts/cpu-guard-lib"
+[ -f "$REPO/lib/cpuguard/__init__.py" ] || { echo "install: no cpuguard package at $REPO/lib/cpuguard" >&2; exit 1; }
+SUM=$(cd "$REPO/lib" && find cpuguard -type f -name '*.py' | LC_ALL=C sort | while IFS= read -r f; do printf '%s\n' "$f"; cat "$f"; done | shasum | cut -c1-7)
+RELEASE="cpuguard-$VERSION-$SUM"
+put "$REPO/lib/houselog.py" "$LIBDIR/houselog.py" 644
+if [ -f "$LIBDIR/$RELEASE/__init__.py" ]; then
+  printf 'release %s already installed\n' "$RELEASE"
+else
+  STAGE="$LIBDIR/.incoming.$$"
+  mkdir -p "$STAGE"
+  (cd "$REPO/lib/cpuguard" && find . -type f -name '*.py') | while IFS= read -r f; do
+    mkdir -p "$STAGE/$(dirname "$f")"
+    cp "$REPO/lib/cpuguard/$f" "$STAGE/$f"
+  done
+  mv "$STAGE" "$LIBDIR/$RELEASE"
+  printf 'installed release %s\n' "$RELEASE"
+fi
+PREVIOUS=$(cat "$LIBDIR/current" 2>/dev/null || true)
+printf '%s\n' "$RELEASE" > "$LIBDIR/current.new.$$"
+mv -f "$LIBDIR/current.new.$$" "$LIBDIR/current"
+for old in "$LIBDIR"/cpuguard-*; do
+  [ -d "$old" ] || continue
+  name=$(basename "$old")
+  [ "$name" = "$RELEASE" ] || [ "$name" = "$PREVIOUS" ] && continue
+  if [ -n "$TRASH" ]; then
+    "$TRASH" "$old" && printf 'trashed old release %s\n' "$old" || printf 'could not trash old release %s\n' "$old" >&2
+  else
+    printf 'left old release %s (no trash command)\n' "$old"
+  fi
+done
 put "$REPO/bin/cpu-guard" "$CLAUDE_DIR/scripts/cpu-guard" 755
-put "$REPO/lib/houselog.py" "$CLAUDE_DIR/scripts/cpu-guard-lib/houselog.py" 644
 put "$REPO/hooks/cpu-guard-door" "$CLAUDE_DIR/hooks/cpu-guard-door" 755
 put "$REPO/hooks/cpu-guard-door.py" "$CLAUDE_DIR/hooks/cpu-guard-door.py" 644
 

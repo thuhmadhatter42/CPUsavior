@@ -6,7 +6,7 @@ import time
 import unittest
 
 import helpers
-from helpers import GuardCase, CLI, PY
+from helpers import GuardCase, CLI, PY, cli_sources
 
 FAKE_BUILD = r"""#!/bin/sh
 trap 'echo "SIGNAL $1 got a signal" >> "$MARKS"' TERM INT HUP USR1 USR2
@@ -239,8 +239,7 @@ class Acceptance(GuardCase):
         self.assertIn("admit t-2 lane=K cores=2", self.log_text())
 
     def test_the_guard_never_sends_a_signal(self):
-        with open(CLI) as f:
-            src = f.read()
+        src = cli_sources()
         calls = [l.strip() for l in src.splitlines() if re.search(r"os\.kill\(|\.send_signal\(|\.terminate\(|\.kill\(\)|killpg", l)]
         self.assertEqual(calls, ["child.send_signal(signum)"])
 

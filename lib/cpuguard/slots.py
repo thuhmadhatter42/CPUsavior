@@ -1,0 +1,146 @@
+import os
+import signal
+import time
+
+from cpuguard import admission, errors, home, knobs, lanes, log, machine, proctable, reload, say, store
+
+
+def reap(state, quiet=False):
+    alive = proctable.live_pids([p for r in state["running"] for p in r["pids"]] + [p for q in state["queue"] for p in (q["holder"], q["waiter"])])
+    changed = False
+    keep = []
+    for r in state["running"]:
+        pids = r["pids"]
+        if any(p in alive for p in pids):
+            keep.append(r)
+        else:
+            changed = True
+            if not quiet:
+                log.info("cleanup running %s lane=%s: holder gone (pids %s)" % (r["ticket"], r["lane"], pids))
+    state["running"] = keep
+    keep = []
+    for q in state["queue"]:
+        if q["holder"] in alive and q["waiter"] in alive:
+            keep.append(q)
+        else:
+            changed = True
+            if not quiet:
+                log.info("cleanup waiting %s lane=%s: holder %s or waiter %s gone" % (q["ticket"], q["lane"], q["holder"], q["waiter"]))
+    state["queue"] = keep
+    return changed
+
+
+def running_entry(ticket, seq, lane, who, label, cores, pids, waited, adopted=False, asked=None):
+    run = {"ticket": ticket, "seq": seq, "lane": lane, "who": who or "", "label": label or "", "cores": cores, "pids": pids,
+           "since": say.now_iso(), "since_ts": time.time(), "waited": waited, "adopted": adopted}
+    if asked:
+        run["asked"] = asked
+    return run
+
+
+def acquire(lane, who, label, holder, asked=None, resume=None):
+    label = lanes.clean_label(label)
+    poll = float(os.environ.get("CPU_GUARD_POLL", "2"))
+    t0 = time.time()
+    me = os.getpid()
+    stamp = reload.code_stamp()
+    seen = None
+    with store.locked():
+        config = store.load_config()
+        state = store.load_state()
+        reap(state)
+        if resume:
+            mine = [q for q in state["queue"] if q["ticket"] == resume and q["waiter"] == me]
+            if not mine:
+                raise errors.GuardError("resume: %s is not in the line under waiter %d" % (resume, me))
+            ticket, t0 = resume, mine[0]["since_ts"]
+            lane, who, label, holder, asked = mine[0]["lane"], mine[0]["who"], mine[0]["label"], mine[0]["holder"], mine[0].get("asked")
+            log.info("resumed %s lane=%s waiter=%d on the new code" % (ticket, lane, me))
+        else:
+            if lanes.ensure_lane(config, lane):
+                store.atomic_write(home.path_of("config.json"), config)
+            state["seq"] += 1
+            ticket = "t-%d" % state["seq"]
+            entry = {"ticket": ticket, "seq": state["seq"], "lane": lane, "who": who or "", "label": label or "",
+                     "holder": holder, "waiter": me, "since": say.now_iso(), "since_ts": t0}
+            if asked:
+                entry["asked"] = asked
+            state["queue"].append(entry)
+            log.info("queued %s lane=%s who=%s label=%r holder=%s asked=%s" % (ticket, lane, who, label, holder, asked or "lane"))
+        store.atomic_write(home.path_of("state.json"), state)
+    last = None
+    try:
+        while True:
+            now_stamp = reload.code_stamp()
+            if now_stamp != stamp:
+                if now_stamp == seen and reload.reexec(ticket, now_stamp):
+                    stamp = now_stamp
+                seen = now_stamp
+            reading = machine.cpu_reading()
+            level = knobs.gate_memory(config)
+            with store.locked():
+                config = store.load_config()
+                state = store.load_state()
+                reap(state)
+                mine = [q for q in state["queue"] if q["ticket"] == ticket]
+                if not mine:
+                    raise errors.GuardError("ticket %s vanished from the line" % ticket)
+                now = time.time()
+                decision = admission.decide(config, state, {"cpu": reading, "level": level, "now": now, "tick": poll}, ticket)
+                view = decision.view
+                state["cpu_idle"] = {"idle": round(view.idle, 2), "at": now}
+                if decision.admit == ticket:
+                    need = admission.need(config, mine[0], view.pool)
+                    state["queue"] = [q for q in state["queue"] if q["ticket"] != ticket]
+                    run = running_entry(ticket, mine[0]["seq"], lane, who, label, need, [holder], round(time.time() - t0, 2), asked=asked)
+                    state["running"].append(run)
+                    state["last_admit_ts"] = now
+                    store.atomic_write(home.path_of("state.json"), state)
+                    log.info("admit %s lane=%s cores=%d waited=%.1fs free=%.1f idle=%.1f%% raw=%.1f%% booked=%d/%d running=%d" % (
+                        ticket, lane, need, now - t0, view.cores_free, view.idle, reading["idle"], admission.booked(state), admission.ceiling(config, view.pool), len(state["running"])))
+                    say.tell("CPU Savior: you're in — %s, lane %s, %s, waited %s.\n" % (ticket, lane, say.n_cores(need), say.fmt_dur(time.time() - t0)))
+                    return run
+                place = decision.places[ticket]
+                store.atomic_write(home.path_of("state.json"), state)
+            key = (place["position"], [e["ticket"] for e in place["ahead"]], None if place["wait"]["behind"] else place["wait"]["blocked_by"])
+            if key != last:
+                say.tell("%s. %s, lane %s. You're in line; don't retry.\n" % (say.place_text(place, "you're"), ticket, lane))
+                last = key
+            time.sleep(poll)
+    except BaseException:
+        drop_ticket(ticket)
+        raise
+
+
+def drop_ticket(ticket):
+    try:
+        with store.locked(timeout=3.0):
+            state = store.load_state()
+            was_running = [r for r in state["running"] if r["ticket"] == ticket]
+            was_waiting = [q for q in state["queue"] if q["ticket"] == ticket]
+            if not (was_running or was_waiting):
+                return False
+            state["running"] = [r for r in state["running"] if r["ticket"] != ticket]
+            state["queue"] = [q for q in state["queue"] if q["ticket"] != ticket]
+            store.atomic_write(home.path_of("state.json"), state)
+            for r in was_running:
+                log.info("release %s lane=%s held=%.1fs" % (ticket, r["lane"], time.time() - r["since_ts"]))
+            for q in was_waiting:
+                log.info("left line %s lane=%s (never ran)" % (ticket, q["lane"]))
+            return True
+    except Exception as e:
+        log.error("release %s failed: %s" % (ticket, e))
+        return False
+
+
+def caps_env(cores):
+    n = str(int(cores))
+    return [("CPU_GUARD_JOBS", n), ("MAKEFLAGS", "-j" + n), ("JOBS", n), ("CMAKE_BUILD_PARALLEL_LEVEL", n),
+            ("CARGO_BUILD_JOBS", n), ("CPU_GUARD_HELD", "1")]
+
+
+def install_signal_raiser():
+    def raiser(signum, frame):
+        raise errors.Interrupted(signum)
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, raiser)

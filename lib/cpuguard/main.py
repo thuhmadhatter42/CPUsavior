@@ -1,0 +1,59 @@
+import argparse
+import sys
+
+from cpuguard import admission, errors, home, knobs, lanes, log, machine, procs, proctable, reload, rules, say, slots, status, store, usage
+from cpuguard.cmd import adopt as cmd_adopt
+from cpuguard.cmd import enter as cmd_enter
+from cpuguard.cmd import lane as cmd_lane
+from cpuguard.cmd import leave as cmd_leave
+from cpuguard.cmd import pool as cmd_pool
+from cpuguard.cmd import procs as cmd_procs
+from cpuguard.cmd import rule as cmd_rule
+from cpuguard.cmd import run as cmd_run
+from cpuguard.cmd import status as cmd_status
+
+
+COMMANDS = [cmd_enter, cmd_leave, cmd_run, cmd_status, cmd_lane, cmd_pool, cmd_adopt, cmd_procs, cmd_rule]
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="cpu-guard", description="CPU Savior. Heavy jobs wait in line.",
+                                epilog="Logs: ~/.cpu-guard/logs/cpu-guard.log and door-errors.log")
+    p.add_argument("--version", action="version", version=home.version(), help="Print the version")
+    sub = p.add_subparsers(dest="cmd", metavar="COMMAND")
+    for command in COMMANDS:
+        command.add(sub)
+    return p
+
+
+def split_tail(argv):
+    if "--" in argv and "run" in argv[:argv.index("--")]:
+        i = argv.index("--")
+        return argv[:i], argv[i + 1:]
+    return argv, None
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    reload.remember_argv(argv)
+    if argv == ["--supports-resume"]:
+        sys.stdout.write(reload.RESUME_PROTOCOL + "\n")
+        return 0
+    argv, tail = split_tail(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not args.cmd:
+        parser.print_help()
+        return 0
+    command = [c for c in COMMANDS if c.NAME == args.cmd][0]
+    action = getattr(command, "ACTION", None)
+    if action and not getattr(args, action):
+        parser.parse_args([args.cmd, "--help"])
+    try:
+        return command.run(args, tail)
+    except SystemExit:
+        raise
+    except BaseException as e:
+        log.error("%s failed: %s: %s" % (args.cmd, type(e).__name__, e))
+        sys.stderr.write("cpu-guard: %s failed: %s\nLog: %s\n" % (args.cmd, e, log.log_paths()[0]))
+        return 1

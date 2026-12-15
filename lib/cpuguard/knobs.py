@@ -1,0 +1,73 @@
+from cpuguard import errors, machine
+
+
+RESERVE_DEFAULT = 2
+MEMORY_GATES = ("off", "warn", "critical")
+MEMORY_GATE_DEFAULT = "warn"
+START_FRACTION_DEFAULT = 0.5
+START_FRACTION_RANGE = (0.5, 1.0)
+CEILING_FACTOR_DEFAULT = 2.0
+CEILING_FACTOR_RANGE = (1.0, 3.0)
+MEMORY_HOLD_AT = {"warn": 2, "critical": 4}
+MEM_RESERVE_DEFAULT = None
+BACKFILL_MODES = ("off", "safe", "easy")
+BACKFILL_DEFAULT = "safe"
+RENICE_DEFAULT = {"mode": "on", "cores": 0.8, "after_s": 60}
+LINK_CAP_MAX = 75
+LINK_DEFAULT = {"enabled": True, "default": True, "cap_pct": LINK_CAP_MAX}
+
+
+def ceiling_factor(config):
+    return config.get("ceiling_factor", CEILING_FACTOR_DEFAULT)
+
+
+def start_fraction(config):
+    return config.get("start_fraction", START_FRACTION_DEFAULT)
+
+
+def calculated_pool():
+    return max(1, min(machine.logical_cpus(), int(machine.ram_gb() // 2)))
+
+
+def auto_pool(config):
+    left = calculated_pool() - config["reserve"]
+    if left < 1:
+        raise errors.GuardError("reserve %d leaves no cores of the calculated %d; lower it (pool reserve N) or set the pool (pool set N)"
+                         % (config["reserve"], calculated_pool()))
+    return left
+
+
+def pool_is_set(config):
+    return config.get("pool") is not None
+
+
+def pool_size(config):
+    return config["pool"] if pool_is_set(config) else auto_pool(config)
+
+
+def load_gate_mode(config):
+    gate = config.get("load_gate")
+    return "off" if gate is None else "auto" if gate == "auto" else "set"
+
+
+def memory_gate_mode(config):
+    return config.get("memory_gate", MEMORY_GATE_DEFAULT)
+
+
+def memory_holds(config, level):
+    mode = memory_gate_mode(config)
+    return level is not None and mode != "off" and level >= MEMORY_HOLD_AT[mode]
+
+
+def busy_limit(config):
+    mode = load_gate_mode(config)
+    if mode == "off":
+        return None
+    if mode == "set":
+        return config["load_gate"]
+    n = machine.logical_cpus()
+    return max(1, int(round(100.0 * max(1, n - config["reserve"]) / n)))
+
+
+def gate_memory(config):
+    return None if memory_gate_mode(config) == "off" else machine.memory_reading()["level"]

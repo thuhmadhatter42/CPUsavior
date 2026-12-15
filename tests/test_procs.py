@@ -1,4 +1,3 @@
-"""cpu-guard procs (PLAN section 9): attribution to the agent, gated vs ungated, kind/gate_rule, schema, errors."""
 import json
 import os
 import shutil
@@ -17,7 +16,6 @@ def schema():
 
 
 def table(rows):
-    """rows: (pid, ppid, cpu, rss_kb, name, args) -> the ps text the CLI parses."""
     return "\n".join("%d %d %.1f %d 10:00 %s\t%s" % r for r in rows)
 
 
@@ -26,8 +24,6 @@ RENDER = "/usr/bin/python3 /Users/x/.claude/skills/real-search/render.py http://
 
 
 def synthetic(holder=101):
-    """Two agents (100, 200), a nested session (500) under 200, a Chrome native host, a stranger.
-    Agent 100: a gated make (holder shell 101 -> make 102 -> 2 clang) and ungated Chrome swarm, render.py, ffmpeg."""
     return [
         (1, 0, 0.0, 1000, "launchd", "/sbin/launchd"),
         (100, 1, 0.5, 900000, "claude", "claude"),
@@ -51,8 +47,8 @@ def synthetic(holder=101):
 
 
 def build(rows, running=(), rules=(), cwds=None):
-    return cg.build_procs(cg.parse_ps(table(rows)), cwds if cwds is not None else {100: "/Users/x/proj", 200: "/Users/x/other", 500: "/Users/x/other/sub"},
-                          list(running), list(rules), 10, [9.1, 8.0, 7.5], lambda f: os.path.basename(f), cg.load_door(), at="2026-12-08T21:20:00-08:00")
+    return cg.procs.build_procs(cg.proctable.parse_ps(table(rows)), cwds if cwds is not None else {100: "/Users/x/proj", 200: "/Users/x/other", 500: "/Users/x/other/sub"},
+                          list(running), list(rules), 10, [9.1, 8.0, 7.5], lambda f: os.path.basename(f), cg.rules.load_door(), at="2026-12-08T21:20:00-08:00")
 
 
 class Attribution(GuardCase):
@@ -60,38 +56,35 @@ class Attribution(GuardCase):
         GuardCase.setUp(self)
         self._home = os.environ.get("CPU_GUARD_HOME")
         os.environ["CPU_GUARD_HOME"] = self.home
-        cg.reset_logs()
+        cg.log.reset_logs()
 
     def tearDown(self):
         if self._home is None:
             os.environ.pop("CPU_GUARD_HOME", None)
         else:
             os.environ["CPU_GUARD_HOME"] = self._home
-        cg.reset_logs()
+        cg.log.reset_logs()
         GuardCase.tearDown(self)
 
     def agent(self, d, pid):
         return [a for a in d["agents"] if a["claude_pid"] == pid][0]
 
     def test_door_classifier_is_the_one_in_the_hook_file(self):
-        door = cg.load_door()
+        door = cg.rules.load_door()
         self.assertIsNotNone(door)
         self.assertTrue(door.__file__.endswith(os.path.join("hooks", "cpu-guard-door.py")))
 
     def test_every_process_goes_to_the_nearest_claude(self):
         d = build(synthetic())
-        self.assertEqual([a["claude_pid"] for a in d["agents"]], [100, 200, 500])  # sorted by cpu
+        self.assertEqual([a["claude_pid"] for a in d["agents"]], [100, 200, 500])
         a100, a200, a500 = self.agent(d, 100), self.agent(d, 200), self.agent(d, 500)
-        # agent 100 owns 101-104, 110-113, 120, 130 (the native host is not a session) and itself
         self.assertEqual(a100["procs"], 11)
         self.assertEqual(a100["cpu"], round(0.5 + 0.1 + 0.2 + 150 + 140 + 1.0 + 270 + 40 + 0.1, 1))
         self.assertEqual(a100["rss_mb"], int((900000 + 3000 + 2000 + 100000 + 4000 + 900000 + 20000 + 2000) / 1024))
-        # the nested session takes its own subtree, not the outer one
         self.assertEqual((a500["procs"], a500["cpu"]), (2, 23.0))
         self.assertEqual((a200["procs"], a200["cpu"]), (2, 32.0))
         self.assertEqual(a100["folder"], "/Users/x/proj")
         self.assertEqual(a100["lane"], "proj")
-        # non-agents: the stranger, not launchd (0 cpu) and not anything that belongs to an agent
         self.assertEqual([o["comm"] for o in d["other"]], ["WindowServer"])
         self.assertEqual(d["logical_cpus"], 10)
         self.assertEqual(d["load"], [9.1, 8.0, 7.5])
@@ -101,8 +94,8 @@ class Attribution(GuardCase):
         a = self.agent(d, 100)
         self.assertEqual(a["gated_cpu"], round(0.1 + 0.2 + 150 + 140, 1))
         self.assertEqual(a["ungated_cpu"], round(a["cpu"] - a["gated_cpu"], 1))
-        self.assertNotIn("clang", [t["comm"] for t in a["top"]])  # in line: not a suggestion
-        cl = [t for t in a["top"] if t["comm"] == "claude"][0]  # the session itself is shown, never offered
+        self.assertNotIn("clang", [t["comm"] for t in a["top"]])
+        cl = [t for t in a["top"] if t["comm"] == "claude"][0]
         self.assertEqual((cl["kind"], cl["gate_rule"]), ("agent-runtime", None))
         d = build(synthetic())
         a = self.agent(d, 100)
@@ -118,11 +111,11 @@ class Attribution(GuardCase):
         self.assertEqual(chrome["pid"], 111)
         py = top["python3"]
         self.assertEqual((py["kind"], py["gate_rule"]), ("browser", "builtin:browser"))
-        mk = [r for r in cg.parse_ps(table(synthetic())) if r["pid"] == 102][0]  # too quiet to make the top 5
-        self.assertEqual(cg.classify_proc(cg.load_door(), mk, []), ("build", "builtin:make"))
+        mk = [r for r in cg.proctable.parse_ps(table(synthetic())) if r["pid"] == 102][0]
+        self.assertEqual(cg.procs.classify_proc(cg.rules.load_door(), mk, []), ("build", "builtin:make"))
         self.assertIsNone(top["ffmpeg"]["gate_rule"])
         cpus = [t["cpu"] for t in self.agent(d, 100)["top"]]
-        self.assertEqual(cpus, sorted(cpus, reverse=True))  # biggest first
+        self.assertEqual(cpus, sorted(cpus, reverse=True))
         self.assertLessEqual(len(self.agent(d, 100)["top"]), 5)
 
     def test_custom_rules_classify_as_custom(self):
@@ -131,20 +124,17 @@ class Attribution(GuardCase):
         top = dict((t["comm"], t) for t in self.agent(d, 100)["top"])
         self.assertEqual((top["ffmpeg"]["kind"], top["ffmpeg"]["gate_rule"]), ("custom", "custom:r-1"))
         self.assertEqual((top["Google Chrome Helper"]["kind"], top["Google Chrome Helper"]["gate_rule"]), ("custom", "custom:r-2"))
-        self.assertEqual(top["python3"]["gate_rule"], "builtin:browser")  # built-in first
+        self.assertEqual(top["python3"]["gate_rule"], "builtin:browser")
 
     def test_gate_rule_is_the_rule_the_door_matched(self):
-        # the door strips `nice -n 5` and matches the program, ffmpeg -> r-2; r-1 matches the raw line but is not what gates it
-        door = cg.load_door()
+        door = cg.rules.load_door()
         rules = [{"id": "r-1", "match": "nice *", "label": ""}, {"id": "r-2", "comm": "ffmpeg", "label": ""}]
         row = {"pid": 9, "name": "ffmpeg", "args": "nice -n 5 ffmpeg -i a b"}
         hit = door.analyze(row["args"], rules)[1][0][1]
         self.assertEqual((hit.kind, hit.rule["id"], hit.gate_rule()), ("custom", "r-2", "custom:r-2"))
-        self.assertEqual(cg.classify_proc(door, row, rules), ("custom", "custom:r-2"))
-        # a program name ps shows differently: the door's own match, never "custom:?"
+        self.assertEqual(cg.procs.classify_proc(door, row, rules), ("custom", "custom:r-2"))
         row = {"pid": 9, "name": "ffmpeg-bin", "args": "nice -n 5 ffmpeg -i a b"}
-        self.assertEqual(cg.classify_proc(door, row, [rules[1]]), ("custom", "custom:r-2"))
-        # a built-in hit carries no rule
+        self.assertEqual(cg.procs.classify_proc(door, row, [rules[1]]), ("custom", "custom:r-2"))
         self.assertEqual(door.analyze("make -j8", rules)[1][0][1].gate_rule(), "builtin:make")
 
     def test_matches_the_schema_and_the_sample(self):
@@ -159,7 +149,7 @@ class Attribution(GuardCase):
         self.assertEqual(set(d["other"][0]), set(sample["other"][0]))
 
     def test_parse_ps_keeps_names_with_spaces_and_survives_junk(self):
-        rows = cg.parse_ps("garbage line\n\n" + table([(7, 1, 1.5, 100, "Google Chrome Helper (Renderer)", CHROME)]) + "\n 9 1 x y")
+        rows = cg.proctable.parse_ps("garbage line\n\n" + table([(7, 1, 1.5, 100, "Google Chrome Helper (Renderer)", CHROME)]) + "\n 9 1 x y")
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]["name"], rows[0]["pid"], rows[0]["cpu"]), ("Google Chrome Helper (Renderer)", 7, 1.5))
         self.assertTrue(rows[0]["args"].startswith("/Applications/Google Chrome.app"))
@@ -201,10 +191,9 @@ class Command(GuardCase):
         self.assertEqual(validate(d, json.load(open(os.path.join(ROOT, "docs", "procs-schema.json")))), [], d)
         a = [x for x in d["agents"] if x["claude_pid"] == 100][0]
         self.assertEqual(a["gated_cpu"], 290.3)
-        self.assertEqual(a["lane"], "proj")  # derive_lane on a real folder
+        self.assertEqual(a["lane"], "proj")
         self.assertEqual(a["folder"], proj)
         self.assertEqual([x["claude_pid"] for x in d["agents"]], [100, 200, 500])
-        # read only: the state file is exactly as enter left it
         self.assertEqual(self.status()["running"][0]["ticket"], "t-1")
 
     def test_custom_rule_shows_in_procs(self):
@@ -230,8 +219,6 @@ class Command(GuardCase):
         self.assertEqual(r.returncode, 0)
 
     def test_a_source_that_cannot_be_read_is_an_error_never_a_half_snapshot(self):
-        # before: an unreadable line showed every admitted job as ungated, bad rules showed no rule, a failed lsof
-        # showed every agent with no folder; each was logged and the half picture sent as the truth
         env = self.fake(synthetic(), {100: self.work})
         for name, text, why in (("state.json", "{not json", "state.json"), ("config.json", '{"rules": "oops"}', "rules is not a list")):
             with open(os.path.join(self.home, name), "w") as f:
@@ -239,7 +226,7 @@ class Command(GuardCase):
             r = self.cli("procs", "--json", env=env)
             self.assertEqual(r.returncode, 0)
             self.assertIn(why, json.loads(r.stdout)["error"])
-            self.assertTrue(os.path.exists(os.path.join(self.home, name)))  # procs never moves files
+            self.assertTrue(os.path.exists(os.path.join(self.home, name)))
             os.rename(os.path.join(self.home, name), os.path.join(self.work, name + ".bad"))
         r = self.cli("procs", "--json", env=dict(env, CPU_GUARD_FAKE_LSOF=os.path.join(self.work, "no-lsof.txt")))
         self.assertIn("no-lsof.txt", json.loads(r.stdout)["error"])
@@ -252,7 +239,7 @@ class Command(GuardCase):
         cli = os.path.join(kit, "bin", "cpu-guard")
         env = dict(os.environ, CPU_GUARD_HOME=self.home, CPU_GUARD_DOOR=os.path.join(ROOT, "hooks", "cpu-guard-door.py"))
         r = subprocess.run([PY, cli, "rule", "ls"], env=env, capture_output=True, text=True)
-        self.assertEqual(r.returncode, 1, r.stdout)  # before: "(no custom rules)", exit 0
+        self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("is not beside the CLI", r.stderr)
 
     def test_unreadable_folders_still_give_agents(self):
@@ -267,14 +254,13 @@ class Command(GuardCase):
         elapsed = time.time() - t0
         self.assertNotIn("error", d)
         self.assertEqual(validate(d, json.load(open(os.path.join(ROOT, "docs", "procs-schema.json")))), [], d)
-        self.assertLess(elapsed, 2.0, "procs took %.2fs" % elapsed)  # the 300 ms target is measured by hand on a quiet Mac
+        self.assertLess(elapsed, 2.0, "procs took %.2fs" % elapsed)
 
 
 VERSIONED = "/Users/x/.local/share/claude/versions/2.1.335"
 
 
 class VersionedBinary(GuardCase):
-    """Claude Code's own binary has its version number as its program name (comm = "2.1.335")."""
 
     def rows(self):
         return [
@@ -291,26 +277,24 @@ class VersionedBinary(GuardCase):
         ]
 
     def test_versioned_binary_is_the_agent_and_gets_its_own_name(self):
-        rows = cg.parse_ps(table(self.rows()))
+        rows = cg.proctable.parse_ps(table(self.rows()))
         by = dict((r["pid"], r) for r in rows)
-        self.assertEqual(by[701]["name"], "claude")          # not "2.1.335"
-        self.assertTrue(cg.is_agent_row(by[701]))
-        self.assertFalse(cg.is_agent_row(by[700]))           # the pty host only launches it
-        self.assertEqual(cg.readable_name("2.1.335", "/opt/tool/2.1.335 --x"), "tool")
-        self.assertEqual(cg.readable_name("Google Chrome Helper", "/Applications/Google Chrome.app/x --y"), "Google Chrome Helper")
-        d = cg.build_procs(rows, {701: "/Users/x/vault/proj"}, [], [], 10, [1.0, 1.0, 1.0], lambda f: os.path.basename(f), cg.load_door())
+        self.assertEqual(by[701]["name"], "claude")
+        self.assertTrue(cg.procs.is_agent_row(by[701]))
+        self.assertFalse(cg.procs.is_agent_row(by[700]))
+        self.assertEqual(cg.proctable.readable_name("2.1.335", "/opt/tool/2.1.335 --x"), "tool")
+        self.assertEqual(cg.proctable.readable_name("Google Chrome Helper", "/Applications/Google Chrome.app/x --y"), "Google Chrome Helper")
+        d = cg.procs.build_procs(rows, {701: "/Users/x/vault/proj"}, [], [], 10, [1.0, 1.0, 1.0], lambda f: os.path.basename(f), cg.rules.load_door())
         self.assertEqual([a["claude_pid"] for a in d["agents"]], [701])
         a = d["agents"][0]
-        self.assertEqual((a["procs"], a["lane"]), (8, "proj"))  # 701..708, not the host
-        self.assertEqual([o["pid"] for o in d["other"]], [700])  # the host is left over, with its 1 %
+        self.assertEqual((a["procs"], a["lane"]), (8, "proj"))
+        self.assertEqual([o["pid"] for o in d["other"]], [700])
         top = dict((t["comm"], t) for t in a["top"])
         self.assertEqual((top["claude"]["kind"], top["claude"]["gate_rule"]), ("agent-runtime", None))
-        # the MCP servers and npm helpers are Claude Code's own: no gate suggestion
         runtime = [t for t in a["top"] if t["kind"] == "agent-runtime"]
-        self.assertGreaterEqual(len(runtime), 2)  # claude and the node MCP servers (the top 5 cuts the rest)
+        self.assertGreaterEqual(len(runtime), 2)
         for t in runtime:
             self.assertIsNone(t["gate_rule"])
-        # real work stays suggestible: render.py is a browser job, node build/server.js is a plain group, ffmpeg is plain
         self.assertEqual((top["python3"]["kind"], top["python3"]["gate_rule"]), ("browser", "builtin:browser"))
         self.assertEqual((top["ffmpeg"]["kind"], top["ffmpeg"]["gate_rule"]), (None, None))
         node_groups = [t for t in a["top"] if t["comm"] == "node" and t["kind"] != "agent-runtime"]
@@ -320,8 +304,8 @@ class VersionedBinary(GuardCase):
 
     def test_a_custom_rule_never_offers_the_runtime(self):
         rules = [{"id": "r-1", "comm": "node", "label": ""}]
-        rows = cg.parse_ps(table(self.rows()))
-        d = cg.build_procs(rows, {701: "/Users/x/p"}, [], rules, 10, [1.0, 1.0, 1.0], lambda f: "p", cg.load_door())
+        rows = cg.proctable.parse_ps(table(self.rows()))
+        d = cg.procs.build_procs(rows, {701: "/Users/x/p"}, [], rules, 10, [1.0, 1.0, 1.0], lambda f: "p", cg.rules.load_door())
         for t in d["agents"][0]["top"]:
             if t["kind"] == "agent-runtime":
                 self.assertIsNone(t["gate_rule"])

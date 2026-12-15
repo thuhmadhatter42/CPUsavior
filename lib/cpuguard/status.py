@@ -1,0 +1,150 @@
+import datetime
+import time
+
+from cpuguard import admission, home, knobs, lanes, log, machine, say, slots, store, usage
+
+
+def inputs():
+    cpu = machine.cpu_reading()
+    memory = machine.memory_reading()
+    with store.locked():
+        config = store.load_config()
+        state = store.load_state()
+        slots.reap(state)
+        now = time.time()
+        idle = admission.smooth_idle(state, cpu, now)
+        state["cpu_idle"] = {"idle": round(idle, 2), "at": now}
+        store.atomic_write(home.path_of("state.json"), state)
+    pool = knobs.pool_size(config)
+    return {"cpu": cpu, "memory": memory, "config": config, "state": state, "now": now, "idle": idle, "pool": pool,
+            "load": machine.load_avg(), "used": usage.job_cores_used(state["running"]),
+            "free": admission.free_cores(config, state, idle, now),
+            "starting": [r["ticket"] for r in admission.ramping(state, now)]}
+
+
+def running_core(ctx, r):
+    config, pool = ctx["config"], ctx["pool"]
+    return {"ticket": r["ticket"], "lane": r["lane"], "who": r["who"], "label": r["label"], "cores": r["cores"],
+            "lane_cores": lanes.lane_cfg(config, r["lane"])["cores"], "asked": r.get("asked"),
+            "cores_changed": not r.get("asked") and lanes.lane_need(config, r["lane"], pool) != r["cores"],
+            "adopted": r.get("adopted", False), "pids": r["pids"], "since": r["since"],
+            "cores_used": ctx["used"][r["ticket"]], "starting": r["ticket"] in ctx["starting"]}
+
+
+def queue_core(ctx, q):
+    w = ctx["why"][q["ticket"]]
+    return {"ticket": q["ticket"], "lane": q["lane"], "who": q["who"], "label": q["label"],
+            "position": ctx["position"][q["ticket"]], "blocked_by": w["blocked_by"], "since": q["since"],
+            "needs": w["needs"], "asked": q.get("asked"), "reason": w["reason"], "behind": w["behind"]}
+
+
+RUNNING_FIELDS = [running_core]
+QUEUE_FIELDS = [queue_core]
+
+
+def machine_part(ctx):
+    return {"version": home.version(), "host": machine.host_name(), "logical_cpus": machine.logical_cpus(), "cpu": ctx["cpu"],
+            "load": [round(x, 2) for x in ctx["load"]], "memory": ctx["memory"]}
+
+
+def pool_part(ctx):
+    config, pool, idle, free = ctx["config"], ctx["pool"], ctx["idle"], ctx["free"]
+    running = ctx["running"]
+    return {"pool": pool, "pool_mode": "set" if knobs.pool_is_set(config) else "auto", "pool_calculated": knobs.auto_pool(config),
+            "reserve": config["reserve"], "load_limit": knobs.busy_limit(config), "load_limit_mode": knobs.load_gate_mode(config),
+            "memory_limit": knobs.memory_gate_mode(config), "start_fraction": knobs.start_fraction(config),
+            "default_cores": lanes.LANE_DEFAULTS["cores"], "cores_in_use": sum(r["cores"] for r in running),
+            "cores_busy": round(admission.busy_cores(idle), 1), "cores_free": round(free, 1), "cpu_idle_smoothed": round(idle, 1),
+            "ceiling": admission.ceiling(config, pool), "ceiling_factor": knobs.ceiling_factor(config),
+            "cores_starting": sum(r["cores"] for r in running if r["starting"]), "ramp_s": admission.RAMP_S}
+
+
+def lanes_part(ctx):
+    config, state = ctx["config"], ctx["state"]
+    names = []
+    for n in list(config["lanes"].keys()) + [r["lane"] for r in state["running"]] + [q["lane"] for q in state["queue"]]:
+        if n not in names:
+            names.append(n)
+    rows = []
+    for n in sorted(names, key=lambda x: x.lower()):
+        lc = lanes.lane_cfg(config, n)
+        rows.append({"name": n, "cores": lc["cores"], "priority": lc["priority"], "door": lc["door"],
+                     "running": len([r for r in state["running"] if r["lane"] == n]),
+                     "waiting": len([q for q in state["queue"] if q["lane"] == n])})
+    return {"lanes": rows}
+
+
+def running_part(ctx):
+    return {"running": ctx["running"]}
+
+
+def queue_part(ctx):
+    return {"queue": ctx["queue"]}
+
+
+STATUS_PARTS = [machine_part, pool_part, lanes_part, running_part, queue_part]
+
+
+def snapshot():
+    ctx = inputs()
+    config, state = ctx["config"], ctx["state"]
+    ctx["running"] = [dict((k, v) for f in RUNNING_FIELDS for k, v in f(ctx, r).items()) for r in sorted(state["running"], key=lambda r: r["seq"])]
+    ctx["why"] = admission.wait_reasons(config, state, ctx["pool"], machine.cpu_busy(ctx["cpu"]), ctx["memory"]["level"], ctx["free"])
+    order = admission.service_order(config, state["queue"])
+    ctx["position"] = dict((q["ticket"], pos) for pos, q in enumerate(order, 1))
+    ctx["queue"] = [dict((k, v) for f in QUEUE_FIELDS for k, v in f(ctx, q).items()) for q in order]
+    out = {}
+    for part in STATUS_PARTS:
+        out.update(part(ctx))
+    return out
+
+
+def _age(iso):
+    try:
+        t = datetime.datetime.fromisoformat(iso)
+        return say.fmt_dur((datetime.datetime.now(t.tzinfo) - t).total_seconds())
+    except Exception:
+        return "?"
+
+
+def render(s):
+    out = []
+    out.append("CPU Savior %s · %s" % (s["version"], s["host"]))
+    held = ("auto: %d calculated, %d reserved for J" % (s["pool_calculated"] + s["reserve"], s["reserve"])) if s["pool_mode"] == "auto" else "set"
+    gate = "off" if s["load_limit"] is None else "waits at %g%% busy, %s" % (s["load_limit"], s["load_limit_mode"])
+    memory_gate = "off" if s["memory_limit"] == "off" else "holds new jobs at %s" % s["memory_limit"]
+    c = s["cpu"]
+    starting = (" and %d starting" % s["cores_starting"]) if s["cores_starting"] else ""
+    out.append("in use %.1f of %d cores, %.1f free after J's %d%s" % (s["cores_busy"], s["logical_cpus"], max(0.0, s["cores_free"]), s["reserve"], starting))
+    out.append("pool %d (%s) · booked %d, ceiling %d (%g x pool) · a job starts with %g of its cores free" % (s["pool"], held, s["cores_in_use"], s["ceiling"], s["ceiling_factor"], s["start_fraction"]))
+    out.append("CPU %.0f%% user, %.0f%% system, %.0f%% idle · load %s · load gate %s" % (
+        c["user"], c["system"], c["idle"], " ".join("%.1f" % x for x in s["load"]), gate))
+    out.append("memory pressure %s (level %d) · memory gate %s" % (s["memory"]["pressure"], s["memory"]["level"], memory_gate))
+    out.append("")
+    out.append("Lanes")
+    if not s["lanes"]:
+        out.append("  (none yet)")
+    for l in s["lanes"]:
+        out.append("  %-18s %2d cores  %-6s  door %-6s  %d running  %d waiting" % (l["name"], l["cores"], l["priority"], l["door"], l["running"], l["waiting"]))
+    out.append("")
+    out.append("Running")
+    if not s["running"]:
+        out.append("  (nothing)")
+    for r in s["running"]:
+        note = (" (next run %d)" % r["lane_cores"]) if r["cores_changed"] else ""
+        using = "using ?" if r["cores_used"] is None else "using %.1f" % r["cores_used"]
+        if r["starting"]:
+            using += ", starting"
+        out.append("  %s  %-14s %d cores%s (%s)  %s  %s  for %s" % (r["ticket"], r["lane"], r["cores"], note, using, r["who"] or ("adopted" if r["adopted"] else "-"),
+                                                                r["label"] or "-", _age(r["since"])))
+    out.append("")
+    out.append("Line")
+    if not s["queue"]:
+        out.append("  (empty)")
+    for q in s["queue"]:
+        out.append("  %d. %s  %-14s %s  %s  waiting %s (%s)" % (q["position"], q["ticket"], q["lane"], q["who"] or "-", q["label"] or "-", _age(q["since"]), q["reason"]))
+    out.append("")
+    a, b = log.log_paths()
+    out.append("Logs: %s" % a)
+    out.append("      %s" % b)
+    return "\n".join(out) + "\n"

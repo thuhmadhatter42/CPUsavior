@@ -131,8 +131,8 @@ must not retry.
   t-1097 thekitchen); 1.6 free now. t-1098, lane Artemis. You're in line; don't retry.` again whenever the place or
   the reason changes, and `CPU Savior: you're in — t-1098, lane Artemis, 4 cores, waited 3m10s.` The door's deny
   text says the same in the future tense (`you'll be #3 ...`).
-- **New code reaches waiting jobs (0.1.9)**: a waiting `enter` / `run` checks its own script file (mtime, size) every
-  poll. When it has changed and stayed the same for one more poll, and the new file answers `--supports-resume` with
+- **New code reaches waiting jobs (0.1.9)**: a waiting `enter` / `run` checks the code stamp every poll: the entry file
+  and every `.py` of the installed package (the release `current` names, or `lib/cpuguard`), by mtime and size. When it has changed and stayed the same for one more poll, and the new file answers `--supports-resume` with
   `resume 1` (so a rollback to code without resume, or a file that does not run, never gets the ticket), the waiter logs
   `code changed: waiter t-N pid P re-execs the new code, same ticket` and `exec`s it with a hidden
   `--resume-ticket t-N`: same pid, same ticket, same place in line (`resumed t-N ...` in the log). A new file
@@ -155,31 +155,42 @@ must not retry.
 
 ## Session map and signal path
 
-Signal path: Bash call -> door `analyze` (tokenize -> `classify`, `shell_c_text` for `sh -c`) -> deny with
-`enter` -> `acquire` (queue -> each poll: one `cpu_reading`, `gate_memory` only when the memory gate is on -> under the lock
-`smooth_idle` -> `free_cores` -> `pick_head` / `blocked_by` (ceiling, free, load, memory) -> `paced` -> admit, `running_entry`;
-else `line_place` -> `place_text` to stderr) ->
-exports + trap -> build -> `leave` / `reap` (`live_pids`). By hand: `adopt` -> `running_entry` (adopted).
-Views: `status` -> `snapshot` (`cpu_reading`, `memory_reading`, `reap`, `smooth_idle`, `free_cores`, `wait_reasons`; after the
-lock `job_cores_used` reads `ps` once for each running job's real use) -> JSON / text.
+`bin/cpu-guard` is the entry: it finds the `cpuguard` package (installed: the release named by `~/.claude/scripts/cpu-guard-lib/current`;
+repo and app kit: `../lib/cpuguard`), registers itself and its `__version__` with `home.set_entry`, and calls `main.main`. Every module
+below is `lib/cpuguard/<file>`; modules call each other as `module.fn()`, never `from module import fn`, so a test patches one place.
+
+Signal path: Bash call -> door `analyze` (tokenize -> `classify`, `shell_c_text` for `sh -c`) -> deny with `enter` (the door reads the
+line through `admission.preview`) -> `cmd/enter` or `cmd/run` -> `slots.acquire` (queue -> each poll: one `machine.cpu_reading`,
+`knobs.gate_memory` only when the memory gate is on -> under the lock `admission.decide` = `view` (`smooth_idle`, `free_cores`, `ceiling`,
+`booked`) -> `line_head` / `blocked_by` (ceiling, free, load, memory) -> `paced` -> admit, `running_entry`; else `line_place` ->
+`say.place_text` to stderr) -> exports + trap (`cmd/run`: `execute_local`) -> build -> `leave` / `reap` (`proctable.live_pids`).
+By hand: `cmd/adopt` -> `slots.running_entry` (adopted). Views: `cmd/status` -> `status.snapshot` (`STATUS_PARTS` over one `inputs`:
+`machine.cpu_reading`, `memory_reading`, `slots.reap`, `smooth_idle`, `free_cores`, `wait_reasons`; `usage.job_cores_used` reads `ps` once
+for each running job's real use) -> JSON / `status.render`. `status`, `procs`, `store` and the schemas in `docs/` are frozen first
+for later lanes: fields not sent yet are `x-pending` in the schemas and optional in `store`.
 
 | group | file | block | one job |
 |---|---|---|---|
-| config | bin/cpu-guard | `_check_config`, `load_config` (`RETIRED_CONFIG`) | check config.json; drop retired keys once, logged |
-| pool | bin/cpu-guard | `calculated_pool`, `auto_pool`, `pool_size` | cores the guard hands out (calculated - reserve, or set) |
-| gate | bin/cpu-guard | `load_gate_mode`, `busy_limit` | the optional load gate: off / auto / set, the busy % it waits under |
-| gate | bin/cpu-guard | `memory_gate_mode`, `memory_holds`, `gate_memory` | the memory gate: off / warn / critical, whether a pressure level holds the head |
-| meter | bin/cpu-guard | `libsystem`, `cpu_ticks`, `cpu_reading`, `cpu_busy` | the one CPU reading (host_statistics, 0.25 s window); the one libSystem handle |
-| meter | bin/cpu-guard | `memory_reading` | the one memory reading (`kern.memorystatus_vm_pressure_level` via `sysctlbyname`): level and name |
-| cores | bin/cpu-guard | `smooth_idle`, `idle_cores`, `busy_cores`, `ramping`, `free_cores`, `ceiling`, `booked`, `paced` | the real-use numbers admission reads: smoothed idle, starting charge, J's reserve, ceiling, one admit per tick |
-| admission | bin/cpu-guard | `blocked_by`, `line_head`, `pick_head`, `n_cores`, `wait_text`, `wait_reasons`, `line_place`, `place_text` | who goes in next, why the rest wait, and where a job stands (the one message) |
-| liveness | bin/cpu-guard | `libproc`, `live_pids`, `reap` | which recorded pids are alive (libproc, in-process; zombie = dead); drop dead holders |
-| lanes | bin/cpu-guard | `ensure_lane`, `lane_cfg`, `lane_need`, `job_need` | a lane's settings; create it with defaults; a job's size (asked, else the lane's) |
-| slots | bin/cpu-guard | `acquire`, `running_entry`, `drop_ticket`, `tell` | wait in line, admit, release; stderr that cannot end the wait |
-| reload | bin/cpu-guard | `code_stamp`, `reexec`, `resume_argv` (`_ARGV`, `--resume-ticket`) | a waiter moves onto newly installed code with its ticket and place |
-| admin | bin/cpu-guard | `cmd_lane`, `cmd_pool`, `cmd_adopt` | lane set (records changes to a running lane), pool / reserve / load gate / memory gate, adopt |
-| view | bin/cpu-guard | `snapshot`, `job_cores_used`, `cmd_status` | status JSON (cpu, reserve, real use per job and for the Mac) and text |
-| door | hooks/cpu-guard-door.py | `classify`, `shell_c_text`, `build_edits`, `line_now` | gate heavy commands (also inside `sh -c`); the deny text |
+| entry | bin/cpu-guard | `locate`, `attach`, `__version__` | find the package (release pointer or repo layout), load it, hand it the entry path and version |
+| errors | errors.py | `GuardError`, `Corrupt`, `Interrupted` | the three ways the guard stops |
+| paths | home.py | `guard_home`, `path_of`, `set_entry`, `entry_path`, `version`, `locate` | the data folder; where the entry is and which package it loaded |
+| log | log.py | `get_log`, `info`, `error`, `log_paths` | the house log (houselog beside the package), or stderr with the cause |
+| files | store.py | `locked`, `atomic_write`, `default_config`, `default_state`, `_check_config`, `_check_state`, `load_config`, `load_state` | lock, atomic write, check, self-heal; every 0.2.0 field is checked when present and defaulted when absent |
+| machine | machine.py | `sysctl_int`, `logical_cpus`, `ram_gb`, `cpu_ticks`, `cpu_reading`, `cpu_busy`, `memory_reading`, `load_avg`, `host_name` | the one CPU reading (host_statistics, 0.25 s window), the one memory reading, the one libSystem handle |
+| knobs | knobs.py | `pool_size`, `auto_pool`, `busy_limit`, `memory_holds`, `gate_memory`, `start_fraction`, `ceiling_factor` | pool, reserve, load gate, memory gate, start fraction, ceiling: the settings admission reads |
+| lanes | lanes.py | `lane_cfg`, `lane_option`, `ensure_lane`, `lane_need`, `derive_lane`, `resolve_lane`, `clean_label` | a lane's settings and optional fields; the lane of a folder; a job's size from its lane |
+| admission | admission.py | `need`, `view`, `View`, `decide`, `preview`, `blocked_by`, `line_head`, `pick_head`, `wait_reasons`, `line_place`, `smooth_idle`, `free_cores`, `ceiling`, `booked`, `paced` | who goes in next, why the rest wait, where a job stands |
+| words | say.py | `n_cores`, `wait_text`, `place_text`, `fmt_dur`, `now_iso`, `tell` | every sentence people read: the one message, durations, stderr that cannot end the wait |
+| processes | proctable.py | `libproc`, `live_pids`, `default_holder`, `parse_ps`, `read_ps`, `read_cwds`, `held_tree` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers |
+| use | usage.py | `job_cores_used` | the cores each running job really uses |
+| reload | reload.py | `code_stamp`, `module_files`, `reexec`, `resume_argv`, `remember_argv` | a waiter moves onto newly installed code (entry, release pointer or any module file) with its ticket and place |
+| slots | slots.py | `acquire`, `running_entry`, `drop_ticket`, `reap`, `caps_env`, `install_signal_raiser` | wait in line, admit, release, clear dead holders |
+| view | status.py | `snapshot`, `STATUS_PARTS`, `RUNNING_FIELDS`, `QUEUE_FIELDS`, `render` | status JSON (cpu, reserve, real use per job and for the Mac) and text |
+| agents | procs.py | `build_procs`, `collect_procs`, `classify_proc`, `is_agent_row`, `is_runtime_row` | every process linked to the agent that started it |
+| rules | rules.py | `load_door`, `config_rules`, `door_path` | the door's classifier, loaded once; the custom rules |
+| commands | cmd/*.py | `add`, `run` in `enter`, `leave`, `run`, `status`, `lane`, `pool`, `adopt`, `procs`, `rule` | one command each: its parser and its run; `cmd/jobargs`, `cmd/argtypes` hold the shared flags and types |
+| routing | main.py | `COMMANDS`, `build_parser`, `main` | args -> command; imports every module so one process never mixes two versions |
+| door | hooks/cpu-guard-door.py | `classify`, `shell_c_text`, `build_edits` | gate heavy commands (also inside `sh -c`); the deny text |
 
 ## CLI
 
@@ -229,7 +240,10 @@ once every 5 minutes): custom rules are off, the built-in list still gates (the 
 it cannot read). The CLI treats a `rules` that is not a list as a corrupt file (below); a malformed entry
 is skipped by `rule ls` and never answers for `rule add`.
 
-- `status --json` is frozen in `docs/status-schema.json` (sample: `docs/status-sample.json`).
+- `status --json` is frozen in `docs/status-schema.json` (sample: `docs/status-sample.json`). The 0.2.0 fields (RAM, backfill, keepers,
+  linked Macs, renice) are in the same schema marked `x-pending` (optional, not sent yet; the lane that sends one deletes its marker);
+  their sample is `docs/status-sample-next.json`. `procs --json` schema 2 is `docs/procs-schema.json` (pending fields marked the same way,
+  sample `docs/procs-sample-2.json`). The app builds against these files.
   The menu-bar app reads it and `procs --json` and runs only `lane set`, `pool set`, `pool auto` and `rule add`.
 - Nested call with `CPU_GUARD_HELD=1` goes straight through (no second slot).
 - `enter` fails open: any internal error prints nothing to stdout, logs it, exits 0, and the job runs
@@ -283,10 +297,14 @@ sh uninstall.sh    # removes the entry, Trashes the files, keeps ~/.cpu-guard (-
 ~/.claude/scripts/sync-claude-setup.sh   # carries it to account #2 and Sofia
 ```
 
-Installed layout: `~/.claude/scripts/cpu-guard`, `~/.claude/scripts/cpu-guard-lib/houselog.py`,
-`~/.claude/hooks/cpu-guard-door` (sh launcher) + `cpu-guard-door.py`. Edit in this repo, never the
-installed copies. The pieces find each other by layout, no env override: the CLI loads the door from
-`../hooks/cpu-guard-door.py` and `houselog.py` from `cpu-guard-lib/` (installed) or `../lib/` (repo, app kit);
+Installed layout: `~/.claude/scripts/cpu-guard` (the entry), `~/.claude/scripts/cpu-guard-lib/houselog.py`,
+`~/.claude/scripts/cpu-guard-lib/cpuguard-<VERSION>-<hash>/` (the package, one folder per release),
+`~/.claude/scripts/cpu-guard-lib/current` (one line naming the release in use), `~/.claude/hooks/cpu-guard-door` (sh launcher) + `cpu-guard-door.py`.
+`install.sh` copies the package into a new release folder, swaps `current` with a temp file and a rename, replaces the entry last,
+keeps the previous release and Trashes older ones. `current` is a plain file, not a symlink, because `sync-claude-setup.sh` copies with
+`rsync -ric`, which skips symlinks. Edit in this repo, never the installed copies. The pieces find each other by layout, no env override:
+the entry loads the package from the release `current` names (installed) or `../lib/cpuguard` (repo, app kit); the CLI loads the door from
+`../hooks/cpu-guard-door.py` and `houselog.py` from the folder that holds the package (`cpu-guard-lib/` installed, `../lib/` repo and app kit);
 the door loads the CLI from `../scripts/cpu-guard` (installed) or `../bin/cpu-guard` (repo, app kit).
 `uninstall.sh` needs `python3` like `install.sh`; without it, it changes nothing. Env for tests: `CPU_GUARD_CLAUDE_DIR`, `CPU_GUARD_SETTINGS`, `CPU_GUARD_HOME`,
 `CPU_GUARD_TRASH`.

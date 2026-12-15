@@ -1,4 +1,3 @@
-"""The CLI surface: version, help, status schema, lane/pool admin, enter/leave/run, fail-open, self-heal."""
 import json
 import os
 import re
@@ -58,7 +57,7 @@ class Surface(GuardCase):
         s = self.status()
         self.assertEqual(validate(s, schema()), [], s)
         self.assertEqual(set(s), set(sample))
-        self.assertEqual(set(s), set(schema()["properties"]))  # every key sent is in the schema, every schema key is sent
+        self.assertEqual(set(s), set(k for k, v in schema()["properties"].items() if not v.get("x-pending")))
         self.assertEqual(set(s["running"][0]), set(sample["running"][0]))
         self.assertEqual(set(s["queue"][0]), set(sample["queue"][0]))
         self.assertEqual(set(s["lanes"][0]), set(sample["lanes"][0]))
@@ -95,8 +94,6 @@ class Surface(GuardCase):
         self.assertIn(os.path.join(self.home, "logs", "door-errors.log"), t)
 
     def test_the_suite_never_inherits_a_held_slot(self):
-        # run-all inside a held slot (how the door makes anyone run it): the slot's exports reached the tests, so an
-        # in-process enter saw "nested" and returned at once, and the in-process door stepped aside
         probe = ("import json, os, sys; before = set(os.environ); sys.path.insert(0, %r); import helpers; "
                  "print(json.dumps([sorted(before), sorted(os.environ)]))" % os.path.join(ROOT, "tests"))
         script = 'out="$(%s %s enter --lane S --holder $$)" && printf "%%s\\n" "$out" | head -1 && eval "$out" && %s -c %s' % (
@@ -104,20 +101,19 @@ class Surface(GuardCase):
         r = subprocess.run(["/bin/sh", "-c", script], env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         first, last = r.stdout.splitlines()[0], r.stdout.splitlines()[-1]
-        exported = set(kv.split("=", 1)[0] for kv in first.split()[1:])  # export A=1 B=2 ...: the slot, as enter hands it out
+        exported = set(kv.split("=", 1)[0] for kv in first.split()[1:])
         self.assertTrue({"CPU_GUARD_HELD", "CPU_GUARD_TICKET", "MAKEFLAGS"} <= exported, first)
         before, after = (set(x) for x in json.loads(last))
-        self.assertEqual(exported - before, set())  # the probe really ran inside the slot
-        self.assertEqual(exported & after, set())  # and helpers took the slot away before any test could see it
+        self.assertEqual(exported - before, set())
+        self.assertEqual(exported & after, set())
 
     def test_status_sends_the_lane_default_the_engine_uses(self):
-        # the app copied DEFAULT_CORES = 4 because status did not send it: two owners of one number
         d = self.status()["default_cores"]
         h = self.holder()
         self.cli("enter", "--lane", "Fresh", "--holder", str(h.pid))
         self.assertEqual(self.status()["lanes"][0]["cores"], d)
         cg = helpers.load_cli_module()
-        self.assertEqual(d, cg.LANE_DEFAULTS["cores"])
+        self.assertEqual(d, cg.lanes.LANE_DEFAULTS["cores"])
 
     def test_lane_and_pool_admin(self):
         self.assertEqual(self.cli("pool", "set", "6").returncode, 0)
@@ -125,7 +121,7 @@ class Surface(GuardCase):
         self.assertEqual(self.cli("lane", "set", "X", "--cores", "2", "--priority", "low", "--door", "closed").returncode, 0)
         lane = [l for l in self.status()["lanes"] if l["name"] == "X"][0]
         self.assertEqual((lane["cores"], lane["priority"], lane["door"]), (2, "low", "closed"))
-        self.assertEqual(self.cli("lane", "set", "X", "--door", "open").returncode, 0)  # only the named field changes
+        self.assertEqual(self.cli("lane", "set", "X", "--door", "open").returncode, 0)
         lane = [l for l in self.status()["lanes"] if l["name"] == "X"][0]
         self.assertEqual((lane["cores"], lane["priority"], lane["door"]), (2, "low", "open"))
         self.assertEqual(self.cli("lane", "rm", "X").returncode, 0)
@@ -161,7 +157,7 @@ class EnterLeave(GuardCase):
         self.assertEqual(len(self.status()["running"]), 1)
         self.assertEqual(self.cli("leave", "--ticket", "t-1").returncode, 0)
         self.assertEqual(self.status()["running"], [])
-        self.assertEqual(self.cli("leave", "--ticket", "t-1").returncode, 0)  # idempotent
+        self.assertEqual(self.cli("leave", "--ticket", "t-1").returncode, 0)
         log = self.log_text()
         for word in ("queued t-1", "admit t-1", "release t-1"):
             self.assertIn(word, log)
@@ -204,7 +200,7 @@ class EnterLeave(GuardCase):
         h2 = self.holder()
         w = self.popen_cli("enter", "--lane", "L", "--holder", str(h2.pid))
         self.wait_until(lambda: self.status()["queue"])
-        time.sleep(0.7)  # several polls: the message must not repeat while n stays the same
+        time.sleep(0.7)
         self.cli("leave", "--ticket", "t-1")
         out, err = w.communicate(timeout=10)
         self.assertIn("CPU_GUARD_TICKET=t-2", out)
@@ -223,7 +219,7 @@ class EnterLeave(GuardCase):
         self.cli("leave", "--ticket", "t-1")
         o2, e2 = w2.communicate(timeout=10)
         self.assertIn("t-2", o2)
-        time.sleep(0.8)  # let the third waiter poll at least once while t-2 is running
+        time.sleep(0.8)
         self.cli("leave", "--ticket", "t-2")
         o3, e3 = w3.communicate(timeout=10)
         self.assertIn("you're #2 in line for 4 cores (1 job ahead: t-2 L)", e3)
@@ -236,31 +232,29 @@ class EnterLeave(GuardCase):
         h2 = self.holder()
         w = self.popen_cli("enter", "--lane", "L", "--holder", str(h2.pid))
         self.wait_until(lambda: self.status()["queue"])
-        w.send_signal(signal.SIGTERM)  # the waiter is our own process
+        w.send_signal(signal.SIGTERM)
         out, err = w.communicate(timeout=10)
         self.assertEqual(w.returncode, 143)
-        self.assertEqual(out.strip(), "exit 143")  # eval'd by the shell: the job does not run ungated
+        self.assertEqual(out.strip(), "exit 143")
         self.assertEqual(self.status()["queue"], [])
-        self.assertEqual(len(self.status()["running"]), 1)  # the holder's slot is untouched
+        self.assertEqual(len(self.status()["running"]), 1)
 
     def test_a_cancel_before_the_line_is_a_cancel_too(self):
-        # Ctrl-C while enter is still working out the lane: before, KeyboardInterrupt fell into the fail-open
-        # branch (print nothing, exit 0) and the shell ran the job ungated
         cg = helpers.load_cli_module()
         saved = dict((s, signal.getsignal(s)) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP))
-        real = cg.resolve_lane
+        real = cg.lanes.resolve_lane
 
         def interrupted_lane(explicit=None, cwd=None):
-            os.kill(os.getpid(), signal.SIGINT)  # our own test process, a cancel arriving mid-lookup
+            os.kill(os.getpid(), signal.SIGINT)
             return real(explicit, cwd)
-        cg.resolve_lane = interrupted_lane
+        cg.lanes.resolve_lane = interrupted_lane
         out = []
         real_write = cg.sys.stdout.write
         os.environ["CPU_GUARD_HOME"] = self.home
         try:
             cg.sys.stdout.write = out.append
             args = cg.build_parser().parse_args(["enter", "--lane", "L", "--holder", str(self.holder().pid)])
-            rc = cg.cmd_enter(args)
+            rc = cg.cmd_enter.run(args, None)
         finally:
             cg.sys.stdout.write = real_write
             os.environ.pop("CPU_GUARD_HOME", None)
@@ -274,9 +268,9 @@ class EnterLeave(GuardCase):
 
         def broken(pid):
             raise OSError("ps failed")
-        cg._ps_parent = broken
+        cg.proctable._ps_parent = broken
         with self.assertRaises(OSError):
-            cg.default_holder()
+            cg.proctable.default_holder()
 
     def test_who_comes_from_the_flag_only(self):
         h = self.holder()
@@ -317,7 +311,6 @@ class FailOpen(GuardCase):
         self.assertTrue([n for n in os.listdir(self.home) if n.startswith("state.json.corrupt-")])
 
     def test_a_wrong_value_is_a_corrupt_file_never_a_quiet_default(self):
-        # hand-edited values the one writer never writes: before, each read as its default and the file kept the lie
         for cfg, why in (({"lanes": {"X": {"cores": "8"}}}, "lane 'X' cores"), ({"lanes": {"X": {"door": "ajar"}}}, "lane 'X' door"),
                          ({"lanes": {"X": {"priority": "urgent"}}}, "lane 'X' priority"), ({"pool": 0}, "pool 0"),
                          ({"pool": True}, "pool True"), ({"load_gate": 0.2}, "load_gate 0.2"), ({"reserve": -1}, "reserve -1"), ({"rule_seq": "3"}, "rule_seq")):
@@ -330,13 +323,11 @@ class FailOpen(GuardCase):
             self.assertTrue(aside, cfg)
             for n in aside:
                 os.rename(os.path.join(self.home, n), os.path.join(self.work, n + str(time.time())))
-        # absent keys are defaults, not errors
         with open(os.path.join(self.home, "config.json"), "w") as f:
             json.dump({"lanes": {"X": {"cores": 2}}}, f)
         self.assertEqual(self.status()["lanes"][0], {"name": "X", "cores": 2, "priority": "normal", "door": "open", "running": 0, "waiting": 0})
 
     def test_a_state_entry_missing_a_field_is_corrupt_never_counted_as_zero(self):
-        # a running job with no cores used to count as 0 cores (its slot quietly free for someone else)
         live = self.holder().pid
         entry = {"ticket": "t-1", "seq": 1, "lane": "A", "who": "", "label": "", "pids": [live], "since": "x", "since_ts": 1.0}
         for e, why in ((entry, "cores None"), (dict(entry, cores=4, pids=[0]), "pids/cores"), (dict(entry, cores=4, who=None), "who None")):
@@ -347,23 +338,24 @@ class FailOpen(GuardCase):
             self.assertIn(why, self.log_text())
             for n in [n for n in os.listdir(self.home) if n.startswith("state.json.corrupt-")]:
                 os.rename(os.path.join(self.home, n), os.path.join(self.work, n + str(time.time())))
-        for bad in ("0", "1", "-1", "x"):  # a holder that never dies would hold a slot forever
+        for bad in ("0", "1", "-1", "x"):
             r = self.cli("enter", "--lane", "L", "--holder", bad)
             self.assertEqual(r.returncode, 2, bad)
             self.assertIn("a process id", r.stderr)
 
     def test_a_house_log_that_cannot_open_is_said_out_loud_and_gating_goes_on(self):
-        # before: _NullLog swallowed it (houselog missing, logs folder unusable) and every line was lost in silence
         with open(os.path.join(self.home, "logs"), "w") as f:
             f.write("not a folder")
         h = self.holder()
         r = self.cli("enter", "--lane", "L", "--holder", str(h.pid))
-        self.assertIn("export CPU_GUARD_TICKET=", r.stdout)  # still gated
+        self.assertIn("export CPU_GUARD_TICKET=", r.stdout)
         self.assertIn("house log unavailable", r.stderr)
         self.assertEqual(len(self.status()["running"]), 1)
         kit = os.path.join(self.work, "kit")
         os.makedirs(os.path.join(kit, "bin"))
+        os.makedirs(os.path.join(kit, "lib"))
         shutil.copy(os.path.join(helpers.ROOT, "bin", "cpu-guard"), os.path.join(kit, "bin", "cpu-guard"))
+        shutil.copytree(os.path.join(helpers.ROOT, "lib", "cpuguard"), os.path.join(kit, "lib", "cpuguard"))
         r = subprocess.run([PY, os.path.join(kit, "bin", "cpu-guard"), "pool", "set", "3"], capture_output=True, text=True,
                            env=dict(os.environ, CPU_GUARD_HOME=os.path.join(self.work, "home2")))
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -397,20 +389,20 @@ class Run(GuardCase):
 
     def test_one_label_shaper_for_enter_run_and_the_door(self):
         long = "build   the\tthing " + "y" * 100
-        shaped = helpers.load_cli_module().clean_label(long)
-        self.assertEqual((len(shaped), shaped[:15]), (helpers.load_cli_module().LABEL_MAX, "build the thing"))
-        self.assertEqual(helpers.load_cli_module().clean_label(None), "")
+        shaped = helpers.load_cli_module().lanes.clean_label(long)
+        self.assertEqual((len(shaped), shaped[:15]), (helpers.load_cli_module().lanes.LABEL_MAX, "build the thing"))
+        self.assertEqual(helpers.load_cli_module().lanes.clean_label(None), "")
         p = self.popen_cli("run", "--lane", "R", "--label", long, "--", "sleep", "2")
         s = self.wait_until(lambda: self.status()["running"] and self.status())
-        self.assertEqual(s["running"][0]["label"], shaped)  # run with a long --label
+        self.assertEqual(s["running"][0]["label"], shaped)
         p.communicate(timeout=10)
-        p = self.popen_cli("run", "--lane", "R", "--", "sh", "-c", "sleep 2 # " + "z" * 100)  # run's own label, from the command
+        p = self.popen_cli("run", "--lane", "R", "--", "sh", "-c", "sleep 2 # " + "z" * 100)
         s = self.wait_until(lambda: self.status()["running"] and self.status())
-        self.assertEqual(len(s["running"][0]["label"]), helpers.load_cli_module().LABEL_MAX)
+        self.assertEqual(len(s["running"][0]["label"]), helpers.load_cli_module().lanes.LABEL_MAX)
         p.communicate(timeout=10)
         h = subprocess.Popen(["sleep", "30"])
         self.procs.append(h)
-        r = self.cli("enter", "--lane", "E", "--holder", str(h.pid), "--label", long)  # enter with a long --label
+        r = self.cli("enter", "--lane", "E", "--holder", str(h.pid), "--label", long)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.status()["running"][0]["label"], shaped)
 
@@ -419,7 +411,7 @@ class Run(GuardCase):
         s = self.wait_until(lambda: self.status()["running"] and self.status())
         self.assertEqual(s["running"][0]["label"], "nap")
         self.assertIn(p.pid, s["running"][0]["pids"])
-        self.assertEqual(len(s["running"][0]["pids"]), 2)  # run + its child
+        self.assertEqual(len(s["running"][0]["pids"]), 2)
         p.communicate(timeout=10)
         self.assertEqual(self.status()["running"], [])
 

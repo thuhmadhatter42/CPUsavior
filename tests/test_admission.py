@@ -28,73 +28,73 @@ def state(running=(), queue=()):
 
 class Admission(unittest.TestCase):
     def head(self, config, st):
-        h = cg.pick_head(config, st, cg.pool_size(config))
+        h = cg.admission.pick_head(config, st, cg.knobs.pool_size(config))
         return h["ticket"] if h else None
 
     def test_priority_beats_arrival(self):
         c = cfg(A={"priority": "low"}, B={"priority": "normal"}, C={"priority": "high"})
         st = state(queue=[job("a", "A", 1), job("b", "B", 2), job("c", "C", 3)])
         self.assertEqual(self.head(c, st), "c")
-        self.assertEqual([e["ticket"] for e in cg.service_order(c, st["queue"])], ["c", "b", "a"])
+        self.assertEqual([e["ticket"] for e in cg.admission.service_order(c, st["queue"])], ["c", "b", "a"])
 
     def test_fifo_within_a_priority(self):
         c = cfg(A={}, B={}, C={})
         st = state(queue=[job("late", "A", 5), job("early", "B", 2), job("mid", "C", 3)])
-        self.assertEqual([e["ticket"] for e in cg.service_order(c, st["queue"])], ["early", "mid", "late"])
+        self.assertEqual([e["ticket"] for e in cg.admission.service_order(c, st["queue"])], ["early", "mid", "late"])
         self.assertEqual(self.head(c, st), "early")
 
     def test_two_jobs_from_one_lane_run_together_when_cpu_is_free(self):
         c = cfg(A={}, B={})
         st = state(running=[run("r", "A", 4)], queue=[job("a2", "A", 1), job("b1", "B", 2)])
-        self.assertEqual(cg.pick_head(c, st, 8, free=6.0)["ticket"], "a2")
-        self.assertIsNone(cg.pick_head(c, st, 8, free=1.9))
-        self.assertEqual(cg.blocked_by(c, st, st["queue"][0], 8, free=1.9), "cores")
+        self.assertEqual(cg.admission.pick_head(c, st, 8, free=6.0)["ticket"], "a2")
+        self.assertIsNone(cg.admission.pick_head(c, st, 8, free=1.9))
+        self.assertEqual(cg.admission.blocked_by(c, st, st["queue"][0], 8, free=1.9), "cores")
 
     def test_no_jump_ahead(self):
         c = cfg(pool=8, E={"cores": 6}, F={"cores": 2}, R={"cores": 4})
         st = state(running=[run("r", "R", 4)], queue=[job("e", "E", 1), job("f", "F", 2)])
-        self.assertIsNone(cg.pick_head(c, st, 8, free=2.9))
-        self.assertEqual(cg.blocked_by(c, st, st["queue"][1], 8, free=2.9), None)
-        self.assertEqual(cg.wait_reasons(c, st, 8, free=2.9)["f"]["reason"], "behind E (e, #1)")
+        self.assertIsNone(cg.admission.pick_head(c, st, 8, free=2.9))
+        self.assertEqual(cg.admission.blocked_by(c, st, st["queue"][1], 8, free=2.9), None)
+        self.assertEqual(cg.admission.wait_reasons(c, st, 8, free=2.9)["f"]["reason"], "behind E (e, #1)")
         st = state(queue=[job("e", "E", 1), job("f", "F", 2)])
         self.assertEqual(self.head(c, st), "e")
 
     def test_nothing_running_the_head_goes_in_on_a_busy_mac(self):
         c = cfg(pool=8, A={"cores": 8})
         st = state(queue=[job("a", "A", 1)])
-        self.assertEqual(cg.pick_head(c, st, 8, busy=99.0, free=-2.0)["ticket"], "a")
+        self.assertEqual(cg.admission.pick_head(c, st, 8, busy=99.0, free=-2.0)["ticket"], "a")
 
     def test_the_ceiling_holds_the_head_whatever_the_cpu(self):
         c = cfg(pool=8, A={"cores": 4})
-        self.assertEqual(cg.ceiling(c, 8), 16)
-        self.assertEqual(cg.CEILING_FACTOR_DEFAULT, 2.0)
-        self.assertEqual(cg.ceiling(dict(c, ceiling_factor=1.25), 8), 10)
+        self.assertEqual(cg.admission.ceiling(c, 8), 16)
+        self.assertEqual(cg.knobs.CEILING_FACTOR_DEFAULT, 2.0)
+        self.assertEqual(cg.admission.ceiling(dict(c, ceiling_factor=1.25), 8), 10)
         st = state(running=[run("r%d" % i, "A", 4) for i in range(3)], queue=[job("a", "A", 1), job("b", "A", 2, asked=2)])
-        self.assertEqual(cg.blocked_by(c, st, st["queue"][0], 8, free=8.0), None)
+        self.assertEqual(cg.admission.blocked_by(c, st, st["queue"][0], 8, free=8.0), None)
         st = state(running=[run("r%d" % i, "A", 4) for i in range(3)] + [run("r3", "A", 2)], queue=[job("a", "A", 1), job("b", "A", 2, asked=2)])
-        self.assertEqual(cg.blocked_by(c, st, st["queue"][0], 8, free=8.0), "ceiling")
-        w = cg.wait_reasons(c, st, 8, free=8.0)
+        self.assertEqual(cg.admission.blocked_by(c, st, st["queue"][0], 8, free=8.0), "ceiling")
+        w = cg.admission.wait_reasons(c, st, 8, free=8.0)
         self.assertEqual((w["a"]["blocked_by"], w["a"]["reason"]), ("cores", "ceiling reached, needs 4 cores"))
-        self.assertIsNone(cg.blocked_by(c, st, st["queue"][1], 8, free=8.0))
-        self.assertIsNone(cg.pick_head(c, st, 8, free=8.0))
+        self.assertIsNone(cg.admission.blocked_by(c, st, st["queue"][1], 8, free=8.0))
+        self.assertIsNone(cg.admission.pick_head(c, st, 8, free=8.0))
 
     def test_a_job_asks_for_its_own_cores(self):
         c = cfg(pool=8, A={"cores": 4})
-        self.assertEqual(cg.job_need(c, job("a", "A", 1), 8), 4)
-        self.assertEqual(cg.job_need(c, job("a", "A", 1, asked=2), 8), 2)
-        self.assertEqual(cg.job_need(c, job("a", "A", 1, asked=12), 8), 8)
+        self.assertEqual(cg.admission.need(c, job("a", "A", 1), 8), 4)
+        self.assertEqual(cg.admission.need(c, job("a", "A", 1, asked=2), 8), 2)
+        self.assertEqual(cg.admission.need(c, job("a", "A", 1, asked=12), 8), 8)
         st = state(running=[run("r", "B", 1)], queue=[job("a", "A", 1, asked=2)])
-        self.assertEqual(cg.pick_head(c, st, 8, free=1.0)["ticket"], "a")
-        self.assertEqual(cg.wait_reasons(c, st, 8, free=0.9)["a"], {"blocked_by": "cores", "reason": "0.9 free, needs 1 to start (2 cores)", "behind": None, "needs": 2})
+        self.assertEqual(cg.admission.pick_head(c, st, 8, free=1.0)["ticket"], "a")
+        self.assertEqual(cg.admission.wait_reasons(c, st, 8, free=0.9)["a"], {"blocked_by": "cores", "reason": "0.9 free, needs 1 to start (2 cores)", "behind": None, "needs": 2})
 
     def test_lane_cores_capped_at_pool(self):
         c = cfg(pool=8, big={"cores": 12})
-        self.assertEqual(cg.lane_need(c, "big", 8), 8)
+        self.assertEqual(cg.lanes.lane_need(c, "big", 8), 8)
         st = state(queue=[job("b", "big", 1)])
-        self.assertEqual(self.head(c, st), "b")  # needs 8 of 8, goes
+        self.assertEqual(self.head(c, st), "b")
         c2 = cfg(pool=8, big={"cores": 12}, small={"cores": 1})
         st = state(running=[run("r", "small", 1)], queue=[job("b", "big", 1)])
-        self.assertIsNone(cg.pick_head(c2, st, 8, free=3.9))
+        self.assertIsNone(cg.admission.pick_head(c2, st, 8, free=3.9))
 
     def test_door_closed_waits_others_pass(self):
         c = cfg(A={"door": "closed"}, B={})
@@ -102,35 +102,35 @@ class Admission(unittest.TestCase):
         self.assertEqual(self.head(c, st), "b")
         st = state(queue=[job("a", "A", 1)])
         self.assertIsNone(self.head(c, st))
-        self.assertEqual(cg.blocked_by(c, st, st["queue"][0], 8), "door closed")
+        self.assertEqual(cg.admission.blocked_by(c, st, st["queue"][0], 8), "door closed")
 
     def test_config_change_applies_to_next_admission_only(self):
         c = cfg(A={"cores": 4})
         st = state(running=[run("r", "A", 4)])
         c["lanes"]["A"]["cores"] = 2
-        self.assertEqual(st["running"][0]["cores"], 4)  # the running one is untouched
-        self.assertEqual(cg.lane_need(c, "A", 8), 2)  # the next one gets the new number
+        self.assertEqual(st["running"][0]["cores"], 4)
+        self.assertEqual(cg.lanes.lane_need(c, "A", 8), 2)
 
     def test_place_in_line_and_its_message(self):
         c = cfg(pool=8, A={"cores": 4}, B={"cores": 6}, Z={"door": "closed"})
         st = state(running=[run("r", "A", 4)], queue=[job("t-1096", "thekitchen", 1), job("z", "Z", 2), job("t-1097", "thekitchen", 3)])
         new = {"ticket": "~n", "seq": 10 ** 9, "lane": "A"}
-        p = cg.line_place(c, st, new, 8, free=1.6)
+        p = cg.admission.line_place(c, st, new, 8, free=1.6)
         self.assertEqual((p["position"], [e["ticket"] for e in p["ahead"]], p["needs"]), (3, ["t-1096", "t-1097"], 4))
-        self.assertEqual(cg.place_text(p, "you're"),
+        self.assertEqual(cg.say.place_text(p, "you're"),
                          "CPU Savior: you're #3 in line for 4 cores (2 jobs ahead: t-1096 thekitchen, t-1097 thekitchen); 1.6 free now")
-        p = cg.line_place(c, state(queue=[]), new, 8, free=None)
-        self.assertEqual(cg.place_text(p, "you'll be"), "CPU Savior: you'll be #1 in line for 4 cores (nobody ahead)")
+        p = cg.admission.line_place(c, state(queue=[]), new, 8, free=None)
+        self.assertEqual(cg.say.place_text(p, "you'll be"), "CPU Savior: you'll be #1 in line for 4 cores (nobody ahead)")
         many = state(running=[run("r", "A", 4)], queue=[job("q%d" % i, "B", i) for i in range(1, 8)])
-        p = cg.line_place(c, many, new, 8, free=0.0)
-        self.assertIn("(7 jobs ahead: q1 B, q2 B, q3 B, q4 B, q5 B, +2 more); 0.0 free now", cg.place_text(p, "you're"))
+        p = cg.admission.line_place(c, many, new, 8, free=0.0)
+        self.assertIn("(7 jobs ahead: q1 B, q2 B, q3 B, q4 B, q5 B, +2 more); 0.0 free now", cg.say.place_text(p, "you're"))
         mem = state(running=[run("r", "A", 4)], queue=[])
-        p = cg.line_place(dict(c, memory_gate="warn"), mem, new, 8, level=2, free=6.0)
-        self.assertTrue(cg.place_text(p, "you're").endswith("; 6.0 free now; waiting: memory pressure warn"))
+        p = cg.admission.line_place(dict(c, memory_gate="warn"), mem, new, 8, level=2, free=6.0)
+        self.assertTrue(cg.say.place_text(p, "you're").endswith("; 6.0 free now; waiting: memory pressure warn"))
 
     def test_wait_reasons_never_call_an_admittable_job_cores(self):
         def codes(*a, **k):
-            return dict((t, w["blocked_by"]) for t, w in cg.wait_reasons(*a, **k).items())
+            return dict((t, w["blocked_by"]) for t, w in cg.admission.wait_reasons(*a, **k).items())
         c = cfg(pool=8, A={"cores": 4})
         self.assertEqual(codes(c, state(queue=[job("a", "A", 1)]), 8), {"a": "ready"})
         c = cfg(pool=8, H={"cores": 4}, E={"cores": 6}, F={"cores": 2})
@@ -142,7 +142,7 @@ class Admission(unittest.TestCase):
         self.assertEqual(codes(dict(c2, load_gate=None), st, 8, busy=50.0), {"a": "ready", "b": "ready"})
         c3 = cfg(pool=8, A={"cores": 1}, B={"cores": 1, "door": "closed"}, C={"cores": 1})
         st = state(running=[run("r", "A", 1)], queue=[job("a2", "A", 1), job("b", "B", 2), job("c", "C", 3)])
-        w = cg.wait_reasons(c3, st, 8, free=5.0)
+        w = cg.admission.wait_reasons(c3, st, 8, free=5.0)
         self.assertEqual(dict((t, (x["blocked_by"], x["reason"])) for t, x in w.items()),
                          {"a2": ("ready", "ready"), "b": ("door closed", "door closed"), "c": ("ready", "behind A (a2, #1)")})
         import json
@@ -166,106 +166,106 @@ class RealUse(unittest.TestCase):
         now = 1000.0
         c = dict(cfg(pool=8, A={"cores": 4}), reserve=2)
         st = state(running=[self.running("r", 4, 600, now)], queue=[job("a", "A", 1)])
-        free = cg.free_cores(c, st, 92.0, now)
+        free = cg.admission.free_cores(c, st, 92.0, now)
         self.assertAlmostEqual(free, 7.2)
-        self.assertEqual(cg.pick_head(c, st, 8, free=free)["ticket"], "a")
+        self.assertEqual(cg.admission.pick_head(c, st, 8, free=free)["ticket"], "a")
 
     def test_a_job_admitted_5_s_ago_counts_its_full_size(self):
         now = 1000.0
         c = dict(cfg(pool=8, A={"cores": 4}), reserve=2)
         st = state(running=[self.running("r", 4, 5, now)], queue=[job("a", "A", 1)])
-        self.assertAlmostEqual(cg.free_cores(c, st, 100.0, now), 4.0)
+        self.assertAlmostEqual(cg.admission.free_cores(c, st, 100.0, now), 4.0)
         st = state(running=[self.running("r", 4, 5, now), self.running("r2", 3, 5, now)], queue=[job("a", "A", 1)])
-        self.assertIsNone(cg.pick_head(c, st, 8, free=cg.free_cores(c, st, 100.0, now)))
-        old = state(running=[self.running("r", 4, cg.RAMP_S + 1, now)])
-        self.assertAlmostEqual(cg.free_cores(c, old, 100.0, now), 8.0)
+        self.assertIsNone(cg.admission.pick_head(c, st, 8, free=cg.admission.free_cores(c, st, 100.0, now)))
+        old = state(running=[self.running("r", 4, cg.admission.RAMP_S + 1, now)])
+        self.assertAlmostEqual(cg.admission.free_cores(c, old, 100.0, now), 8.0)
 
     def test_the_reserve_for_j_is_never_handed_out(self):
         now = 1000.0
         for reserve in (0, 2, 3):
             c = dict(cfg(pool=8, A={"cores": 8}), reserve=reserve, start_fraction=1.0)
             st = state(running=[self.running("r", 1, 600, now)], queue=[job("a", "A", 1, asked=10 - reserve)])
-            free = cg.free_cores(c, st, 100.0, now)
+            free = cg.admission.free_cores(c, st, 100.0, now)
             self.assertAlmostEqual(free, 10 - reserve)
-            self.assertIsNone(cg.pick_head(c, st, 12, free=free - 0.1))
-            self.assertEqual(cg.pick_head(c, st, 12, free=free)["ticket"], "a")
+            self.assertIsNone(cg.admission.pick_head(c, st, 12, free=free - 0.1))
+            self.assertEqual(cg.admission.pick_head(c, st, 12, free=free)["ticket"], "a")
 
     def test_the_idle_reading_is_smoothed_across_calls(self):
         st = state()
-        self.assertEqual(cg.smooth_idle(st, {"idle": 30.0}, 100.0), 30.0)
+        self.assertEqual(cg.admission.smooth_idle(st, {"idle": 30.0}, 100.0), 30.0)
         st["cpu_idle"] = {"idle": 30.0, "at": 100.0}
-        self.assertEqual(cg.smooth_idle(st, {"idle": 90.0}, 100.0), 30.0)
-        one = cg.smooth_idle(st, {"idle": 90.0}, 102.0)
+        self.assertEqual(cg.admission.smooth_idle(st, {"idle": 90.0}, 100.0), 30.0)
+        one = cg.admission.smooth_idle(st, {"idle": 90.0}, 102.0)
         self.assertTrue(30.0 < one < 60.0, one)
-        self.assertAlmostEqual(cg.smooth_idle(st, {"idle": 90.0}, 100.0 + 10 * cg.IDLE_TAU_S), 90.0, places=2)
+        self.assertAlmostEqual(cg.admission.smooth_idle(st, {"idle": 90.0}, 100.0 + 10 * cg.admission.IDLE_TAU_S), 90.0, places=2)
         idle, at = 30.0, 100.0
         for i in range(1, 6):
             st["cpu_idle"] = {"idle": idle, "at": at}
-            idle, at = cg.smooth_idle(st, {"idle": 8.0 if i % 2 else 32.0}, at + 2.0), at + 2.0
+            idle, at = cg.admission.smooth_idle(st, {"idle": 8.0 if i % 2 else 32.0}, at + 2.0), at + 2.0
         self.assertTrue(12.0 < idle < 28.0, idle)
 
     def test_a_job_starts_when_half_its_cores_are_free(self):
         c = dict(cfg(pool=8, A={"cores": 4}), reserve=2)
-        self.assertEqual(cg.start_fraction(c), cg.START_FRACTION_DEFAULT)
-        self.assertEqual(cg.START_FRACTION_DEFAULT, 0.5)
+        self.assertEqual(cg.knobs.start_fraction(c), cg.knobs.START_FRACTION_DEFAULT)
+        self.assertEqual(cg.knobs.START_FRACTION_DEFAULT, 0.5)
         st = state(running=[self.running("r", 4, 600, 1000.0)], queue=[job("a", "A", 1)])
-        self.assertEqual(cg.pick_head(c, st, 8, free=2.0)["ticket"], "a")
-        self.assertIsNone(cg.pick_head(c, st, 8, free=1.9))
+        self.assertEqual(cg.admission.pick_head(c, st, 8, free=2.0)["ticket"], "a")
+        self.assertIsNone(cg.admission.pick_head(c, st, 8, free=1.9))
         full = dict(c, start_fraction=1.0)
-        self.assertIsNone(cg.pick_head(full, st, 8, free=3.9))
-        self.assertEqual(cg.pick_head(full, st, 8, free=4.0)["ticket"], "a")
-        self.assertEqual(cg.wait_reasons(full, st, 8, free=3.0)["a"]["reason"], "3.0 free, needs 4 to start (4 cores)")
+        self.assertIsNone(cg.admission.pick_head(full, st, 8, free=3.9))
+        self.assertEqual(cg.admission.pick_head(full, st, 8, free=4.0)["ticket"], "a")
+        self.assertEqual(cg.admission.wait_reasons(full, st, 8, free=3.0)["a"]["reason"], "3.0 free, needs 4 to start (4 cores)")
 
     def test_the_17_41_line_lets_the_head_in(self):
         now = 1000.0
         c = dict(cfg(pool=8, Artemis={"cores": 4}, thekitchen={"cores": 4}), reserve=2)
         st = state(running=[self.running("t-1094", 4, 1200, now), self.running("t-1095", 4, 900, now)],
                    queue=[job("t-1096", "thekitchen", 1), job("t-1097", "Artemis", 2)])
-        free = cg.free_cores(c, st, 58.0, now)
+        free = cg.admission.free_cores(c, st, 58.0, now)
         self.assertAlmostEqual(free, 3.8)
-        self.assertEqual(cg.pick_head(c, st, 8, free=free)["ticket"], "t-1096")
-        self.assertIsNone(cg.pick_head(dict(c, start_fraction=1.0), st, 8, free=free))
+        self.assertEqual(cg.admission.pick_head(c, st, 8, free=free)["ticket"], "t-1096")
+        self.assertIsNone(cg.admission.pick_head(dict(c, start_fraction=1.0), st, 8, free=free))
 
     def test_four_4_core_jobs_running_meet_the_ceiling(self):
         now = 1000.0
         c = dict(cfg(pool=8, A={"cores": 4}), reserve=2)
         st = state(running=[self.running("r%d" % i, 4, 600, now) for i in range(4)], queue=[job("a", "A", 1)])
-        free = cg.free_cores(c, st, 90.0, now)
+        free = cg.admission.free_cores(c, st, 90.0, now)
         self.assertAlmostEqual(free, 7.0)
-        self.assertEqual(cg.blocked_by(c, st, st["queue"][0], 8, free=free), "ceiling")
-        self.assertEqual(cg.wait_reasons(c, st, 8, free=free)["a"]["reason"], "ceiling reached, needs 4 cores")
-        self.assertEqual(cg.pick_head(dict(c, ceiling_factor=2.5), st, 8, free=free)["ticket"], "a")
+        self.assertEqual(cg.admission.blocked_by(c, st, st["queue"][0], 8, free=free), "ceiling")
+        self.assertEqual(cg.admission.wait_reasons(c, st, 8, free=free)["a"]["reason"], "ceiling reached, needs 4 cores")
+        self.assertEqual(cg.admission.pick_head(dict(c, ceiling_factor=2.5), st, 8, free=free)["ticket"], "a")
 
     def test_a_clock_stepped_back_never_stalls_the_line(self):
         now = 1000.0
         c = dict(cfg(pool=8, A={"cores": 4}), reserve=2)
         future = state(running=[self.running("r", 4, -3600, now)], queue=[job("a", "A", 1)])
-        self.assertEqual(cg.ramping(future, now), [])
-        self.assertAlmostEqual(cg.free_cores(c, future, 100.0, now), 8.0)
+        self.assertEqual(cg.admission.ramping(future, now), [])
+        self.assertAlmostEqual(cg.admission.free_cores(c, future, 100.0, now), 8.0)
         st = state()
         st["last_admit_ts"] = now + 3600
-        self.assertFalse(cg.paced(st, now, 2.0))
+        self.assertFalse(cg.admission.paced(st, now, 2.0))
         st["cpu_idle"] = {"idle": 5.0, "at": now + 3600}
-        self.assertEqual(cg.smooth_idle(st, {"idle": 80.0}, now), 80.0)
+        self.assertEqual(cg.admission.smooth_idle(st, {"idle": 80.0}, now), 80.0)
 
     def test_one_admission_per_tick(self):
         st = state()
         st["last_admit_ts"] = 100.0
-        self.assertTrue(cg.paced(st, 101.0, 2.0))
-        self.assertFalse(cg.paced(st, 102.0, 2.0))
-        self.assertFalse(cg.paced(state(), 1000.0, 2.0))
+        self.assertTrue(cg.admission.paced(st, 101.0, 2.0))
+        self.assertFalse(cg.admission.paced(st, 102.0, 2.0))
+        self.assertFalse(cg.admission.paced(state(), 1000.0, 2.0))
 
     def test_default_pool_is_calculated_from_this_mac(self):
         logical = int(subprocess.run(["sysctl", "-n", "hw.logicalcpu"], capture_output=True, text=True).stdout)
         mem = int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True).stdout)
         want = max(1, min(logical, (mem >> 30) // 2))
-        self.assertEqual(cg.calculated_pool(), want)
-        self.assertEqual(cg.pool_size(dict(cg.default_config(), reserve=0)), want)
-        self.assertEqual(cg.pool_size(cg.default_config()), want - cg.RESERVE_DEFAULT)
-        self.assertEqual(cg.pool_size({"pool": 3, "lanes": {}}), 3)
+        self.assertEqual(cg.knobs.calculated_pool(), want)
+        self.assertEqual(cg.knobs.pool_size(dict(cg.store.default_config(), reserve=0)), want)
+        self.assertEqual(cg.knobs.pool_size(cg.store.default_config()), want - cg.knobs.RESERVE_DEFAULT)
+        self.assertEqual(cg.knobs.pool_size({"pool": 3, "lanes": {}}), 3)
 
     def test_lane_defaults(self):
-        d = cg.lane_cfg({"lanes": {}}, "x")
+        d = cg.lanes.lane_cfg({"lanes": {}}, "x")
         self.assertEqual(d, {"cores": 4, "priority": "normal", "door": "open"})
 
 
@@ -273,10 +273,10 @@ class Cleanup(GuardCase):
     def setUp(self):
         GuardCase.setUp(self)
         os.environ["CPU_GUARD_HOME"] = self.home
-        cg.reset_logs()
+        cg.log.reset_logs()
 
     def tearDown(self):
-        cg.reset_logs()
+        cg.log.reset_logs()
         os.environ.pop("CPU_GUARD_HOME", None)
         GuardCase.tearDown(self)
 
@@ -290,9 +290,9 @@ class Cleanup(GuardCase):
         live = os.getpid()
         st = state(running=[run("r-dead", "A", 4, [dead]), run("r-live", "B", 4, [dead, live])],
                    queue=[job("q-dead-holder", "C", 1, holder=dead), job("q-dead-waiter", "D", 2, waiter=dead), job("q-live", "E", 3)])
-        changed = cg.reap(st)
+        changed = cg.slots.reap(st)
         self.assertTrue(changed)
-        self.assertEqual([r["ticket"] for r in st["running"]], ["r-live"])  # any live pid keeps the slot
+        self.assertEqual([r["ticket"] for r in st["running"]], ["r-live"])
         self.assertEqual([q["ticket"] for q in st["queue"]], ["q-live"])
         log = self.log_text()
         for t in ("r-dead", "q-dead-holder", "q-dead-waiter"):
@@ -301,7 +301,7 @@ class Cleanup(GuardCase):
 
     def test_quiet_reap_logs_nothing(self):
         st = state(running=[run("r-dead", "A", 4, [self.dead_pid()])])
-        cg.reap(st, quiet=True)
+        cg.slots.reap(st, quiet=True)
         self.assertEqual(st["running"], [])
         self.assertEqual(self.log_text(), "")
 
@@ -311,9 +311,9 @@ class Cleanup(GuardCase):
         self.assertIn("export CPU_GUARD_TICKET=t-1", r.stdout, r.stderr)
         self.assertEqual(self.status()["lanes"][0]["running"], 1)
         h1.kill()
-        h1.wait()  # the holder dies without leaving (no trap ran)
+        h1.wait()
         h2 = self.holder()
-        r2 = self.cli("enter", "--lane", "L", "--holder", str(h2.pid))  # lane L would be busy if t-1 were alive
+        r2 = self.cli("enter", "--lane", "L", "--holder", str(h2.pid))
         self.assertIn("export CPU_GUARD_TICKET=t-2", r2.stdout, r2.stderr)
         self.assertIn("cleanup running t-1", self.log_text())
         self.cli("leave", "--ticket", "t-2")
@@ -322,26 +322,26 @@ class Cleanup(GuardCase):
         z = subprocess.Popen(["true"])
         self.wait_until(lambda: helpers.ps_field(z.pid, "stat").startswith("Z"))
         st = state(running=[run("t-465", "tmp", 4, [z.pid])])
-        self.assertTrue(cg.reap(st))
+        self.assertTrue(cg.slots.reap(st))
         self.assertEqual(st["running"], [])
         z.wait()
 
     def test_another_users_process_is_alive_and_a_gone_pid_is_dead(self):
         rows = [l.split() for l in subprocess.run(["/bin/ps", "-axo", "pid=,uid=,comm="], capture_output=True, text=True).stdout.splitlines()]
         root = next(int(p) for p, uid, comm in rows if uid == "0" and comm == "/usr/libexec/logd")
-        self.assertEqual(cg.live_pids([root, self.dead_pid(), os.getpid()]), {root, os.getpid()})
-        self.assertEqual(cg.live_pids([]), set())
+        self.assertEqual(cg.proctable.live_pids([root, self.dead_pid(), os.getpid()]), {root, os.getpid()})
+        self.assertEqual(cg.proctable.live_pids([]), set())
 
     def test_a_process_table_that_cannot_be_read_is_an_error_never_a_guess(self):
-        saved = cg.LIBPROC, list(cg._LIBPROC)
-        cg.LIBPROC = "/nonexistent/libproc.dylib"
-        del cg._LIBPROC[:]
+        saved = cg.proctable.LIBPROC, list(cg.proctable._LIBPROC)
+        cg.proctable.LIBPROC = "/nonexistent/libproc.dylib"
+        del cg.proctable._LIBPROC[:]
         try:
-            with self.assertRaises(cg.GuardError):
-                cg.live_pids([os.getpid()])
+            with self.assertRaises(cg.errors.GuardError):
+                cg.proctable.live_pids([os.getpid()])
         finally:
-            cg.LIBPROC = saved[0]
-            cg._LIBPROC[:] = saved[1]
+            cg.proctable.LIBPROC = saved[0]
+            cg.proctable._LIBPROC[:] = saved[1]
 
     def test_every_status_read_reaps_a_dead_holder(self):
         h = self.holder()
@@ -355,7 +355,7 @@ class Cleanup(GuardCase):
 
     def test_a_dead_holder_cannot_get_in(self):
         r = self.cli("enter", "--lane", "L", "--holder", str(self.dead_pid()))
-        self.assertEqual((r.returncode, r.stdout), (0, ""))  # fails open: prints nothing
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
         self.assertEqual(self.status()["running"], [])
 
 
