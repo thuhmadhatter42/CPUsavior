@@ -389,7 +389,7 @@ class Live(GuardCase):
         pid = busy[0]["pid"]
         self.assertEqual(os.getpriority(os.PRIO_PROCESS, pid), 0)
         state = fresh_state()
-        cfg = config(after=1)
+        cfg = config(cores=0.2, after=1)
         now = time.time()
         first = cg.meter.tick(rows, cfg, state, now, mine, 10)
         state["meter"] = first["meter"]
