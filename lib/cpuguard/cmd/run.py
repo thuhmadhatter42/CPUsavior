@@ -24,7 +24,7 @@ def add(subparsers):
 
 def rewrite_argv(argv, jobs):
     tool, sub = grants.locate(argv)
-    inject = grants.grant_flags(tool, grants.version_of(tool), jobs)
+    inject = grants.grant_flags(tool, grants.version_of(tool, argv[0]), jobs)
     out = []
     i = 0
     j = str(jobs)
@@ -138,7 +138,7 @@ def execute_local(granted, argv):
 
 def execute_nested(args, argv, fifo):
     total = int(os.environ.get("CPU_GUARD_JOBS", "1"))
-    asked = args.cores or total
+    asked = args.cores or 1
     jobs = max(1, min(asked, total))
     want = max(0, min(asked, total - 1))
     slots.install_signal_raiser()

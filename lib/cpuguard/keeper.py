@@ -41,7 +41,10 @@ def spawn(ticket):
         child = subprocess.Popen([sys.executable, home.entry_path(), "keep", "--ticket", ticket, "--daemon"],
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  close_fds=True, start_new_session=True)
-        return child.wait(timeout=START_WAIT_S) == 0
+        rc = child.wait(timeout=START_WAIT_S)
+        if rc != 0:
+            log.error("keeper for %s exited %d before it forked" % (ticket, rc))
+        return rc == 0
     except Exception as e:
         log.error("keeper for %s did not spawn: %s: %s" % (ticket, type(e).__name__, e))
         return False
