@@ -1,5 +1,6 @@
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -255,6 +256,54 @@ class UnreadablePid(unittest.TestCase):
         with mock.patch.object(proctable, "all_pids", side_effect=errors.GuardError("the process list could not be read")):
             with self.assertRaises(errors.GuardError):
                 savior.scan()
+
+
+class DeletedAndForeignApp(UnreadablePid):
+    def test_a_running_app_whose_executable_was_deleted_is_still_present(self):
+        app = self.deleted_process("stand-in-parent")
+        exe = os.path.join(self.d, "stand-in-parent", "sleep")
+        with self.assertRaises(errors.GuardError):
+            proctable.exe_path(app.pid)
+        self.assertEqual(proctable.exec_path(app.pid), exe)
+        with mock.patch.object(savior, "APP_SUFFIX", "/stand-in-parent/sleep"), \
+                mock.patch.object(proctable, "all_pids", return_value=[app.pid]):
+            self.assertTrue(savior.scan())
+
+    def test_another_users_app_does_not_count(self):
+        app = self.start(os.path.join(self.d, STAND_IN))
+        self.assertEqual(proctable.uid_of(app.pid), os.getuid())
+        with mock.patch.object(proctable, "all_pids", return_value=[app.pid]):
+            self.assertTrue(savior.scan())
+            with mock.patch.object(proctable, "uid_of", return_value=os.getuid() + 1):
+                self.assertFalse(savior.scan())
+
+
+class Cache(unittest.TestCase):
+    def test_one_reading_serves_a_second_then_it_reads_again(self):
+        savior.reset()
+        self.addCleanup(savior.reset)
+        clock = [100.0]
+        with mock.patch.object(savior, "reading", side_effect=[True, False]) as reading, \
+                mock.patch.object(savior, "record"), mock.patch.object(savior.time, "monotonic", lambda: clock[0]):
+            self.assertTrue(savior.present())
+            clock[0] = 100.9
+            self.assertTrue(savior.present())
+            self.assertEqual(reading.call_count, 1)
+            clock[0] = 101.1
+            self.assertFalse(savior.present())
+            self.assertEqual(reading.call_count, 2)
+
+
+class AnyFailedCheck(GuardCase):
+    def test_an_os_error_from_the_check_logs_a_line_and_the_job_runs(self):
+        saved = dict((s, signal.getsignal(s)) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP))
+        self.addCleanup(lambda: [signal.signal(s, h) for s, h in saved.items()])
+        savior.reset()
+        self.addCleanup(savior.reset)
+        with mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home}), \
+                mock.patch.object(savior, "reading", side_effect=OSError("table gone")):
+            self.assertEqual(cg.main(["run", "--lane", "R", "--", "sh", "-c", "exit 3"]), 3)
+        self.assertIn("treating the app as absent: OSError: table gone", self.log_text())
 
 
 if __name__ == "__main__":

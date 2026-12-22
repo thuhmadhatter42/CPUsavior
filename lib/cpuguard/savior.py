@@ -16,15 +16,24 @@ def is_app_path(path):
 
 
 def path_or_none(pid):
+    for read in (proctable.exe_path, proctable.exec_path):
+        try:
+            return read(pid)
+        except errors.GuardError:
+            continue
+    return None
+
+
+def is_own(pid):
     try:
-        return proctable.exe_path(pid)
+        return proctable.uid_of(pid) == os.getuid()
     except errors.GuardError:
-        return None
+        return False
 
 
 def scan():
     for pid in proctable.all_pids():
-        if is_app_path(path_or_none(pid)):
+        if is_app_path(path_or_none(pid)) and is_own(pid):
             return True
     return False
 
@@ -78,8 +87,8 @@ def present():
     failure = None
     try:
         value = reading()
-    except errors.GuardError as e:
-        failure = "CPU Savior app check failed, treating the app as absent: %s" % e
+    except Exception as e:
+        failure = "CPU Savior app check failed, treating the app as absent: %s: %s" % (type(e).__name__, e)
         value = False
     _CACHE.clear()
     _CACHE.update(at=now, value=value)

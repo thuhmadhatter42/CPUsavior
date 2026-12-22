@@ -19,6 +19,9 @@ PROC_PIDPATHINFO_MAXSIZE = 4096
 PROC_PIDTBSDINFO, BSDINFO_SIZE = 3, 136
 BSDINFO_COMM, BSDINFO_COMM_LEN, BSDINFO_START = 48, 16, 120
 _LIBPROC = []
+CTL_KERN, KERN_PROCARGS2 = 1, 49
+ARGS_BYTES = 1 << 20
+_PROCARGS = []
 
 
 def libproc():
@@ -54,6 +57,41 @@ def live_pids(pids):
         if n != 0 or err != errno.ESRCH:
             raise errors.GuardError("the process table could not be read for pid %d: returned %d, %s" % (pid, n, os.strerror(err)))
     return alive
+
+
+def procargs_reader():
+    if not _PROCARGS:
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        lib.sysctl.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
+        lib.sysctl.restype = ctypes.c_int
+        _PROCARGS.append((lib, ctypes.create_string_buffer(ARGS_BYTES)))
+    return _PROCARGS[0]
+
+
+def exec_path(pid):
+    lib, buf = procargs_reader()
+    mib = (ctypes.c_int * 3)(CTL_KERN, KERN_PROCARGS2, pid)
+    size = ctypes.c_size_t(ARGS_BYTES)
+    ctypes.set_errno(0)
+    if lib.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) == 0:
+        return ctypes.string_at(buf, size.value)[4:].partition(b"\0")[0].decode("utf-8", "replace")
+    err = ctypes.get_errno()
+    if err in (errno.EINVAL, errno.ESRCH, errno.EPERM):
+        return None
+    raise errors.GuardError("the exec path of pid %d could not be read: %s" % (pid, os.strerror(err)))
+
+
+def uid_of(pid):
+    lib = libproc()
+    buf = (ctypes.c_uint32 * SHORTBSDINFO_WORDS)()
+    ctypes.set_errno(0)
+    n = lib.proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, buf, ctypes.sizeof(buf))
+    if n == ctypes.sizeof(buf):
+        return int(buf[9])
+    err = ctypes.get_errno()
+    if err in (errno.ESRCH, errno.EPERM):
+        return None
+    raise errors.GuardError("the owner of pid %d could not be read: returned %d, %s" % (pid, n, os.strerror(err)))
 
 
 def all_pids():
@@ -252,7 +290,7 @@ def read_cwds_soft(pids):
     try:
         return read_cwds(pids)
     except (OSError, subprocess.SubprocessError) as e:
-        log.error("meter: could not read the folders of pids %s: %s" % (sorted(pids), e))
+        log.failing("cwds", "could not read the folders of pids %s: %s" % (sorted(pids), e))
         return {}
 
 

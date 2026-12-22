@@ -1,6 +1,8 @@
+import contextlib
 import logging
 import os
 import sys
+import time
 
 from cpuguard import errors, home
 
@@ -11,6 +13,7 @@ def log_paths():
 
 
 _LOGS = {}
+REPEAT_S = 300
 HOUSELOG_DIRS = (os.path.dirname(os.path.dirname(os.path.abspath(__file__))),)
 
 
@@ -48,7 +51,10 @@ def _log(level, msg):
     try:
         lg = get_log()
     except Exception as e:
-        sys.stderr.write("cpu-guard: %s %s (house log unavailable: %s: %s)\n" % (level.upper(), msg, type(e).__name__, e))
+        line = "cpu-guard: %s %s (house log unavailable: %s: %s)\n" % (level.upper(), msg, type(e).__name__, e)
+        if sys.stderr is not None:
+            with contextlib.suppress(OSError):
+                os.write(2, line.encode("utf-8", "replace"))
         return
     getattr(lg, level)(msg)
 
@@ -63,3 +69,18 @@ def error(msg):
 
 def warn(msg):
     _log("warning", msg)
+
+
+def failing(key, msg):
+    stamp = os.path.join(home.guard_home(), "logs", ".failing-" + key)
+    try:
+        if 0 <= time.time() - os.path.getmtime(stamp) < REPEAT_S:
+            return
+    except OSError:
+        pass
+    error(msg)
+    try:
+        with open(stamp, "w"):
+            pass
+    except OSError as e:
+        error("could not stamp %s, the line above will repeat: %s" % (stamp, e))
