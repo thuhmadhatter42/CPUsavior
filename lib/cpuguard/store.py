@@ -9,6 +9,26 @@ import time
 from cpuguard import errors, home, knobs, lanes, log
 
 
+_HELD = []
+_AFTER = []
+
+
+def after_unlock(action):
+    if _HELD:
+        _AFTER.append(action)
+    else:
+        action()
+
+
+def _run_deferred():
+    while _AFTER and not _HELD:
+        action = _AFTER.pop(0)
+        try:
+            action()
+        except Exception as e:
+            log.error("work put off until the store lock was free failed: %s: %s" % (type(e).__name__, e))
+
+
 @contextlib.contextmanager
 def locked(timeout=10.0, name="lock"):
     os.makedirs(os.path.dirname(home.path_of(name)), exist_ok=True)
@@ -23,11 +43,19 @@ def locked(timeout=10.0, name="lock"):
                 if e.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
                     raise
                 if time.time() > deadline:
-                    raise errors.GuardError("%s busy for %.0fs" % (name, timeout))
+                    raise errors.Busy("%s busy for %.0fs" % (name, timeout))
                 time.sleep(0.02)
-        yield
+        if name != "lock":
+            yield
+            return
+        _HELD.append(fd)
+        try:
+            yield
+        finally:
+            _HELD.remove(fd)
     finally:
         os.close(fd)
+        _run_deferred()
 
 
 def atomic_write(path, obj):

@@ -2,7 +2,6 @@ import ctypes
 import os
 import resource
 import socket
-import subprocess
 import time
 
 from cpuguard import errors
@@ -12,7 +11,6 @@ MEMORY_SYSCTL = "kern.memorystatus_vm_pressure_level"
 MEMORY_LEVELS = {1: "normal", 2: "warn", 4: "critical"}
 CPU_WINDOW = 0.25
 CPU_WINDOW_MAX = 1.5
-SYSCTL = "/usr/sbin/sysctl"
 _HW = {}
 
 
@@ -24,8 +22,11 @@ def sysctl_int(name):
             if fake is not None:
                 _HW[key] = int(dict(kv.split("=", 1) for kv in fake.split(","))[name])
             else:
-                out = subprocess.run([SYSCTL, "-n", name], capture_output=True, text=True, timeout=2, check=True)
-                _HW[key] = int(out.stdout.strip())
+                value = ctypes.c_uint64(0)
+                size = ctypes.c_size_t(ctypes.sizeof(value))
+                if libsystem().sysctlbyname(name.encode(), ctypes.byref(value), ctypes.byref(size), None, 0) != 0:
+                    raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
+                _HW[key] = value.value
         except Exception as e:
             raise errors.GuardError("sysctl %s could not be read: %s: %s" % (name, type(e).__name__, e))
     return _HW[key]
