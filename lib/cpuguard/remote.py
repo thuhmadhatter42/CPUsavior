@@ -101,7 +101,7 @@ class Journey:
         pf = self.pidfile
         tries = max(10, int(knobs.cleanup_grace_s() * 2))
         send = ('i=0; while [ -z "$(sed -n 2p %(pf)s 2>/dev/null)" ] && [ $i -lt %(tries)d ]; do sleep 0.5; i=$((i+1)); done; s=$(sed -n 2p %(pf)s 2>/dev/null); [ -n "$s" ] || exit 3; '
-                'p=$(sed -n 1p %(pf)s); [ "$(LC_ALL=C /bin/ps -o lstart= -p "$p" 2>/dev/null)" = "$s" ] || exit 4; kill -%(signum)d "$p" && echo "$p"' % {"pf": pf, "tries": tries, "signum": signum})
+                'p=$(sed -n 1p %(pf)s); [ "$(LC_ALL=C /bin/ps -o lstart= -p "$p" 2>/dev/null)" = "$s" ] || exit 4; g=$(/bin/ps -o pgid= -p "$p" | tr -d " "); [ -n "$g" ] && kill -%(signum)d -- "-$g" && echo "$p"' % {"pf": pf, "tries": tries, "signum": signum})
         rc, text = transport.ssh_capture(self.host, send, tries * 0.5 + knobs.ssh_timeout_s())
         if rc == 0:
             self.remote_pid = text.strip()
@@ -136,7 +136,7 @@ class Journey:
     def script(self, argv, cores):
         remote_lane = "mbp-" + self.lane
         guard = peers.GUARD
-        return ("%s && { %s status --json | grep -q %s || %s lane set %s --priority low >/dev/null || { echo lane > %s; exit %d; }; } && %s=%s /bin/sh -c %s sh %s %s run --lane %s --who %s --label %s --cores %d -- %s"
+        return ("trap : INT TERM HUP; %s && { %s status --json | grep -q %s || %s lane set %s --priority low >/dev/null || { echo lane > %s; exit %d; }; } && %s=%s /bin/sh -c %s sh %s %s run --lane %s --who %s --label %s --cores %d -- %s"
                 % (PEER_PATH, guard, shlex.quote('"name": "%s"' % remote_lane), guard, shlex.quote(remote_lane), self.refusal, REFUSED_RC, LINK_MARK, self.refusal, shlex.quote(PID_WRAPPER), self.pidfile, guard,
                    shlex.quote(remote_lane), shlex.quote("mbp-" + self.ticket), shlex.quote(lanes.clean_label(self.label)), self.granted["remote"]["cores"],
                    " ".join(shlex.quote(a) for a in argv)))

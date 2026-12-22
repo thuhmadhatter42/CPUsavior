@@ -96,5 +96,19 @@ def present():
     return value
 
 
+class Watch:
+    def __init__(self):
+        self.gone_at = None
+
+    def left(self):
+        if present():
+            self.gone_at = None
+            return False
+        now = time.monotonic()
+        if self.gone_at is None:
+            self.gone_at = now
+        return now - self.gone_at >= knobs.app_gone_s()
+
+
 def reset():
     _CACHE.clear()

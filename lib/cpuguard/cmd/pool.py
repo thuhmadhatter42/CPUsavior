@@ -20,7 +20,7 @@ def add(subparsers):
     pf.add_argument("f", type=argtypes.range_arg(knobs.START_FRACTION_RANGE, "a fraction"), metavar="F", help="0.5 to 1.0")
     pc = psub.add_parser("set-ceiling", help="Most cores running jobs book together", description="Default 2.0. With a job running, the head of the line waits while the cores booked by running jobs plus its own would pass this many times the pool. A bound on how many jobs start at once; real use is the free-cores check.")
     pc.add_argument("f", type=argtypes.range_arg(knobs.CEILING_FACTOR_RANGE, "a factor"), metavar="F", help="1.0 to 3.0")
-    pr = psub.add_parser("set-mem-reserve", help="RAM kept for J", description="RAM in GB that jobs never plan into (default auto = a quarter of the Mac's RAM). A job waits at the door when its RAM would not fit above this.")
+    pr = psub.add_parser("set-mem-reserve", help="RAM kept for J", description="RAM in GB that jobs never plan into (default auto = a sixteenth of the Mac's RAM). A job waits at the door when its RAM would not fit above this.")
     pr.add_argument("gb", type=argtypes.reserve_gb_arg, metavar="GB", help="GB, or auto")
     pb = psub.add_parser("set-backfill", help="Let small jobs start beside a waiting head", description="safe (default): a job behind a waiting head starts only when the head would still fit after it. easy: also when it should end before the head could start, judged from past runs. off: strict line. The head is never delayed; if backfilled jobs ever hold it, no more start until it is in.")
     pb.add_argument("mode", choices=knobs.BACKFILL_MODES, metavar="MODE", help="off, safe or easy")

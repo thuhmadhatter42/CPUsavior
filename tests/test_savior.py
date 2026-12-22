@@ -102,10 +102,56 @@ class AppGatesAgain(GuardCase):
 class WaiterLeaves(GuardCase):
     poll = "0.2"
 
-    def test_a_waiter_leaves_on_its_next_tick_when_the_app_goes(self):
+    def line_of_two(self, gone):
         flag = os.path.join(self.work, "app-flag")
         open(flag, "w").close()
-        self.env["CPU_GUARD_APP"] = "file:" + flag
+        self.env.update(CPU_GUARD_APP="file:" + flag, CPU_GUARD_APP_GONE=gone)
+        self.assertEqual(self.cli("pool", "set", "1").returncode, 0)
+        self.assertEqual(self.cli("pool", "set-ceiling", "1.0").returncode, 0)
+        gate = os.path.join(self.work, "gate")
+        holder = self.popen_cli("run", "--lane", "A", "--", "sh", "-c", "while [ ! -e '%s' ]; do sleep 0.2; done" % gate)
+        self.wait_until(lambda: len(self.status()["running"]) == 1)
+        waiter = self.popen_cli("run", "--lane", "B", "--", "sh", "-c", "echo waiter-ran")
+        self.wait_until(lambda: len(self.status()["queue"]) == 1)
+        return flag, gate, holder, waiter
+
+    def test_an_app_that_restarts_keeps_every_waiter_in_line(self):
+        flag, gate, holder, waiter = self.line_of_two("60")
+        os.remove(flag)
+        self.wait_until(lambda: "CPU Savior app is gone" in self.log_text())
+        time.sleep(2)
+        self.assertIsNone(waiter.poll())
+        self.assertEqual([q["lane"] for q in self.status()["queue"]], ["B"])
+        open(flag, "w").close()
+        self.wait_until(lambda: "CPU Savior app is back" in self.log_text())
+        self.assertIsNone(waiter.poll())
+        open(gate, "w").close()
+        out, err = waiter.communicate(timeout=30)
+        self.assertEqual((waiter.returncode, out.strip()), (0, "waiter-ran"))
+        self.assertIn("you're in", err)
+        self.assertEqual(holder.wait(timeout=30), 0)
+
+    def test_two_short_gaps_do_not_add_up(self):
+        clock = [100.0]
+        app = [False]
+        with mock.patch.object(savior, "present", lambda: app[0]), mock.patch.object(savior.time, "monotonic", lambda: clock[0]), mock.patch.dict(os.environ, {"CPU_GUARD_APP_GONE": "15"}):
+            watch = savior.Watch()
+            self.assertFalse(watch.left())
+            clock[0] = 114.0
+            self.assertFalse(watch.left())
+            app[0] = True
+            self.assertFalse(watch.left())
+            app[0] = False
+            self.assertFalse(watch.left())
+            clock[0] = 128.0
+            self.assertFalse(watch.left())
+            clock[0] = 129.0
+            self.assertTrue(watch.left())
+
+    def test_a_waiter_leaves_when_the_app_stays_gone(self):
+        flag = os.path.join(self.work, "app-flag")
+        open(flag, "w").close()
+        self.env.update(CPU_GUARD_APP="file:" + flag, CPU_GUARD_APP_GONE="1")
         self.assertEqual(self.cli("pool", "set", "1").returncode, 0)
         self.assertEqual(self.cli("pool", "set-ceiling", "1.0").returncode, 0)
         holder = self.popen_cli("run", "--lane", "A", "--", "sleep", "20")

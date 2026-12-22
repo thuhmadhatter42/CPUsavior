@@ -30,10 +30,9 @@ def running_entry(ticket, seq, lane, who, label, cores, pids, waited, adopted=Fa
 
 def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, kind=None, assessment=None, kept=None):
     label = lanes.clean_label(label)
-    if not savior.present():
-        if resume:
-            drop_ticket(resume, note=False)
+    if not resume and not savior.present():
         return None
+    app = savior.Watch()
     poll = float(os.environ.get("CPU_GUARD_POLL", "2"))
     t0 = time.time()
     me = os.getpid()
@@ -92,7 +91,7 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
         slotfiles.ensure()
         watch = wake.DirWatch(slotfiles.directory())
         while granted is None:
-            if not savior.present():
+            if app.left():
                 drop_ticket(ticket, note=False)
                 return None
             now_stamp = reload.code_stamp()

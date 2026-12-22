@@ -495,6 +495,17 @@ class Interrupt(RemoteJobCase):
             self.assertEqual(f.read(), "after\n")
         self.assertEqual(self.remote_temp(), [])
 
+    def test_ctrl_c_stops_what_the_job_started_not_only_the_job(self):
+        child = os.path.join(self.rhome, "child")
+        fakepeer.write_exec(child, "#!/bin/sh\ntrap 'touch \"$0-stopped\"; exit 0' INT\ntouch \"$HOME/job-running\"\ni=0\nwhile [ $i -lt 200 ]; do sleep 0.2; i=$((i+1)); done\n")
+        self.remote_cargo("trap 'exit 1' INT\n\"$HOME/child\"\nexit 0\n")
+        p = self.start("15")
+        p.send_signal(signal.SIGINT)
+        self.assertEqual(p.wait(timeout=60), 130)
+        self.assertTrue(os.path.exists(child + "-stopped"))
+        self.assertNotIn("did not exit within", self.log_text())
+        self.assertEqual(self.remote_temp(), [])
+
     def test_a_job_that_will_not_exit_keeps_its_folder_and_the_cleanup_is_queued(self):
         self.remote_cargo("trap '' TERM INT\ntouch \"$HOME/job-running\"\nwhile [ ! -e \"$HOME/job-stop\" ]; do sleep 0.2; done\ntouch \"$HOME/job-exited\"\n")
         p = self.start("1")

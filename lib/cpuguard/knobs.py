@@ -12,7 +12,7 @@ CEILING_FACTOR_DEFAULT = 2.0
 CEILING_FACTOR_RANGE = (1.0, 3.0)
 MEMORY_HOLD_AT = {"warn": 2, "critical": 4}
 MEM_RESERVE_DEFAULT = None
-MEM_RESERVE_SHARE = 0.25
+MEM_RESERVE_SHARE = 0.0625
 MEM_PER_CORE_DEFAULT = 2.0
 MEM_AVAIL_TAU_S = 6.0
 MEM_PEAK_MARGIN = 1.2
@@ -24,6 +24,7 @@ LINK_DEFAULT = {"enabled": True, "default": True, "cap_pct": LINK_CAP_MAX}
 LINK_OFFERS = ("tests", "all")
 OFFLOAD_AFTER_S = 15.0
 OFFLOAD_MAX_MB = 500
+APP_GONE_S = 15.0
 PEER_TTL_S = 15.0
 PEER_DISK_MARGIN_GB = 5.0
 CLEANUP_GRACE_S = 20.0
@@ -52,6 +53,10 @@ def app_mode():
     if raw.startswith("file:") and len(raw) > len("file:"):
         return "file", raw[len("file:"):]
     raise errors.GuardError("CPU_GUARD_APP=%r is not running, absent or file:<path>" % raw)
+
+
+def app_gone_s():
+    return env_number("CPU_GUARD_APP_GONE", APP_GONE_S)
 
 
 def offload_after_s():

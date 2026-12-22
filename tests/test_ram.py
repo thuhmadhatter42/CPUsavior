@@ -99,16 +99,16 @@ class Headroom(Env):
         now = time.time()
         r = run_entry(cores=4, mem_need=8.0, mem_now=3.0, mem_peak=3.0, since_ts=now - 100)
         v = cg.admission.view(c, self.state([r]), self.readings(20.0, now=now), now)
-        self.assertEqual((v.mem_total_gb, v.mem_reserve_gb, v.mem_avail_gb), (32.0, 8.0, 20.0))
-        self.assertAlmostEqual(v.mem_free_gb, 20.0 - 8.0 - 5.0)
+        self.assertEqual((v.mem_total_gb, v.mem_reserve_gb, v.mem_avail_gb), (32.0, 2.0, 20.0))
+        self.assertAlmostEqual(v.mem_free_gb, 20.0 - 2.0 - 5.0)
         t = v.take(2, 4.0)
         self.assertAlmostEqual(t.mem_free_gb, v.mem_free_gb - 4.0)
         self.assertAlmostEqual(t.give(r).mem_free_gb, v.mem_free_gb - 4.0 + 8.0)
 
-    def test_the_reserve_is_a_quarter_of_ram_unless_set(self):
-        self.assertEqual(cg.knobs.mem_reserve_gb({}), 8.0)
+    def test_the_reserve_is_a_sixteenth_of_ram_unless_set(self):
+        self.assertEqual(cg.knobs.mem_reserve_gb({}), 2.0)
         self.assertEqual(cg.knobs.mem_reserve_gb({"mem_reserve_gb": 12.0}), 12.0)
-        self.assertEqual(cg.knobs.mem_reserve_gb({"mem_reserve_gb": None}), 8.0)
+        self.assertEqual(cg.knobs.mem_reserve_gb({"mem_reserve_gb": None}), 2.0)
 
     def test_available_memory_is_smoothed_like_idle(self):
         now = time.time()

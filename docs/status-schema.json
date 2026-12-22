@@ -555,7 +555,7 @@
     "mem_reserve_gb": {
       "type": "number",
       "minimum": 0,
-      "description": "Memory kept for J in GB: config mem_reserve_gb, auto = RAM / 4."
+      "description": "Memory kept for J in GB: config mem_reserve_gb, auto = RAM / 16."
     },
     "mem_free_gb": {
       "type": "number",

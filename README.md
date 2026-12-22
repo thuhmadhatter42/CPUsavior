@@ -178,6 +178,10 @@ the linked Mac: one line says where it is and how to fetch it, `status` lists it
 the job itself passed but its results did not come back. Once the folder is gone there, the next `link refresh` forgets it. A result that is a link out of the job's folder on that Mac is not fetched: the folder is kept and the
 log line and the fetch line name it.
 
+With the CPU Savior app closed nothing is gated. A job already waiting leaves the line only when the app has been gone 15 s
+(`CPU_GUARD_APP_GONE`), so an app that restarts or updates keeps every waiter in its place. A stop (Ctrl-C, TERM) of a job on a linked Mac
+goes to the job's whole process group there, as in a terminal.
+
 A linked Mac whose CPU Savior app is closed takes no jobs: `status`, `link check` and the waiting job's line say
 `CPU Savior is not open on <name>` (`needs a newer CPU Savior on <name>` when its guard does not report the app), and the job
 runs or waits here. A job already on its way there is not run there and is run here, once. A job already running there goes on to the end.
@@ -264,7 +268,7 @@ cpu-guard pool set-load off|N|auto                                CPU busy % the
 cpu-guard pool set-memory off|warn|critical                       memory pressure the head waits under while a job runs (default warn)
 cpu-guard pool set-ceiling F                                      most cores running jobs book together, F x pool, 1.0-3.0 (default 2.0)
 cpu-guard pool set-start-fraction F                               share of a job's cores that must be free to start, 0.5-1.0 (default 0.5)
-cpu-guard pool set-mem-reserve GB|auto                            RAM jobs never plan into (default auto = a quarter of the Mac's RAM)
+cpu-guard pool set-mem-reserve GB|auto                            RAM jobs never plan into (default auto = a sixteenth of the Mac's RAM)
 cpu-guard pool set-backfill off|safe|easy                         let small jobs start beside a waiting head (default safe)
 cpu-guard run --sofia yes|no|auto [--return PATH] -- CMD ...      per job: may it run on Sofia (auto = lane, then default); copy these results back
 cpu-guard enter --sofia yes|no|auto ...                           the same switch on enter: it only sets the note in the line (a shell's commands run here); CPU_GUARD_SOFIA=yes|no|auto sets it for enter, run and the door
@@ -511,7 +515,7 @@ Python 3.9+, stdlib only. Version: `VERSION`; tag `cpu-guard-<version>`.
 - **RAM** is charged at the door like cores. A job's need, first that applies: `--mem GB` (asked), `lane set L --mem GB` (lane), what past runs of
   the lane and kind peaked at (learned: p90 of `mem_peak` x 1.2, three finished runs), 2 GB a core (default). Capped at total minus the reserve.
   `usage.measure` writes `mem_now` and `mem_peak` (summed `phys_footprint` of the job's tree) from every waiter pass and every `status`.
-  RAM free for jobs = smoothed available RAM - `mem_reserve_gb` (auto: a quarter of RAM) - what each running job may still grow to.
+  RAM free for jobs = smoothed available RAM - `mem_reserve_gb` (auto: a sixteenth of RAM) - what each running job may still grow to.
   A head that does not fit waits as `ram`; with nothing running the head always goes in. Memory is in GB everywhere.
 - **Backfill** (`pool set-backfill`, default `safe`): while the head waits on ceiling, cores or RAM, a later job starts only when the head would still
   fit at the moment the running jobs could free it (rule b, no estimate needed). `easy` also starts a job whose lane and kind have at least five
