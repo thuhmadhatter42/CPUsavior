@@ -524,37 +524,42 @@ def _classify_builtin(seg, i, cwd=""):
     return None
 
 
-JOBS_TXT = '"$CPU_GUARD_JOBS"'
+DEFAULT_JOBS = 4
 
 
-def build_edits(seg, hit, cwd):
+def jobs_text(written, lane_cores):
+    fallback = written if written and written.isdigit() else str(lane_cores)
+    return '"${CPU_GUARD_JOBS:-%s}"' % fallback
+
+
+def build_edits(seg, hit, cwd, lane_cores):
     kind, tool, sub = hit.kind, hit.tool, hit.sub
     edits = []
     if kind in ("browser", "tsc", "custom") or tool is None:
         return edits
     grants = cli_module().grants
-    inject = grants.grant_flags(kind, grants.version_of(kind, seg[tool].val, cwd), JOBS_TXT)
+    inject = grants.grant_flags(kind, grants.version_of(kind, seg[tool].val, cwd), jobs_text(None, lane_cores))
     found = False
     k = tool + 1
     while k < len(seg):
         v = seg[k].val
         nxt = seg[k + 1] if k + 1 < len(seg) else None
         if re.match(r"^-j(\d+|\$.*|`.*)$", v):
-            edits.append((seg[k].start, seg[k].end, "-j" + JOBS_TXT))
+            edits.append((seg[k].start, seg[k].end, "-j" + jobs_text(v[2:], lane_cores)))
             found = True
         elif v == "-j":
             if nxt is not None and JVAL.match(nxt.val):
-                edits.append((seg[k].start, nxt.end, "-j " + JOBS_TXT))
+                edits.append((seg[k].start, nxt.end, "-j " + jobs_text(nxt.val, lane_cores)))
                 k += 1
             else:
-                edits.append((seg[k].start, seg[k].end, "-j " + JOBS_TXT))
+                edits.append((seg[k].start, seg[k].end, "-j " + jobs_text(None, lane_cores)))
             found = True
         elif v in ("--jobs", "-jobs", "--parallel") and nxt is not None and JVAL.match(nxt.val):
-            edits.append((seg[k].start, nxt.end, v + " " + JOBS_TXT))
+            edits.append((seg[k].start, nxt.end, v + " " + jobs_text(nxt.val, lane_cores)))
             found = True
             k += 1
         elif re.match(r"^--jobs=", v):
-            edits.append((seg[k].start, seg[k].end, "--jobs=" + JOBS_TXT))
+            edits.append((seg[k].start, seg[k].end, "--jobs=" + jobs_text(v[len("--jobs="):], lane_cores)))
             found = True
         k += 1
     if not found and inject:
@@ -736,16 +741,17 @@ def run():
             label = cmd[seg[0].start:seg[-1].end]
         label = cli.lanes.clean_label(label)
 
-        edits = []
-        for hsi, h, _ in hits:
-            edits.extend(build_edits(segs[hsi], h, effective_cwd(segs, hsi, session_cwd)))
-        rewritten = apply_edits(cmd, edits)
-
         try:
             line = cli.admission.preview(lane, hit.kind)
         except Exception as e:
             door_error("door: could not read the line (%s: %s); gated anyway (enter, the one writer, sorts the files out)" % (type(e).__name__, e))
             line = None
+
+        lane_cores = line["place"]["needs"] if line else DEFAULT_JOBS
+        edits = []
+        for hsi, h, _ in hits:
+            edits.extend(build_edits(segs[hsi], h, effective_cwd(segs, hsi, session_cwd), lane_cores))
+        rewritten = apply_edits(cmd, edits)
 
         sizes = size_flags(line, hit.kind)
         try:
@@ -798,9 +804,19 @@ def main():
         door_error("door: %s: %s; command passes ungated" % (type(e).__name__, e))
         out = None
     if out is not None:
-        sys.stdout.write(json.dumps(out) + "\n")
-        sys.stdout.flush()
+        answer(json.dumps(out) + "\n")
     return 0
+
+
+def answer(text):
+    try:
+        if sys.stdout is None:
+            raise OSError("stdout is closed")
+        data = text.encode("utf-8", "replace")
+        while data:
+            data = data[os.write(1, data):]
+    except OSError as e:
+        door_error("door: the answer could not be written (%s: %s); command passes ungated" % (type(e).__name__, e))
 
 
 if __name__ == "__main__":

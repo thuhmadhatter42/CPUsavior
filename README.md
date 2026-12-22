@@ -42,7 +42,7 @@ The hook does not rewrite the command (a rewrite needs an auto-approve, which is
 bypass). It denies it and hands the agent the exact command to send instead:
 
 ```
-__cg=$(~/.claude/scripts/cpu-guard enter --holder $$ --lane Jtools --cores 4 --mem 8 --kind waf --who 54a32719 --label 'waf build'); __cgrc=$?; if [ "$__cgrc" -ge 128 ]; then (exit "$__cgrc"); else eval "$__cg"; fi && ./waf build -j"$CPU_GUARD_JOBS"
+__cg=$(~/.claude/scripts/cpu-guard enter --holder $$ --lane Jtools --cores 4 --mem 8 --kind waf --who 54a32719 --label 'waf build'); __cgrc=$?; if [ "$__cgrc" -ge 128 ]; then (exit "$__cgrc"); else eval "$__cg"; fi && ./waf build -j"${CPU_GUARD_JOBS:-4}"
 ```
 
 `enter` waits in line, then prints `export` lines and traps that give the slot back when
@@ -159,7 +159,9 @@ cpu-guard adopt PID --lane L [--label T]` puts an already-running process (an ag
 - Parallelism is held to the lane's cores: env (`MAKEFLAGS`, `JOBS`, `CMAKE_BUILD_PARALLEL_LEVEL`,
   `CARGO_BUILD_JOBS`, `CPU_GUARD_JOBS`), explicit `-jN` / `--jobs N` rewritten, and
   `xcodebuild -jobs`, `swift build|test -j`, `ninja -j` added where the tool ignores the env. Tools
-  with no knob (npm build, test runners) still count the lane's cores.
+  with no knob (npm build, test runners) still count the lane's cores. Every rewritten flag carries its
+  own fallback (`"${CPU_GUARD_JOBS:-N}"`: the number that was typed, else the lane's cores, else 4), so a
+  line whose `enter` prints nothing still runs with a limit.
 
 ## Session map and signal path
 
@@ -187,15 +189,15 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | entry | bin/cpu-guard | `locate`, `attach`, `__version__` | find the package (release pointer or repo layout), load it, hand it the entry path and version |
 | errors | errors.py | `GuardError`, `Corrupt`, `Interrupted` | the three ways the guard stops |
 | paths | home.py | `guard_home`, `path_of`, `set_entry`, `entry_path`, `version`, `locate` | the data folder; where the entry is and which package it loaded |
-| log | log.py | `get_log`, `info`, `error`, `log_paths` | the house log (houselog beside the package), or stderr with the cause |
+| log | log.py | `get_log`, `info`, `error`, `failing`, `log_paths` | the house log (houselog beside the package), or stderr with the cause; a failure that repeats is one line per 5 min |
 | files | store.py | `locked`, `atomic_write`, `default_config`, `default_state`, `_check_config`, `_check_state`, `load_config`, `load_state` | lock, atomic write, check, self-heal; every 0.2.0 field is checked when present and defaulted when absent |
 | machine | machine.py | `sysctl_int`, `logical_cpus`, `ram_gb`, `cpu_ticks`, `cpu_reading`, `cpu_busy`, `memory_reading`, `mem_avail_gb`, `vm_pages`, `load_avg`, `host_name` | the one CPU reading (host_statistics, 0.25 s window), the one pressure reading, the one available-RAM reading (host_statistics64: free + inactive + purgeable pages), the one libSystem handle |
 | knobs | knobs.py | `pool_size`, `auto_pool`, `busy_limit`, `memory_holds`, `gate_memory`, `start_fraction`, `ceiling_factor`, `mem_reserve_gb`, `backfill_mode` | pool, reserve, load gate, memory gate, start fraction, ceiling, RAM kept for J, backfill mode: the settings admission reads |
 | lanes | lanes.py | `lane_cfg`, `ensure_lane`, `lane_need`, `lane_option`, `derive_lane`, `resolve_lane`, `clean_label` | a lane's settings and optional fields; the lane of a folder; a job's size from its lane |
 | admission | admission.py | `need`, `mem_need`, `charge`, `headroom`, `view`, `View`, `decide`, `settle`, `preview`, `blocked_by`, `line_head`, `wait_reasons`, `mem_needs`, `line_place`, `shadow`, `fits_beside`, `holds_head`, `backfill_pick`, `beside_notes`, `head_eta`, `first_fit_after`, `smooth_idle`, `smooth_mem`, `free_cores`, `ceiling`, `booked`, `paced` | who goes in next (the head, a job passed over a stalled head, or a backfill that cannot delay the head), why the rest wait, where a job stands |
 | history | history.py | `record`, `load`, `estimates`, `learned_mem`, `trim` | one line per finished job in `history.jsonl`; what a lane and kind usually take in time and RAM |
-| words | say.py | `n_cores`, `n_gb`, `wait_text`, `place_text`, `admit_text`, `fmt_dur`, `now_iso`, `tell` | every sentence people read: the one message, durations, stderr that cannot end the wait |
-| processes | proctable.py | `libproc`, `live_pids`, `table`, `rusage`, `default_holder`, `parse_ps`, `read_ps`, `read_cwds`, `read_uids`, `read_sessions`, `cpu_times`, `held_tree`, `is_agent_row`, `is_runtime_row` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers, uids, Claude session files, exact CPU time per pid (`proc_pid_rusage`) |
+| words | say.py | `n_cores`, `n_gb`, `wait_text`, `place_text`, `admit_text`, `fmt_dur`, `now_iso`, `put`, `tell`, `out` | every sentence people read: the one message, durations, the one writer to stdout and stderr, a closed one cannot end the wait |
+| processes | proctable.py | `libproc`, `live_pids`, `all_pids`, `exe_path`, `exec_path`, `uid_of`, `table`, `rusage`, `default_holder`, `parse_ps`, `read_ps`, `read_cwds`, `read_uids`, `read_sessions`, `cpu_times`, `held_tree`, `is_agent_row`, `is_runtime_row` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers, uids, Claude session files, exact CPU time per pid (`proc_pid_rusage`) |
 | meter | meter.py | `read_rows`, `measure`, `classify`, `owners`, `tally`, `top_of`, `is_protected`, `tick`, `report`, `set_nice` | every process's CPU, named by who started it (in line, agent, Claude itself, J's apps, system, other); the one place that lowers a priority (nice 10, never a signal) |
 | use | usage.py | `job_cores_used`, `sample_job`, `measure` | the cores each running job really uses; its RAM footprint now and at peak |
 | reload | reload.py | `code_stamp`, `module_files`, `reexec`, `resume_argv`, `remember_argv` | a waiter moves onto newly installed code (entry, release pointer or any module file) with its ticket and place |

@@ -457,7 +457,7 @@ class TheDoorEdits(DoorCase):
                 f.write("#!/bin/sh\necho %s\n" % version)
             os.chmod(p, 0o755)
         line, _ = self.gated("cd a && ./ninja all")
-        self.assertTrue(line.endswith('./ninja -j "$CPU_GUARD_JOBS" all'), line)
+        self.assertTrue(line.endswith('./ninja -j "${CPU_GUARD_JOBS:-4}" all'), line)
         line, _ = self.gated("cd b && ./ninja all")
         self.assertTrue(line.endswith("./ninja all"), line)
         line, _ = self.gated("./ninja all", cwd=os.path.join(self.work, "b"))
@@ -465,15 +465,15 @@ class TheDoorEdits(DoorCase):
 
     def test_the_door_reads_the_same_table(self):
         line, _ = self.gated("ninja all", path=self.fake_ninja("1.12.1"))
-        self.assertTrue(line.endswith('ninja -j "$CPU_GUARD_JOBS" all'), line)
+        self.assertTrue(line.endswith('ninja -j "${CPU_GUARD_JOBS:-4}" all'), line)
         line, _ = self.gated("ninja all", path=self.fake_ninja("1.13.0"))
         self.assertTrue(line.endswith("ninja all"), line)
         line, _ = self.gated("ninja -j8 all", path=self.fake_ninja("1.13.0"))
-        self.assertTrue(line.endswith('ninja -j"$CPU_GUARD_JOBS" all'), line)
+        self.assertTrue(line.endswith('ninja -j"${CPU_GUARD_JOBS:-8}" all'), line)
         line, _ = self.gated("swift test")
-        self.assertTrue(line.endswith('swift test -j "$CPU_GUARD_JOBS"'), line)
+        self.assertTrue(line.endswith('swift test -j "${CPU_GUARD_JOBS:-4}"'), line)
         line, _ = self.gated("xcodebuild -scheme X")
-        self.assertTrue(line.endswith('xcodebuild -jobs "$CPU_GUARD_JOBS" -scheme X'), line)
+        self.assertTrue(line.endswith('xcodebuild -jobs "${CPU_GUARD_JOBS:-4}" -scheme X'), line)
 
 
 if __name__ == "__main__":

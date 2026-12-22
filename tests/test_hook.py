@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import resource
 import shlex
 import shutil
@@ -220,48 +221,51 @@ class Fixtures(DoorCase):
         self.passes("~/.claude/scripts/cpu-guard run --lane Jtools -- ./waf build")
 
     def test_heavy_commands_are_gated_and_capped(self):
-        j = '"$CPU_GUARD_JOBS"'
+        def J(n=4):
+            return '"${CPU_GUARD_JOBS:-%d}"' % n
+
+        j = J()
         cases = [
-            ("make -j8 2>&1 | tail", ["make -j" + j + " 2>&1 | tail"], ["-j8"]),
-            ("cd x && ./waf build -j6", ["cd x && ./waf build -j" + j], ["-j6"]),
+            ("make -j8 2>&1 | tail", ["make -j" + J(8) + " 2>&1 | tail"], ["-j8"]),
+            ("cd x && ./waf build -j6", ["cd x && ./waf build -j" + J(6)], ["-j6"]),
             ("xcodebuild -scheme X build", ["xcodebuild -jobs " + j + " -scheme X build"], []),
-            ("xcodebuild -scheme X -jobs 12 build", ["-jobs " + j + " build"], ["12"]),
+            ("xcodebuild -scheme X -jobs 12 build", ["-jobs " + J(12) + " build"], ["12"]),
             ("swift build", ["swift build -j " + j], []),
             ("swift test --filter Foo", ["swift test -j " + j + " --filter Foo"], []),
-            ("swift build -j 12", ["swift build -j " + j], ["12"]),
+            ("swift build -j 12", ["swift build -j " + J(12)], ["12"]),
             ("npm run build", ["npm run build"], []),
             ("pnpm build", ["pnpm build"], []),
             ("yarn build", ["yarn build"], []),
             ("./build-app.sh", ["./build-app.sh"], []),
-            ("sh /x/scripts/build-slot.sh ./waf -j4 build", ["build-slot.sh ./waf -j" + j + " build"], ["-j4"]),
+            ("sh /x/scripts/build-slot.sh ./waf -j4 build", ["build-slot.sh ./waf -j" + J(4) + " build"], ["-j4"]),
             ("make -j", ["make -j " + j], []),
-            ("make -j 8 all", ["make -j " + j + " all"], [" 8 "]),
+            ("make -j 8 all", ["make -j " + J(8) + " all"], [" 8 "]),
             ("make -j$(sysctl -n hw.ncpu)", ["make -j" + j], ["sysctl"]),
-            ("make --jobs=16", ["make --jobs=" + j], ["16"]),
-            ("make --jobs 16", ["make --jobs " + j], ["16"]),
-            ("cmake --build build -j 12", ["cmake --build build -j " + j], ["12"]),
-            ("cmake --build build --parallel 12", ["--parallel " + j], ["12"]),
+            ("make --jobs=16", ["make --jobs=" + J(16)], ["16"]),
+            ("make --jobs 16", ["make --jobs " + J(16)], ["16"]),
+            ("cmake --build build -j 12", ["cmake --build build -j " + J(12)], ["12"]),
+            ("cmake --build build --parallel 12", ["--parallel " + J(12)], ["12"]),
             ("ninja", ["ninja -j " + j], []),
-            ("ninja -j20 all", ["ninja -j" + j + " all"], ["-j20"]),
+            ("ninja -j20 all", ["ninja -j" + J(20) + " all"], ["-j20"]),
             ("cargo build --release", ["cargo build --release"], []),
             ("cargo +nightly test", ["cargo +nightly test"], []),
-            ("ctest -j8", ["ctest -j" + j], ["-j8"]),
+            ("ctest -j8", ["ctest -j" + J(8)], ["-j8"]),
             ("go test ./...", ["go test ./..."], []),
             ("time make", ["time make"], []),
-            ("nice -n 5 make -j4", ["nice -n 5 make -j" + j], ["-j4"]),
+            ("nice -n 5 make -j4", ["nice -n 5 make -j" + J(4)], ["-j4"]),
             ("FOO=1 make all", ["FOO=1 make all"], []),
             ("env CC=clang make", ["env CC=clang make"], []),
             ("caffeinate -i make", ["caffeinate -i make"], []),
             ("xcrun xcodebuild -scheme X", ["xcrun xcodebuild -jobs " + j + " -scheme X"], []),
-            ("python3 waf build -j3", ["python3 waf build -j" + j], ["-j3"]),
+            ("python3 waf build -j3", ["python3 waf build -j" + J(3)], ["-j3"]),
             ("python3 ./waf build", ["python3 ./waf build"], []),
-            ("gmake -j4", ["gmake -j" + j], ["-j4"]),
+            ("gmake -j4", ["gmake -j" + J(4)], ["-j4"]),
             ("npm run build:prod", ["npm run build:prod"], []),
             ("npm --prefix web run build", ["npm --prefix web run build"], []),
             ("(cd x && make)", ["(cd x && make)"], []),
             ("true && make; echo done", ["true && make; echo done"], []),
             ("if make; then echo ok; fi", ["if make; then"], []),
-            ("make -j8 && make -j2 test", ["make -j" + j + " && make -j" + j + " test"], ["-j8", "-j2"]),
+            ("make -j8 && make -j2 test", ["make -j" + J(8) + " && make -j" + J(2) + " test"], ["-j8", "-j2"]),
             ("echo go && xcodebuild build\nls", ["xcodebuild -jobs " + j + " build\nls"], []),
         ]
         for cmd, must, must_not in cases:
@@ -269,7 +273,7 @@ class Fixtures(DoorCase):
             for m in must:
                 self.assertIn(m, line, "%r -> %s" % (cmd, line))
             for m in must_not:
-                self.assertNotIn(m, line.split("&& ", 1)[1], "%r -> %s" % (cmd, line))
+                self.assertNotIn(m, re.sub(r"\$\{CPU_GUARD_JOBS:-\d+\}", "J", line.split("&& ", 1)[1]), "%r -> %s" % (cmd, line))
             self.assertTrue(line.split("; esac && ", 1)[1].strip(), line)
 
     def test_a_command_inside_sh_c_is_gated_by_its_own_kind_and_left_as_typed(self):
@@ -286,7 +290,7 @@ class Fixtures(DoorCase):
 
     def test_quoted_text_is_never_rewritten(self):
         line, _ = self.gated('make -j8 CFLAGS="-j9 make" && echo "xcodebuild build -j7"')
-        self.assertIn('-j"$CPU_GUARD_JOBS" CFLAGS="-j9 make"', line)
+        self.assertIn('-j"${CPU_GUARD_JOBS:-8}" CFLAGS="-j9 make"', line)
         self.assertIn('echo "xcodebuild build -j7"', line)
 
     def test_the_deny_text(self):
@@ -774,6 +778,78 @@ class AppCheckFirst(DoorCase):
             text = f.read()
         self.assertIn("a044_missing_module_for_the_test", text)
         self.assertIn("command passes ungated", text)
+
+
+STUB = """#!/bin/sh
+[ "$1" = --version ] && { echo 1.12.1; exit 0; }
+printf '%s' "${0##*/}"
+for a; do printf '|%s' "$a"; done
+echo
+"""
+
+
+class RewrittenLineKeepsItsOwnLimit(DoorCase):
+    CASES = (("make -j8", "make|-j8"), ("make -j", "make|-j|3"), ("make -j 5 all", "make|-j|5|all"), ("ninja", "ninja|-j|3"),
+             ("swift build", "swift|build|-j|3"), ("xcodebuild -scheme X", "xcodebuild|-jobs|3|-scheme|X"),
+             ("cargo build -j 7", "cargo|build|-j|7"), ("cargo build --jobs=6", "cargo|build|--jobs=6"),
+             ("make -j$(sysctl -n hw.ncpu)", "make|-j3"))
+
+    def setUp(self):
+        DoorCase.setUp(self)
+        self.bin = os.path.join(self.work, "bin")
+        os.makedirs(self.bin)
+        for tool in ("make", "ninja", "swift", "xcodebuild", "cargo"):
+            self.write(os.path.join("bin", tool), STUB, 0o755)
+        self.env["PATH"] = self.bin + os.pathsep + self.env["PATH"]
+        self.flag = os.path.join(self.work, "app-flag")
+        open(self.flag, "w").close()
+        self.env["CPU_GUARD_APP"] = "file:" + self.flag
+        self.assertEqual(self.cli("lane", "set", "L", "--cores", "3").returncode, 0)
+        self.shells = [s for s in ("sh", "bash", "zsh") if shutil.which(s)]
+        self.assertEqual(self.shells, ["sh", "bash", "zsh"])
+
+    def lines(self):
+        return [(cmd, want, self.gated(cmd, env={"CPU_GUARD_LANE": "L"})[0]) for cmd, want in self.CASES]
+
+    def shell(self, shell, line):
+        return self.spawn([shell, "-c", line], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env, cwd=self.work)
+
+    def check(self, shell, line, want, cmd):
+        p = self.shell(shell, line)
+        out, err = p.communicate(timeout=60)
+        self.assertEqual((p.returncode, out.strip()), (0, want), (shell, cmd, line, err))
+
+    def test_the_app_quits_before_enter(self):
+        lines = self.lines()
+        os.remove(self.flag)
+        for cmd, want, line in lines:
+            for shell in self.shells:
+                self.check(shell, line, want, cmd)
+
+    def test_enter_crashes(self):
+        lines = self.lines()
+        crash = self.write("crash", '#!/bin/sh\necho "Traceback: boom" >&2\nexit 1\n', 0o755)
+        for cmd, want, line in lines:
+            broken = "__cg=$(" + shlex.quote(crash) + " enter " + line.split(" enter ", 1)[1]
+            for shell in self.shells:
+                self.check(shell, broken, want, cmd)
+
+    def test_the_app_quits_while_the_shell_waits_in_line(self):
+        lines = [x for x in self.lines() if x[0] in ("make -j8", "ninja", "swift build", "xcodebuild -scheme X", "cargo build -j 7")]
+        self.assertEqual(self.cli("pool", "set", "1").returncode, 0)
+        self.assertEqual(self.cli("pool", "set-ceiling", "1.0").returncode, 0)
+        for cmd, want, line in lines:
+            for shell in self.shells:
+                open(self.flag, "w").close()
+                holder = self.popen_cli("run", "--lane", "H", "--cores", "1", "--", "sleep", "30")
+                self.wait_until(lambda: self.status()["running"])
+                p = self.shell(shell, line)
+                self.wait_until(lambda: self.status()["queue"])
+                os.remove(self.flag)
+                out, err = p.communicate(timeout=60)
+                self.assertEqual((p.returncode, out.strip()), (0, want), (shell, cmd, err))
+                helpers.reap(holder)
+                self.wait_until(lambda: not self.status()["running"])
 
 
 if __name__ == "__main__":
