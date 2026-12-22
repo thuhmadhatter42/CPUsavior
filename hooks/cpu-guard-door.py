@@ -21,10 +21,10 @@ def guard_home():
 
 
 class Tok(object):
-    __slots__ = ("start", "end", "val")
+    __slots__ = ("start", "end", "val", "raw")
 
-    def __init__(self, start, end, val):
-        self.start, self.end, self.val = start, end, val
+    def __init__(self, start, end, val, raw):
+        self.start, self.end, self.val, self.raw = start, end, val, raw
 
     def __repr__(self):
         return "Tok(%d,%d,%r)" % (self.start, self.end, self.val)
@@ -84,7 +84,7 @@ def tokenize(s):
 
     def end_word(at):
         if state["ws"] is not None:
-            seg.append(Tok(state["ws"], at, "".join(state["buf"])))
+            seg.append(Tok(state["ws"], at, "".join(state["buf"]), s[state["ws"]:at]))
             state["ws"] = None
             state["buf"] = []
 
@@ -227,7 +227,12 @@ VALUE_FLAGS["env"] = ("-u", "-S", "-C", "-P")
 VALUE_FLAGS["caffeinate"] = ("-t", "-w")
 VALUE_FLAGS["timeout"] = VALUE_FLAGS["gtimeout"] = ("-k", "-s", "--kill-after", "--signal")
 VALUE_FLAGS["xcrun"] = ("-sdk", "--sdk", "-toolchain", "--toolchain")
-WRAPPERS = FLAG_SKIP + ("nice", "env", "caffeinate", "arch", "timeout", "gtimeout", "xcrun")
+VALUE_FLAGS["sudo"] = ("-C", "-D", "-g", "-h", "-p", "-R", "-r", "-t", "-T", "-U", "-u", "--close-from", "--chdir", "--group",
+                       "--host", "--prompt", "--chroot", "--role", "--type", "--command-timeout", "--other-user", "--user")
+VALUE_FLAGS["xargs"] = ("-E", "-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "-a", "-d", "--arg-file", "--delimiter",
+                        "--max-args", "--max-procs", "--max-chars")
+CLUSTERED = ("sudo", "xargs")
+WRAPPERS = FLAG_SKIP + ("nice", "env", "caffeinate", "arch", "timeout", "gtimeout", "xcrun", "sudo", "xargs")
 WRAPPER_POSITIONAL = {"timeout": TIMEOUT_DUR, "gtimeout": TIMEOUT_DUR}
 FOREACH_VALUE_FLAGS = ("--include", "--exclude", "--from", "-j", "--jobs")
 RUNNER_WORDS = ("exec", "dlx", "x", "run")
@@ -245,6 +250,24 @@ LIGHT = {
 }
 
 
+SHORT_LIGHT = {"make": ("npvhq", "CfIjloOWE"), "gmake": ("npvhq", "CfIjloOWE"), "ninja": ("nth", "Cfjkldw")}
+
+
+def light_call(tool, args):
+    light, valued = SHORT_LIGHT.get(tool, ("", ""))
+    for a in own_flags(args):
+        if a in LIGHT["make" if tool == "gmake" else tool]:
+            return True
+        if a[:1] != "-" or a[1:2] == "-":
+            continue
+        for c in a[1:]:
+            if c in light:
+                return True
+            if c in valued or not c.isalpha():
+                break
+    return False
+
+
 def strip_prefix(seg):
     i, n, env = 0, len(seg), {}
     while i < n:
@@ -255,10 +278,11 @@ def strip_prefix(seg):
             i += 1
         elif v in SKIP_KW:
             i += 1
-        elif v in WRAPPERS:
-            k, _ = _arg_start(v, [t.val for t in seg[i + 1:]], assigns=env if v == "env" else None)
+        elif os.path.basename(v) in WRAPPERS:
+            w = os.path.basename(v)
+            k, _ = _arg_start(w, [t.val for t in seg[i + 1:]], assigns=env if w == "env" else None)
             i += 1 + k
-            if v in WRAPPER_POSITIONAL and i < n and WRAPPER_POSITIONAL[v].match(seg[i].val):
+            if w in WRAPPER_POSITIONAL and i < n and WRAPPER_POSITIONAL[w].match(seg[i].val):
                 i += 1
         else:
             break
@@ -272,6 +296,15 @@ def _in_real_search(path, cwd):
     return len(parts) == 1 and bool(cwd) and "real-search" in cwd.split("/")
 
 
+def _takes_next(a, valued):
+    if len(a) < 3 or a[0] != "-" or a[1] == "-":
+        return False
+    for j in range(1, len(a)):
+        if "-" + a[j] in valued:
+            return j == len(a) - 1
+    return False
+
+
 def _arg_start(name, args, words=(), assigns=None):
     key = "python" if PYTHON.match(name) else name
     valued = VALUE_FLAGS.get(key, ())
@@ -281,6 +314,8 @@ def _arg_start(name, args, words=(), assigns=None):
         a = args[k]
         if a in valued:
             inline = inline or a in inline_flags
+            k += 2
+        elif key in CLUSTERED and _takes_next(a, valued):
             k += 2
         elif key == "yarn" and a == "workspace":
             k += 2
@@ -451,6 +486,11 @@ def shell_c_text(name, args):
 
 
 SHELL_VALUE_FLAGS = ("--rcfile", "--init-file")
+SHELL_PRINT_ONLY = ("--help", "--version")
+
+
+def option_word(a):
+    return a.replace("-", "").replace("_", "").lower()
 
 
 def shell_script(args):
@@ -461,10 +501,12 @@ def shell_script(args):
             k += 1
             break
         if a.startswith("--"):
+            if a in SHELL_PRINT_ONLY or option_word(a) == "noexec":
+                return None
             k += 2 if a in SHELL_VALUE_FLAGS else 1
             continue
         valued = a.count("o") + a.count("O")
-        if a[0] == "-" and ("c" in a or "s" in a or "n" in a or (valued and "noexec" in args[k + 1:k + 1 + valued])):
+        if a[0] == "-" and ("c" in a or "s" in a or "n" in a or (valued and "noexec" in map(option_word, args[k + 1:k + 1 + valued]))):
             return None
         k += 1 + valued
     return k if k < len(args) else None
@@ -485,16 +527,16 @@ STOP_AT_FLAG = ("make", "gmake", "ninja", "waf", "ctest", "swift", "cargo", "cma
 REDIRECT = re.compile(r"^(?:\d*|&)(?:>>|>&|<&|<<<|>|<)(.*)$")
 
 
-def without_redirects(args):
+def without_redirects(toks):
     out, skip = [], False
-    for a in args:
-        m = REDIRECT.match(a)
+    for t in toks:
+        m = REDIRECT.match(t.raw)
         if skip:
             skip = False
         elif m:
             skip = not m.group(1)
         else:
-            out.append(a)
+            out.append(t.val)
     return out
 
 
@@ -521,8 +563,8 @@ def program_args(name, args):
     return _package_tool(name, args)[1]
 
 
-def info_call(name, args, cwd=""):
-    args = without_redirects(args)
+def info_call(name, toks, cwd=""):
+    args = without_redirects(toks)
     if not any(a in INFO_FLAGS for a in own_flags(args)):
         return False
     if stops_at_flag(name, args, cwd):
@@ -537,7 +579,7 @@ def classify(seg, i, cwd="", rules=None):
     if inner is not None:
         hits = analyze(inner, rules)[1]
         return Hit(hits[0][1].kind, None, None, hits[0][1].rule) if hits else None
-    if vals and info_call(os.path.basename(vals[0]), vals[1:], cwd):
+    if vals and info_call(os.path.basename(vals[0]), seg[i + 1:], cwd):
         if rules and custom_rule(os.path.basename(vals[0]), " ".join(vals), rules) is not None:
             door_error("door: help/version call passed ungated, skipping custom rule: %s" % " ".join(vals)[:200])
         return None
@@ -571,9 +613,9 @@ def _classify_builtin(seg, i, cwd=""):
         if k is not None and fnmatch.fnmatch(os.path.basename(args[k]), "build*.sh"):
             return _builtin("script", i + 1 + k, i + 1 + k)
     if name in ("make", "gmake"):
-        return None if any(a in LIGHT["make"] for a in own_flags(args)) else _builtin("make", i, i)
+        return None if light_call(name, args) else _builtin("make", i, i)
     if name in ("ninja", "waf", "xcodebuild", "ctest"):
-        return None if any(a in LIGHT[name] for a in own_flags(args)) else _builtin(name, i, i)
+        return None if light_call(name, args) else _builtin(name, i, i)
     if name == "swift":
         return _builtin("swift", i, i + 1) if args and args[0] in ("build", "test") else None
     if name == "cargo":

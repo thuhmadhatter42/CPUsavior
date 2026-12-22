@@ -14,6 +14,7 @@ from helpers import GuardCase, HOOK, CLI, PY, ROOT, TMPROOT
 SESSION = "54a32719-1111-2222-3333-444455556666"
 WALL_BUDGET_SECONDS = 10.0
 CUTOFF_LINE = "door took more than 3 s"
+FASTEST_CALL_SECONDS = 2.0
 
 
 def child_cpu():
@@ -78,6 +79,15 @@ class DoorCase(GuardCase):
         r = self.door(command, **kw)
         self.assertEqual((r.returncode, r.stdout), (0, ""), "%r should pass: %s" % (command, r.stdout))
         self.assertFast(r)
+
+
+class Speed(DoorCase):
+    def test_the_fastest_of_several_calls_is_quick_gated_and_passing(self):
+        for command in ("make", "echo hi"):
+            runs = [self.door(command) for _ in range(3)]
+            for r in runs:
+                self.assertFast(r)
+            self.assertLess(min(r.elapsed for r in runs), FASTEST_CALL_SECONDS, "every %r call was slow, so the door is" % command)
 
 
 class Fixtures(DoorCase):
@@ -239,6 +249,29 @@ class Fixtures(DoorCase):
         for cmd in ("bash -n build.sh", "bash -xn build.sh", "bash -o noexec build.sh", "bash -s build.sh", "bash -x deploy.sh",
                     "bash --rcfile build.sh other.sh", "bash -o pipefail test.sh", "bash -c 'echo build.sh'", "bash -x",
                     "bash -eu -o pipefail build.sh --help"):
+            self.passes(cmd)
+
+    def test_a_wrapper_is_known_by_its_basename_with_its_own_value_flags(self):
+        for cmd in ("/usr/bin/env bash build.sh", "/usr/bin/nice make", "/usr/bin/nice -n 5 make", "xargs make",
+                    "xargs -n 1 make", "xargs -0n 1 make", "xargs -I {} make -C {}", "/usr/bin/xargs -P 2 make",
+                    "sudo make", "/usr/bin/sudo -u root make", "sudo -nu root make", "sudo -E FOO=1 make", "sudo --user root make"):
+            self.gated(cmd)
+        for cmd in ("sudo ls", "sudo -u make ls", "xargs -I make ls", "xargs rm", "/usr/bin/env ls", "sudo -h"):
+            self.passes(cmd)
+
+    def test_clustered_dry_run_flags_and_print_only_shell_calls_pass(self):
+        for cmd in ("make -nj8", "make -knj 8", "gmake -sq", "ninja -nv", "ninja -vn", "bash --version build.sh",
+                    "bash --help build.sh", "zsh -o no_exec build.sh", "zsh -o NO_EXEC build.sh", "zsh --no-exec build.sh",
+                    "bash -eo noexec build.sh"):
+            self.passes(cmd)
+        for cmd in ("make -j8n", "make -Cnative", "make -f n.mk", "ninja -v", "ninja -Cnative", "ninja -dstats",
+                    "bash +o noexec build.sh"):
+            self.gated(cmd)
+
+    def test_a_quoted_argument_that_starts_like_a_redirect_is_an_argument(self):
+        for cmd in ("./build.sh '>release' --help", './build.sh "2>log" -h', "./build.sh \\>x --help"):
+            self.gated(cmd)
+        for cmd in ("./build.sh --help >'out file'", "./build.sh --help > 'out file'"):
             self.passes(cmd)
 
     def test_capital_v_is_not_a_help_flag(self):
@@ -508,7 +541,7 @@ class Lanes(DoorCase):
     def test_a_cd_before_the_heavy_command_picks_that_folders_lane(self):
         d = os.path.join(self.work, "target-proj")
         os.makedirs(d)
-        line, _ = self.gated("cd %s && make" % d)
+        line, _ = self.gated("cd %s && make" % shlex.quote(d))
         self.assertEqual(self.lane_of(line), "target-proj")
         line, _ = self.gated("cd target-proj && make")
         self.assertEqual(self.lane_of(line), "target-proj")
@@ -669,6 +702,17 @@ class EndToEnd(DoorCase):
                 f.write('#!/bin/sh\necho "%s args=[$*] MAKEFLAGS=[$MAKEFLAGS] JOBS=[$CPU_GUARD_JOBS] HELD=[$CPU_GUARD_HELD]"\n' % tool)
             os.chmod(p, 0o755)
         return d
+
+    def test_the_line_for_each_wrapper_still_runs_and_carries_the_cap(self):
+        d = self.fake_tools()
+        with open(os.path.join(d, "sudo"), "w") as f:
+            f.write('#!/bin/sh\nexec /usr/bin/env -u MAKEFLAGS "$@"\n')
+        os.chmod(os.path.join(d, "sudo"), 0o755)
+        for cmd, want in (("/usr/bin/env make -j64", "make args=[-j4]"), ("/usr/bin/nice make -j64", "make args=[-j4]"),
+                          ("echo all | xargs make -j64", "make args=[-j4 all]"), ("sudo make -j64", "make args=[-j4] MAKEFLAGS=[]")):
+            r = self.run_gated(cmd)
+            self.assertEqual(r.returncode, 0, (cmd, r.stderr))
+            self.assertIn(want, r.stdout, cmd)
 
     def run_gated(self, cmd, shell="bash"):
         line, _ = self.gated(cmd)
