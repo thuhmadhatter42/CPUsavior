@@ -424,7 +424,7 @@ class WhatEachToolGets(GuardCase):
 
     def test_apples_make_caps_at_j_and_ignores_the_fifo(self):
         mk = self.write("Makefile", "all: a b c d e f\n\t@:\n" + "".join(
-            "%s:\n\t@echo s >> %s; sleep 0.4; echo e >> %s\n" % (t, os.path.join(self.work, "log"), os.path.join(self.work, "log")) for t in "abcdef"))
+            "%s:\n\t@echo s >> %s; sleep 0.4; echo e >> %s\n" % (t, shlex.quote(os.path.join(self.work, "log")), shlex.quote(os.path.join(self.work, "log"))) for t in "abcdef"))
         for argv in (["make", "-f", mk, "-j8", "all"], ["make", "-f", mk, "all"]):
             open(os.path.join(self.work, "log"), "w").close()
             r = self.cli("run", "--lane", "T", "--cores", "3", "--", "/usr/bin/make", *argv[1:])
@@ -436,6 +436,29 @@ class WhatEachToolGets(GuardCase):
                 depth += 1 if m == "s" else -1
                 peak = max(peak, depth)
             self.assertEqual(peak, 3, argv)
+
+
+class SpacedHome(DoorCase):
+    def setUp(self):
+        DoorCase.setUp(self)
+        self.env["CPU_GUARD_HOME"] = os.path.join(self.work, "home with space")
+
+    def test_makeflags_never_carries_a_path_with_a_space_and_make_still_runs(self):
+        mk = self.write("Makefile", "all:\n\t@echo \"$$MAKEFLAGS|$$CPU_GUARD_JOBSERVER\"\n")
+        r = self.cli("run", "--lane", "T", "--cores", "3", "--", "/usr/bin/make", "-f", "Makefile", cwd=os.path.dirname(mk))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        flags, server = r.stdout.strip().splitlines()[-1].split("|")
+        self.assertNotIn("home with space", flags)
+        self.assertIn("home with space", server)
+        with open(os.path.join(self.env["CPU_GUARD_HOME"], "logs", "cpu-guard.log")) as f:
+            self.assertIn("which MAKEFLAGS cannot carry", f.read())
+
+    def test_a_new_ninja_gets_its_cap_as_a_flag_when_it_cannot_join(self):
+        d = os.path.join(self.work, "bin")
+        os.makedirs(d)
+        p = self.write(os.path.join("bin", "ninja"), "#!/bin/sh\necho 1.13.0\n", 0o755)
+        line, _ = self.gated("ninja all", path=os.path.dirname(p) + os.pathsep + self.env["PATH"])
+        self.assertTrue(line.endswith('ninja -j "$CPU_GUARD_JOBS" all'), line)
 
 
 class TheDoorEdits(DoorCase):

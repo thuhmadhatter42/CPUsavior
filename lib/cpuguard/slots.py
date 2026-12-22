@@ -172,7 +172,11 @@ def drop_ticket(ticket, cause="exited"):
 
 def caps_env(cores, fifo=None):
     n = str(int(cores))
-    makeflags = "-j" + n + ((" --jobserver-auth=fifo:" + fifo) if fifo else "")
+    makeflags = "-j" + n
+    if fifo and slotfiles.makeflags_can_carry(fifo):
+        makeflags += " --jobserver-auth=fifo:" + fifo
+    elif fifo:
+        log.warn("job FIFO %r has a space, which MAKEFLAGS cannot carry: capped by -j%s alone, no shared jobserver" % (fifo, n))
     caps = [("CPU_GUARD_JOBS", n), ("MAKEFLAGS", makeflags), ("JOBS", n), ("CMAKE_BUILD_PARALLEL_LEVEL", n),
             ("CARGO_BUILD_JOBS", n), ("CPU_GUARD_HELD", "1")]
     if fifo:
