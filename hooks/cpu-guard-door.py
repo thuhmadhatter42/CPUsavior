@@ -83,9 +83,14 @@ def tokenize(s):
             return "".join(state["buf"]).startswith("-")
         if not seg:
             return False
-        if seg[-1].val in ("-j", "--jobs", "-jobs"):
-            return True
         flag = seg[-1].val
+        if flag in ("-j", "--jobs", "-jobs"):
+            return True
+        names = {os.path.basename(t.val) for t in seg}
+        if names & J_IN_CLUSTER and (flag in ("--jo", "--job") or re.match(r"^-[A-Za-z]*j=?$", flag)):
+            return True
+        if (flag == "--parallel" and names & {"cmake", "ctest"}) or (flag == "-p" and "go" in names):
+            return True
         takes_procs = flag == "--max-procs" or (flag.startswith("-") and flag.endswith("P"))
         return takes_procs and any(os.path.basename(t.val) == "xargs" for t in seg)
 
@@ -509,6 +514,11 @@ SHELLS = ("sh", "bash", "zsh", "dash", "ksh")
 
 
 def shell_c_text(name, args):
+    k = shell_c_at(name, args)
+    return None if k is None else args[k]
+
+
+def shell_c_at(name, args):
     if name not in SHELLS:
         return None
     k, has_c = 0, False
@@ -520,7 +530,7 @@ def shell_c_text(name, args):
         if not a.startswith("--") and "c" in a[1:]:
             has_c = True
         k += 1
-    return args[k] if has_c and k < len(args) else None
+    return k if has_c and k < len(args) else None
 
 
 SHELL_VALUE_FLAGS = ("--rcfile", "--init-file")
@@ -676,8 +686,90 @@ DEFAULT_JOBS = 4
 
 
 def jobs_text(written, lane_cores):
-    fallback = written if written and written.isdigit() else str(lane_cores)
-    return '"${CPU_GUARD_JOBS:-%s}"' % fallback
+    if not (written and written.isdigit() and int(written)):
+        return '"${CPU_GUARD_JOBS:-%s}"' % lane_cores
+    n = int(written)
+    return written if n == 1 else at_most("${CPU_GUARD_JOBS:-%d}" % n, n)
+
+
+def at_most(granted, n):
+    return '"$((%s<%d?%s:%d))"' % (granted, n, granted, n)
+
+
+def unquoted(raw):
+    chars, i, n, piece, plain = [], 0, len(raw), 0, False
+    while i < n:
+        c = raw[i]
+        if c in "'\"" or raw[i:i + 2] == "$'":
+            quote = "$'" if c == "$" else c
+            j = i + len(quote)
+            piece += 1
+            plain = False
+            while j < n and raw[j] != quote[-1]:
+                step = 1
+                if raw[j] == "\\" and quote != "'":
+                    if quote == "$'":
+                        return None
+                    if raw[j + 1:j + 2] and raw[j + 1] in '"\\$`':
+                        step = 2
+                chars.append((raw[j + step - 1], j, j + step, quote, piece))
+                j += step
+            i = j + 1
+        elif c == "\\":
+            piece += 1
+            plain = False
+            if raw[i + 1:i + 2] not in ("", "\n"):
+                chars.append((raw[i + 1], i, i + 2, "\\", piece))
+            i += 2
+        else:
+            if not plain:
+                piece += 1
+                plain = True
+            chars.append((c, i, i + 1, "", piece))
+            i += 1
+    return chars
+
+
+def requote(tok, edits):
+    chars = unquoted(tok.raw)
+    if chars is None or "".join(c[0] for c in chars) != tok.val:
+        return None
+    out = []
+    for a, b, text in edits:
+        cs = chars[a:b] if b > a else chars[a - 1:a] if a else chars[:1]
+        if not cs or cs[0][3] not in ("'", '"', "$'") or len({c[4] for c in cs}) != 1:
+            return None
+        quote = cs[0][3]
+        if quote == '"':
+            text = re.sub(r'(["\\$`])', r"\\\1", text)
+        elif "'" in text or (quote == "$'" and "\\" in text):
+            return None
+        if b > a:
+            start, end = cs[0][1], cs[-1][2]
+        else:
+            start = end = cs[0][2] if a else cs[0][1]
+        out.append((tok.start + start, tok.start + end, text))
+    return out
+
+
+def inner_edits(seg, cwd, lane_cores):
+    i, _ = strip_prefix(seg)
+    if i >= len(seg):
+        return []
+    name = os.path.basename(seg[i].val)
+    k = shell_c_at(name, [t.val for t in seg[i + 1:]])
+    if k is None:
+        return []
+    tok = seg[i + 1 + k]
+    segs, hits = analyze(tok.val, read_rules(_rules_log))
+    edits = []
+    for si, hit, _ in hits:
+        edits.extend(build_edits(segs[si], hit, effective_cwd(segs, si, cwd), lane_cores))
+    moved = requote(tok, edits)
+    if moved is None:
+        cli_module().log.warn("door: %s -c text cannot be rewritten safely; gated, but a job count inside it is not capped: %r" % (name, tok.val[:200]))
+        return []
+    return moved
 
 
 NO_EDIT_KINDS = ("browser", "tsc", "custom")
@@ -746,9 +838,12 @@ def build_edits(seg, hit, cwd, lane_cores):
         return []
     each, edits, utility = fanned
     jobs = each or jobs_text(None, lane_cores)
+    if hit.tool is None:
+        edits.extend(inner_edits(seg, cwd, lane_cores))
     if hit.kind in NO_EDIT_KINDS:
         return edits
-    stripped = [end for name, _, end in wraps if name == "sudo" and end < len(seg)]
+    stripped = [end for name, at, end in wraps if end < len(seg) and (
+        name == "sudo" or name == "env" and any(t.val in ("-", "-i", "--ignore-environment") for t in seg[at + 1:end]))]
     if utility is not None and utility < len(seg):
         edits.append((seg[utility].start, seg[utility].start, "env " + cap_words(jobs)))
     for end in stripped:
@@ -768,35 +863,86 @@ def after_own_args(seg, tool):
     return None if seg[last].val == "--build" else seg[last].end
 
 
+J_IN_CLUSTER = {"make", "gmake", "ninja", "waf", "cargo"}
+VALUED_BEFORE_J = {"make": "CfIlOoWE", "ninja": "Cfkldtw", "waf": "ozbtfp", "cargo": "pFZC"}
+BARE_JOBS = {"make": ("--jo", "--job", "--jobs"), "cmake": ("--parallel",), "ctest": ("--parallel",)}
+JOB_WORDS = ("--jo", "--job", "--jobs", "-jobs", "--parallel")
+ENDS_OPTIONS = ("make", "cargo", "swift", "go")
+NEGATIVE = re.compile(r"^(-\d+|default)$")
+
+
+def split_j(v, kind):
+    if v[:1] != "-":
+        return None
+    valued = VALUED_BEFORE_J.get(kind)
+    at = 1
+    if valued is not None and v[1:2] != "-":
+        while at < len(v) and v[at] != "j" and v[at].isalpha() and v[at] not in valued:
+            at += 1
+    if v[at:at + 1] != "j":
+        return None
+    head, rest = v[:at + 1], v[at + 1:]
+    if kind == "cargo" and rest[:1] == "=":
+        head, rest = head + "=", rest[1:]
+    return head, rest
+
+
+def is_count(v, kind):
+    return bool(JVAL.match(v) or kind == "cargo" and NEGATIVE.match(v))
+
+
 def jobs_edits(seg, hit, cwd, each, lane_cores, bare):
     def jobs(written=None):
-        return each or jobs_text(written, lane_cores)
+        if not each:
+            return jobs_text(written, lane_cores)
+        if not (written and written.isdigit() and int(written)):
+            return each
+        n = int(written)
+        return "1" if n == 1 or each == "1" else at_most(each[1:-1], n)
 
     kind, tool, sub = hit.kind, hit.tool, hit.sub
     edits = []
     grants = cli_module().grants
     inject = grants.grant_flags(kind, grants.version_of(kind, seg[tool].val, cwd), jobs(), bare)
     found = False
+    native = kind
     k = tool + 1
     while k < len(seg):
         v = seg[k].val
         nxt = seg[k + 1] if k + 1 < len(seg) else None
-        if re.match(r"^-j(\d+|\$.*|`.*)$", v):
-            edits.append((seg[k].start, seg[k].end, "-j" + jobs(v[2:])))
+        counted = nxt is not None and is_count(nxt.val, native)
+        short = split_j(v, native)
+        go_p = native == "go" and re.match(r"^-p(=.*)?$", v)
+        flag, eq, written = v.partition("=")
+        if v == "--" and native == "cmake":
+            native = "make"
+        elif v == "--" and native in ENDS_OPTIONS:
+            break
+        elif short and short[1] and is_count(short[1], native):
+            edits.append((seg[k].start, seg[k].end, short[0] + jobs(short[1])))
             found = True
-        elif v == "-j":
-            if nxt is not None and JVAL.match(nxt.val):
-                edits.append((seg[k].start, nxt.end, "-j " + jobs(nxt.val)))
+        elif short and not short[1]:
+            if counted:
+                edits.append((seg[k].start, nxt.end, short[0] + " " + jobs(nxt.val)))
                 k += 1
             else:
-                edits.append((seg[k].start, seg[k].end, "-j " + jobs()))
+                edits.append((seg[k].start, seg[k].end, short[0] + " " + jobs()))
             found = True
-        elif v in ("--jobs", "-jobs", "--parallel") and nxt is not None and JVAL.match(nxt.val):
+        elif go_p:
+            if eq:
+                edits.append((seg[k].start, seg[k].end, "-p=" + jobs(written)))
+            elif counted:
+                edits.append((seg[k].start, nxt.end, "-p " + jobs(nxt.val)))
+                k += 1
+        elif v in JOB_WORDS and counted:
             edits.append((seg[k].start, nxt.end, v + " " + jobs(nxt.val)))
             found = True
             k += 1
-        elif re.match(r"^--jobs=", v):
-            edits.append((seg[k].start, seg[k].end, "--jobs=" + jobs(v[len("--jobs="):])))
+        elif v in BARE_JOBS.get(native, ()):
+            edits.append((seg[k].start, seg[k].end, v + " " + jobs()))
+            found = True
+        elif eq and flag in JOB_WORDS:
+            edits.append((seg[k].start, seg[k].end, flag + "=" + jobs(written)))
             found = True
         k += 1
     if not found and inject:

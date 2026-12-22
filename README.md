@@ -28,9 +28,13 @@ or `npx|pnpm exec playwright` with `test|screenshot|pdf|open|codegen|cr|ff|wk` (
 `install`, `--help`), `node` on a script path containing `puppeteer` or `playwright`. A `render.py`
 outside real-search, `echo render.py`, `grep playwright file` pass. No -j edits for these.
 
-A heavy command inside `sh|bash|zsh|dash|ksh -c "..."` (any flags: `-lc`, `-o pipefail -c`) is gated by its
-own kind with no -j edits: the string stays as typed, so the env caps (`MAKEFLAGS`, ...) apply but an explicit
-`-jN` inside the quotes stays. `bash -c "echo make"` passes.
+A heavy command inside `sh|bash|zsh|dash|ksh -c "..."` (any flags: `-lc`, `-o pipefail -c`, nested) is gated by
+its own kind, and its text gets the same rewrites as a plain command, inside its own quotes; `env -i` and `sudo` are
+handed the caps. `bash -c "echo make"` passes. A text that cannot be requoted (unquoted, `$'...'` with escapes, one
+job count split over two quotes) stays as typed: gated, env caps apply, and `cpu-guard.log` says it is not capped.
+
+Job counts: every spelling is held to the grant (`-j`, `-jN`, `-kj N`, `--jobs`, `--parallel`, `-jobs`, `go -p`).
+A number at or below the grant runs as typed. Not covered: `MAKEFLAGS=...` typed on the command, and custom rules.
 
 Plus **custom rules** (`cpu-guard rule add`, below): any command that matches one is gated as kind `custom`
 by the same segment logic (first command word, after `nice`, `time`, `cd x &&`, pipes), with no -j edits.
