@@ -50,20 +50,36 @@ def parents_first(table, pids):
 
 def sample_job(entry, table, prev=None, now=None):
     now = time.time() if now is None else now
-    footprint, cpu_ns, unread = 0, 0, 0
+    footprint, cpu_ns, unread = 0, 0, []
     for pid in parents_first(table, tree_pids(table, entry)):
         row = proctable.rusage(pid)
         if row is proctable.GONE:
             continue
         if row is None:
-            unread += 1
+            unread.append(pid)
             continue
         footprint += row["footprint"]
         cpu_ns += row["cpu_ns"] + row["child_ns"]
+    hidden = hidden_times(unread)
+    tops = [p for p in unread if table[p]["ppid"] not in unread]
     cores = None
-    if prev and now > prev["t"] and cpu_ns >= prev["cpu_ns"]:
-        cores = round(min((cpu_ns - prev["cpu_ns"]) / 1e9 / (now - prev["t"]), float(os.cpu_count() or 1)), 2)
-    return {"mem_now": round(footprint / 1024.0 ** 3, 2), "cores_now": cores, "cpu_ns": cpu_ns, "t": now, "unread": unread}
+    if prev and hidden is not None and now > prev["t"] and set(prev.get("tops", ())) <= set(unread):
+        before = prev.get("hidden", {})
+        gain = cpu_ns - prev["cpu_ns"] + sum(ns - before.get(pid, 0) for pid, ns in hidden.items())
+        if gain >= 0:
+            cores = round(min(gain / 1e9 / (now - prev["t"]), float(os.cpu_count() or 1)), 2)
+    return {"mem_now": round(footprint / 1024.0 ** 3, 2), "cores_now": cores, "cpu_ns": cpu_ns, "hidden": hidden, "tops": tops,
+            "t": now, "unread": len(unread)}
+
+
+def hidden_times(pids):
+    if not pids:
+        return {}
+    try:
+        return dict((str(pid), ns) for pid, ns in proctable.ps_times(pids).items())
+    except Exception as e:
+        log.failing("job-cpu-hidden", "cores used: ps time of unreadable pids %s failed, no figure this time: %s: %s" % (sorted(pids), type(e).__name__, e))
+        return None
 
 
 MEM_SAMPLE_EVERY_S = 5.0
@@ -88,7 +104,12 @@ def mem_update(entry, sample, now):
 
 
 def cpu_update(entry, sample):
+    if sample["hidden"] is None:
+        for key in ("cpu_ns", "cpu_at", "cpu_hidden", "cpu_tops", "cores_now"):
+            entry.pop(key, None)
+        return
     entry["cpu_ns"], entry["cpu_at"] = sample["cpu_ns"], sample["t"]
+    entry["cpu_hidden"], entry["cpu_tops"] = sample["hidden"], sample["tops"]
     if sample["cores_now"] is None:
         entry.pop("cores_now", None)
     else:
@@ -98,7 +119,7 @@ def cpu_update(entry, sample):
 def cpu_baseline(entry):
     if entry.get("cpu_ns") is None:
         return None
-    return {"cpu_ns": entry["cpu_ns"], "t": entry["cpu_at"]}
+    return {"cpu_ns": entry["cpu_ns"], "t": entry["cpu_at"], "hidden": entry.get("cpu_hidden", {}), "tops": entry.get("cpu_tops", [])}
 
 
 def measure(state, now):

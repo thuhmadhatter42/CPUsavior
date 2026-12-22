@@ -230,6 +230,8 @@ _ENTRY_OPTIONAL = {
         "mem_at": is_number,
         "cpu_ns": lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0,
         "cpu_at": is_number,
+        "cpu_hidden": _map_of(is_number),
+        "cpu_tops": _list_of(lambda v: isinstance(v, int) and not isinstance(v, bool)),
         "cores_now": _is_gb,
         "mem_unread": lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0,
         "rule": _one_of("a", "b"),

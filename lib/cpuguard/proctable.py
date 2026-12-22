@@ -293,6 +293,20 @@ def read_ps():
     return "\n".join(lines)
 
 
+def ps_times(pids):
+    out = subprocess.run([PS, "-o", "pid=,time=", "-p", ",".join(str(p) for p in sorted(pids))], capture_output=True, text=True, timeout=2)
+    if out.returncode != 0 and out.stderr.strip():
+        raise errors.GuardError("ps failed: %s" % out.stderr.strip()[:200])
+    times = {}
+    for line in out.stdout.splitlines():
+        pid, clock = line.split()
+        seconds = 0.0
+        for part in clock.split(":"):
+            seconds = seconds * 60 + float(part)
+        times[int(pid)] = int(round(seconds * 1e9))
+    return times
+
+
 def parse_lsof(text):
     res, pid = {}, None
     for line in text.splitlines():

@@ -210,7 +210,12 @@ The relay that runs a job on the peer ignores every catchable signal; only an ou
 By hand: `cmd/adopt` -> `slots.running_entry` (adopted). Views: `cmd/status` -> `status.snapshot` (`STATUS_PARTS` over one `inputs`:
 `machine.cpu_reading`, `memory_reading`, `slots.reap`, `smooth_idle`, `free_cores`, `wait_reasons`; `usage.job_cores_used` gives each running
 job's `cores_now` (`ps` only while there are not yet two readings), which `usage.measure` works out from the CPU time the job's tree gained
-since the last sample (`proc_pid_rusage` own plus ended-children time, parents read before children so none is counted twice)) -> JSON / `status.render`. `status`, `procs`, `store` and the schemas in `docs/` are frozen first
+since the last sample (`proc_pid_rusage` own plus ended-children time, parents read before children; a process the guard may not read, such as under `sudo`, is counted from `ps -o time`,
+process by process). Limits: a `sudo` child that starts and ends between two samples is not seen; when the outermost unreadable process
+ends there is no figure for that one sample (its whole time lands in its parent at once). A process reaped during a scan, after its
+parent was read, is missed by that sample and counted again by the next: at most the CPU time it had already been counted for, once,
+and the figure never exceeds the CPU count (`ps -S` does not sum exited children on macOS 12 or later, checked 2026-12-22, so there
+is no single-snapshot source)) -> JSON / `status.render`. `status`, `procs`, `store` and the schemas in `docs/` are frozen first
 for later lanes: fields not sent yet are `x-pending` in the schemas and optional in `store`.
 
 | group | file | block | one job |

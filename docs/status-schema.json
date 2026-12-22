@@ -310,7 +310,7 @@
               "null"
             ],
             "minimum": 0,
-            "description": "Cores the job really uses now, over its pids and everything below them: the CPU time gained between the last two samples, ended and waited-for children included; the summed ps %cpu / 100 only while there are not yet two readings. null = the process table could not be read (logged). Added 0.1.9."
+            "description": "Cores the job really uses now, over its pids and everything below them: the CPU time gained between the last two samples, ended and waited-for children included, with ps's CPU time for processes the guard may not read (sudo); the summed ps %cpu / 100 only while there are not yet two readings. null = the process table could not be read (logged). Added 0.1.9."
           },
           "starting": {
             "type": "boolean",

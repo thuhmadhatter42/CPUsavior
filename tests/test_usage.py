@@ -91,7 +91,7 @@ class SampleJob(GuardCase):
 
     def test_a_lower_sum_sets_a_new_baseline_and_drops_the_old_figure(self):
         entry = {"ticket": "t-1", "cores": 2, "pids": [1], "cpu_ns": 10 ** 10, "cpu_at": 100.0, "cores_now": 8.0}
-        cg.usage.cpu_update(entry, {"cpu_ns": 10 ** 9, "t": 105.0, "cores_now": None, "unread": 1})
+        cg.usage.cpu_update(entry, {"cpu_ns": 10 ** 9, "t": 105.0, "cores_now": None, "unread": 1, "hidden": {}, "tops": []})
         self.assertEqual((entry["cpu_ns"], entry["cpu_at"], entry.get("cores_now")), (10 ** 9, 105.0, None))
 
     def test_a_process_that_ended_during_the_scan_is_not_unread(self):
@@ -109,6 +109,28 @@ class SampleJob(GuardCase):
             self.assertEqual(cg.usage.job_cores_used([measured, new]), {"t-1": 0.2, "t-2": 0.9})
         finally:
             cg.proctable.read_ps = real
+
+    def unreadable(self, pid):
+        real = cg.proctable.rusage
+        cg.proctable.rusage = lambda p: None if p == pid else real(p)
+        self.addCleanup(setattr, cg.proctable, "rusage", real)
+
+    def test_a_process_we_may_not_read_is_counted_from_ps_time(self):
+        p = self.spawn([sys.executable, "-c", helpers.BUSY_CODE])
+        self.wait_until(lambda: p.pid in cg.proctable.table())
+        self.unreadable(p.pid)
+        run = {"ticket": "t-1", "pids": [os.getpid()], "since_ts": time.time()}
+        cg.usage.measure({"running": [run]}, time.time())
+        self.wait_until(lambda: helpers.cpu_seconds(p.pid) >= 1.0, timeout=30)
+        run.pop("mem_at")
+        cg.usage.measure({"running": [run]}, time.time())
+        self.assertGreater(run["cores_now"], 0.3)
+        self.assertGreater(cg.proctable.ps_times([1])[1], 0)
+
+    def test_no_figure_when_an_unreadable_process_ends(self):
+        prev = {"cpu_ns": 0, "t": 1.0, "hidden": {"999999": 10 ** 9}, "tops": [999999]}
+        got = cg.usage.sample_job({"pids": [os.getpid()]}, cg.proctable.table(), prev=prev, now=2.0)
+        self.assertIsNone(got["cores_now"])
 
     def test_parents_are_read_before_their_children(self):
         table = {30: {"ppid": 1}, 20: {"ppid": 30}, 10: {"ppid": 20}}
