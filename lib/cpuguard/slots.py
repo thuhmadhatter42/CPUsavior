@@ -163,7 +163,7 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                 watch.wait(poll)
                 continue
             stays = None if offload_note in (None, "eligible") else offload_note
-            news = say.line_news(shown, place, stays)
+            news = say.line_news(shown, place, stays, time.time())
             if news:
                 text = say.place_text(place, "you're") + ("; %s" % stays if stays else "")
                 say.tell("%s. %s, lane %s. You're in line; don't retry.\n" % (text, ticket, lane))

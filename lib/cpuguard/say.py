@@ -7,6 +7,7 @@ from cpuguard import log, machine
 
 
 AHEAD_NAMED = 5
+REASON_EVERY_S = 30.0
 
 
 def n_cores(n):
@@ -35,19 +36,19 @@ def outside_text(cores):
     return "%.1f cores busy outside the line" % cores
 
 
-def line_news(shown, place, stays):
-    ahead = [e["ticket"] for e in place["ahead"]]
+def line_news(shown, place, stays, now):
+    spot = (place["position"], [e["ticket"] for e in place["ahead"]])
     why, outside = place["holds"]["why"], place["holds"]["outside"]
     if shown is not None:
         if why == "ready":
-            why = shown[2]
-        if outside is None and why == shown[2]:
-            outside = shown[4]
-        same = (place["position"], ahead, why, stays) == shown[:4]
-        moved = outside is not None and (shown[4] is None or abs(outside - shown[4]) >= 1)
-        if same and not moved:
-            return None
-    return (place["position"], ahead, why, stays, outside)
+            why = shown[1]
+        if outside is None and why == shown[1]:
+            outside = shown[3]
+        if spot == shown[0]:
+            moved = outside is not None and (shown[3] is None or abs(outside - shown[3]) >= 1)
+            if ((why, stays) == shown[1:3] and not moved) or now - shown[4] < REASON_EVERY_S:
+                return None
+    return (spot, why, stays, outside, now)
 
 
 def place_text(place, lead):

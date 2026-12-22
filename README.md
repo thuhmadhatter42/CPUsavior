@@ -144,8 +144,8 @@ must not retry.
   Why (2026-12-14 17:41): pool 8, two jobs booked 4 cores each while each used 0.8 of a core, the Mac 58% idle, and
   11 jobs waited 20-44 minutes on "lane busy".
 - **Where you stand**: `enter` / `run` print `CPU Savior: you're #3 in line for 4 cores (2 jobs ahead: t-1096 thekitchen,
-  t-1097 thekitchen); 1.6 free now. t-1098, lane Artemis. You're in line; don't retry.` again whenever the place changes, a new
-  blocker appears, or the outside-the-line figure appears or moves by a whole core, and `CPU Savior: you're in — t-1098, lane Artemis, 4 cores, waited 3m10s.` The door's deny
+  t-1097 thekitchen); 1.6 free now. t-1098, lane Artemis. You're in line; don't retry.` again at once when the place changes, and at
+  most every 30 s for a new blocker or an outside-the-line figure that appears or moves by a whole core, and `CPU Savior: you're in — t-1098, lane Artemis, 4 cores, waited 3m10s.` The door's deny
   text says the same in the future tense (`you'll be #3 ...`).
   After "free now" the line names what holds it: `waiting: RAM: 1.5 GB free for jobs, needs 2 GB` (or the ceiling, load, memory
   pressure, a closed door), `the line waits on t-1096: ...` for a job behind the head, and `7.2 cores busy outside the line` when cores
