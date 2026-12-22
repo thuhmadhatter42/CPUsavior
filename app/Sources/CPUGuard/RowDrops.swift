@@ -7,6 +7,7 @@ final class RowDrops: @unchecked Sendable {
 
     private let lock = NSLock()
     private var last: [String: Int] = [:]
+    private var unread: Set<String> = []
 
     func report(_ list: String, owner: String = "", missing: String, dropped: Int, log: AppLog = .shared) {
         let key = owner.isEmpty ? list : "\(list)\u{1F}\(owner)"
@@ -16,6 +17,25 @@ final class RowDrops: @unchecked Sendable {
         if dropped > 0 {
             let whose = owner.isEmpty ? "" : " (\(owner))"
             log.warn("rows", "dropped \(dropped) row\(dropped == 1 ? "" : "s") with no \(missing) from \(list)\(whose); the rest were read")
+        }
+    }
+
+    func unreadable(_ part: String, error: Error?, log: AppLog = .shared) {
+        lock.lock(); defer { lock.unlock() }
+        guard let error else { unread.remove(part); return }
+        if unread.insert(part).inserted { log.warn("rows", "could not read \(part), the rest was read: \(error)") }
+    }
+
+    static func extra<T>(_ d: Decoder, _ part: String, _ read: () throws -> T) -> T? {
+        let drops = d.userInfo[dropsKey] as? RowDrops ?? shared
+        let log = d.userInfo[logKey] as? AppLog ?? .shared
+        do {
+            let value = try read()
+            drops.unreadable(part, error: nil, log: log)
+            return value
+        } catch {
+            drops.unreadable(part, error: error, log: log)
+            return nil
         }
     }
 

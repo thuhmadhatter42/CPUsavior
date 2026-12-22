@@ -197,9 +197,38 @@ enum JobText {
     }
 
     static func cleanupLine(_ status: GuardStatus?) -> String? {
-        guard let n = status?.cleanupPending, n > 0 else { return nil }
-        let who = status?.peers.first.map { MacNames.peer($0.name) } ?? "A linked Mac"
+        guard let status else { return nil }
+        let aged = status.cleanupAged
+        if let results = keptLine(aged, saying: "results of ", words: {
+            "results of \($0) job\($0 == 1 ? " are" : "s are") still there, \($0 == 1 ? "" : "oldest ")\($1)"
+        }) { return results }
+        if let name = status.cleanupCorrupt.first { return "\(MacNames.peer(name)): the cleanup list can't be read" }
+        if let leftover = keptLine(aged, saying: "leftover process", words: { n, _ in
+            "\(n) folder\(n == 1 ? "" : "s") kept, a finished job is still running"
+        }) { return leftover }
+        if let waiting = keptLine(aged, saying: "not cleaned yet", words: {
+            "\($0) temp folder\($0 == 1 ? "" : "s") not cleaned, \($0 == 1 ? "" : "oldest ")\($1)"
+        }) { return waiting }
+        if let other = keptLine(aged, saying: nil, words: {
+            "\($0) temp folder\($0 == 1 ? "" : "s") kept, \($0 == 1 ? "" : "oldest ")\($1)"
+        }) { return other }
+        guard let n = status.cleanupPending, n > 0 else { return nil }
+        let who = status.peers.first.map { MacNames.peer($0.name) } ?? "A linked Mac"
         return "\(who): \(n) temp folder\(n == 1 ? "" : "s") left"
+    }
+
+    private static func keptLine(_ aged: [GuardStatus.Aged], saying reason: String?, words: (Int, String) -> String) -> String? {
+        let hits = aged.filter { item in reason.map { item.note.contains($0) } ?? true }
+        guard let first = hits.first else { return nil }
+        let there = hits.filter { $0.peer == first.peer }
+        return "\(MacNames.peer(first.peer)): " + words(there.count, hoursOld(there.map(\.ageH).max() ?? 0))
+    }
+
+    private static func hoursOld(_ hours: Double) -> String {
+        guard Shown.valid(hours * 3600, .seconds) != nil else { return "age unknown" }
+        let whole = Int(hours)
+        if whole < 1 { return "under an hour old" }
+        return "\(whole) hour\(whole == 1 ? "" : "s") old"
     }
 }
 

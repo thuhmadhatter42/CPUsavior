@@ -23,6 +23,7 @@ REAL_HOME = pwd.getpwuid(os.getuid()).pw_dir
 LIVE_HOME = os.path.join(REAL_HOME, ".cpu-guard")
 
 os.makedirs(TMPROOT, exist_ok=True)
+SPACELESS_ROOT = next(d for d in (TMPROOT, tempfile.gettempdir(), "/tmp") if not any(c.isspace() for c in d))
 
 _LIVE_RESOLVED = []
 
@@ -200,9 +201,10 @@ def validate(inst, schema, path="$"):
 
 class GuardCase(unittest.TestCase):
     poll = "0.2"
+    home_root = TMPROOT
 
     def setUp(self):
-        self.home = tempfile.mkdtemp(prefix="home-", dir=TMPROOT)
+        self.home = tempfile.mkdtemp(prefix="home-", dir=self.home_root)
         self.work = os.path.realpath(tempfile.mkdtemp(prefix="cgwork-"))
         self.env = without_slot(os.environ)
         self.env["CPU_GUARD_HOME"] = self.home

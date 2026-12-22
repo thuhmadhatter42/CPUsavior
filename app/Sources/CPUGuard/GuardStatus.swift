@@ -26,9 +26,20 @@ struct GuardStatus: Decodable, Equatable {
     var renicedToday: Int?
     var peers: [Peer] = []
     var cleanupPending: Int?
+    var cleanupAged: [Aged] = []
+    var cleanupCorrupt: [String] = []
     var keepersLost: Int?
     var slotLeaks: Int?
     var link: Link?
+
+    struct Aged: Decodable, Equatable {
+        var peer: String
+        var tmp: String
+        var ageH: Double
+        var note: String
+
+        enum CodingKeys: String, CodingKey { case peer, tmp, note; case ageH = "age_h" }
+    }
 
     struct Link: Decodable, Equatable {
         var enabled: Bool?
@@ -309,6 +320,7 @@ struct GuardStatus: Decodable, Equatable {
         case memTotalGB = "mem_total_gb", memAvailGB = "mem_avail_gb", memReserveGB = "mem_reserve_gb", memFreeGB = "mem_free_gb"
         case backfill, peers, renice, link
         case headEta = "head_eta", backfillDelay = "backfill_delay", renicedToday = "reniced_today", cleanupPending = "cleanup_pending"
+        case cleanupAged = "cleanup_aged", cleanupCorrupt = "cleanup_corrupt"
         case keepersLost = "keepers_lost", slotLeaks = "slot_leaks"
     }
 
@@ -341,6 +353,12 @@ struct GuardStatus: Decodable, Equatable {
         renicedToday = try c.decodeIfPresent(Int.self, forKey: .renicedToday)
         peers = try RowDrops.rows(d, c, .peers, "the peers", idKey: "name", missing: "name", required: false)
         cleanupPending = try c.decodeIfPresent(Int.self, forKey: .cleanupPending)
+        cleanupAged = RowDrops.extra(d, "the kept folders") {
+            try RowDrops.rows(d, c, .cleanupAged, "the kept folders", idKey: "tmp", missing: "tmp", required: false)
+        } ?? []
+        cleanupCorrupt = RowDrops.extra(d, "the unreadable cleanup lists") {
+            try c.decodeIfPresent([String].self, forKey: .cleanupCorrupt)
+        }.flatMap { $0 } ?? []
         keepersLost = try c.decodeIfPresent(Int.self, forKey: .keepersLost)
         slotLeaks = try c.decodeIfPresent(Int.self, forKey: .slotLeaks)
         link = try c.decodeIfPresent(Link.self, forKey: .link)
