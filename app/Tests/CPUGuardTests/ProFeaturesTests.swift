@@ -51,7 +51,7 @@ final class ProFeaturesTests: DecodingTestCase {
 
     private static let sinceZeroOneNine: [String: [String]] = [
         "": ["mem_total_gb", "mem_avail_gb", "mem_reserve_gb", "mem_free_gb", "backfill", "head_eta", "backfill_delay", "renice", "reniced_today",
-             "peers", "cleanup_pending", "link", "keepers_lost", "slot_leaks"],
+             "peers", "cleanup_pending", "cleanup_aged", "cleanup_corrupt", "link", "keepers_lost", "slot_leaks"],
         "running": ["kind", "mem_need_gb", "mem_source", "mem_now_gb", "mem_peak_gb", "how", "est_end", "keeper", "keeper_why", "jobserver", "host", "remote"],
         "queue": ["kind", "mem_needs_gb", "offload"],
         "lanes": ["mem_gb", "offload", "sofia"],
@@ -222,6 +222,50 @@ final class ProFeaturesTests: DecodingTestCase {
         XCTAssertEqual(JobText.cleanupLine(s), "Sofia: 1 temp folder left")
         var none = s; none.cleanupPending = 0
         XCTAssertNil(JobText.cleanupLine(none))
+    }
+
+    private func cleanup(_ extra: [String: Any], log: AppLog? = nil) throws -> GuardStatus {
+        let url = Self.fake.appendingPathComponent("status-pro-sample.json")
+        var doc = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        doc["cleanup_aged"] = nil
+        doc["cleanup_corrupt"] = nil
+        doc.merge(extra) { _, new in new }
+        return try GuardStatus.decode(JSONSerialization.data(withJSONObject: doc), log: log, drops: RowDrops())
+    }
+
+    private func kept(_ note: String, _ age: Double, _ peer: String = "sofia", _ tmp: String = "a") -> [String: Any] {
+        ["peer": peer, "tmp": "Downloads/x temp/\(tmp)", "age_h": age, "note": note]
+    }
+
+    func testTheCleanupLineSaysWhenThePersonIsNeeded() throws {
+        let results = "cut off: results of t-1 are kept on sofia in ~/Downloads/x temp/a; fetch: rsync"
+        let leftover = "folder kept: leftover process 41 of finished job t-2 still running on sofia"
+        let waiting = "not cleaned yet: waiting for sofia to be reachable and to show the job gone"
+        func line(_ extra: [String: Any]) throws -> String? { JobText.cleanupLine(try cleanup(extra)) }
+
+        XCTAssertEqual(try line([:]), "Sofia: 1 temp folder left")
+        XCTAssertEqual(try line(["cleanup_aged": [Any](), "cleanup_corrupt": [Any]()]), "Sofia: 1 temp folder left")
+        XCTAssertEqual(try line(["cleanup_aged": [kept(results, 26.4)]]), "Sofia: results of 1 job are still there, 26 hours old")
+        XCTAssertEqual(try line(["cleanup_aged": [kept(leftover, 0), kept(results, 0.2), kept(results, 30, "sofia", "b"), kept(results, 99, "mini")]]),
+                       "Sofia: results of 2 jobs are still there, oldest 30 hours old")
+        XCTAssertEqual(try line(["cleanup_aged": [kept(results, 0.2)]]), "Sofia: results of 1 job are still there, under an hour old")
+        XCTAssertEqual(try line(["cleanup_aged": [kept(leftover, 0)]]), "Sofia: 1 folder kept, a finished job is still running")
+        XCTAssertEqual(try line(["cleanup_aged": [kept(waiting, 25)]]), "Sofia: 1 temp folder not cleaned, 25 hours old")
+        XCTAssertEqual(try line(["cleanup_aged": [kept("some newer reason", 1)]]), "Sofia: 1 temp folder kept, 1 hour old")
+        XCTAssertEqual(try line(["cleanup_pending": 0, "cleanup_corrupt": ["mini"]]), "Mini: the cleanup list can't be read")
+    }
+
+    func testAnUnreadableCleanupKeyIsLoggedOnceAndTheRestIsRead() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cleanup-\(UUID().uuidString)")
+        defer { try? FileManager.default.trashItem(at: dir, resultingItemURL: nil) }
+        let log = AppLog(directory: dir)
+        let s = try cleanup(["cleanup_aged": "no", "cleanup_corrupt": 3], log: log)
+        XCTAssertEqual(s.cleanupAged, [])
+        XCTAssertEqual(s.cleanupCorrupt, [])
+        XCTAssertEqual(JobText.cleanupLine(s), "Sofia: 1 temp folder left")
+        let text = try log.logFiles().map { try String(contentsOf: $0, encoding: .utf8) }.joined()
+        XCTAssertTrue(text.contains("could not read the kept folders"), text)
+        XCTAssertTrue(text.contains("could not read the unreadable cleanup lists"), text)
     }
 
     func testTheRamStepper() {
