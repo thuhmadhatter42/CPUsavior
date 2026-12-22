@@ -59,8 +59,10 @@ echo "== publishing $APP_NAME $V ($TAG) to $GITHUB_REPO$( [ "$DRY" = 1 ] && echo
 echo "== phase 1: checks (read-only)"
 [[ $V =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "VERSION '$V' is not N.N.N"
 [ -f "$PKG" ] || fail "no package at $PKG: run app/build-pkg.sh"
-case "$PKG" in *-NOSMOKE.pkg) fail "$PKG was built with --no-smoke and never launched: a trial, not a release" ;; esac
 ok "package: $PKG"
+rm -rf "$WORK"; mkdir -p "$WORK"
+cp -p "$PKG" "$WORK/$ASSET" && cmp -s "$PKG" "$WORK/$ASSET" || fail "could not stage $ASSET"
+PKG="$WORK/$ASSET"
 why="$(check_signed_pkg "$PKG")" || fail "$why"
 why="$(check_notarized_pkg "$PKG")" || fail "$why"
 ok "signed by '$PKG_IDENTITY', ticket stapled, Gatekeeper says Notarized Developer ID"
@@ -79,12 +81,15 @@ elif [ "$REMOTE_SHA" != "$HEAD_SHA" ]; then gitfail "origin's tag $TAG is at $RE
 [ "${#NOTES[@]}" -gt 0 ] || ok "tree clean, HEAD = tag $TAG = origin's tag ($HEAD_SHA)"
 BUILD_NO="$(git -C "$REPO" rev-list --count HEAD)" || fail "git rev-list --count failed"
 
-rm -rf "$WORK"; mkdir -p "$WORK"
 pkgutil --expand-full "$PKG" "$WORK/expanded" >"$WORK/expand.log" 2>&1 || fail "pkgutil --expand-full failed on $PKG (see $WORK/expand.log)"
 APP="$(find "$WORK/expanded" -type d -name "$APP_NAME.app" -path '*Payload/Applications/*' -prune | head -1)"
 [ -n "$APP" ] || fail "$PKG holds no Applications/$APP_NAME.app"
 PLIST="$APP/Contents/Info.plist"
 pl() { plutil -extract "$1" raw -o - "$PLIST" 2>/dev/null || true; }
+[ "$(pl CPUSmokeTested)" = true ] || fail "the app in the package did not go through the smoke test (a --no-smoke trial, or an old build): rebuild with app/build-pkg.sh"
+[ "$(pl CPUDirty)" = false ] || fail "the app in the package was built from a tree with uncommitted changes: commit, then rebuild"
+WANT_SHA="${TAG_SHA:-$HEAD_SHA}"
+[ "$(pl CPUCommit)" = "$WANT_SHA" ] || fail "the app in the package is stamped with commit '$(pl CPUCommit)', not $WANT_SHA of $TAG: rebuild from that commit"
 [ "$(pl CFBundleShortVersionString)" = "$V" ] || fail "the app in the package is version '$(pl CFBundleShortVersionString)', not $V (stale package; rebuild)"
 APP_BUILD="$(pl CFBundleVersion)"
 [ "$APP_BUILD" = "$BUILD_NO" ] || fail "the app in the package has build number '$APP_BUILD', this commit's is $BUILD_NO: it was built from another commit; rebuild the package from this commit"
@@ -125,7 +130,6 @@ else
   case "$GH_JSON" in *"release not found"*) GH_EXISTS=0 ;; *) fail "could not ask GitHub about release $TAG: $GH_JSON" ;; esac
 fi
 
-cp -p "$PKG" "$WORK/$ASSET" && cmp -s "$PKG" "$WORK/$ASSET" || fail "could not stage $ASSET"
 PKG_SIZE="$(stat -f%z "$WORK/$ASSET")"
 PKG_SHA="$(shasum -a 256 "$WORK/$ASSET" | awk '{print $1}')"
 if [ "$GH_EXISTS" = 1 ]; then

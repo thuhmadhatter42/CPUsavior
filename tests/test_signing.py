@@ -277,6 +277,35 @@ class BuildPkgGateTest(Base):
             self.assertIn("FAIL", f.read())
 
 
+class BuildPkgInnerAppTest(Base):
+    def test_a_failed_inner_app_check_leaves_no_pkg_under_the_release_name(self):
+        repo = os.path.join(self.tmp, "repo")
+        scripts = os.path.join(repo, "app", "scripts")
+        os.makedirs(scripts)
+        shutil.copy(os.path.join(APP_DIR, "build-pkg.sh"), os.path.join(repo, "app"))
+        for n in ("release.conf", "signing.sh", "version.sh"):
+            shutil.copy(os.path.join(SCRIPTS, n), scripts)
+        write(os.path.join(repo, "VERSION"), VERSION + "\n", 0o644)
+        write(os.path.join(repo, "app", "build-app.sh"), FAKE_BUILD_APP)
+        write(os.path.join(scripts, "release.sh"), "#!/bin/bash\nexit 0\n")
+        write(os.path.join(self.bin, "pkgbuild"), PKGBUILD_DROPS_SIGNING)
+        r = subprocess.run(["/bin/bash", os.path.join(repo, "app", "build-pkg.sh")], capture_output=True, text=True,
+                           env=self.env(FAKE_VERSION=VERSION, STUB_SIGNER=PKG_ID, STUB_VERIFY_RC="1"), timeout=120)
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("the app inside the package", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "out", "CPU Savior-%s.pkg" % VERSION)))
+
+
+class BuildAppStampTest(unittest.TestCase):
+    def test_stamps_go_in_and_symbols_come_out_before_signing(self):
+        with open(os.path.join(APP_DIR, "build-app.sh")) as f:
+            s = f.read()
+        signing = s.index('sign_app "$APP"')
+        for step in ("<key>CPUCommit</key>", "<key>CPUDirty</key>", "<key>CPUSmokeTested</key>", "dsymutil ", "strip -S "):
+            self.assertIn(step, s[:signing])
+        self.assertLess(s.index("dsymutil "), s.index("strip -S "))
+
+
 class HardenedRuntimeTest(unittest.TestCase):
     def test_a_hardened_parent_runs_the_kit_and_python(self):
         tmp = tempfile.mkdtemp(prefix="hardened-test-", dir=TMPROOT)

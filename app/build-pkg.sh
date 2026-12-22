@@ -65,17 +65,15 @@ PYEOF
 say "component plist: $(grep -c '<key>BundleIsRelocatable</key>' "$WORK/components.plist") bundles marked not relocatable"
 
 rm -f "$PKG"
+NEW="$WORK/$NAME-$VERSION$SUFFIX.pkg"
 pkgbuild --root "$ROOT" --component-plist "$WORK/components.plist" --identifier "$ID" --version "$VERSION" \
-  --install-location / --ownership recommended --sign "$PKG_IDENTITY" --timestamp "$PKG" >>"$LOG" 2>&1 || die "pkgbuild failed (if a keychain prompt is the reason, J unlocks the keychain; never work around it)"
-[ -f "$PKG" ] || die "no package at $PKG"
+  --install-location / --ownership recommended --sign "$PKG_IDENTITY" --timestamp "$NEW" >>"$LOG" 2>&1 || die "pkgbuild failed (if a keychain prompt is the reason, J unlocks the keychain; never work around it)"
+[ -f "$NEW" ] || die "no package at $NEW"
 
-if ! why="$(check_signed_pkg "$PKG")"; then
-  mv -f "$PKG" "$PKG.REFUSED" || say "FAIL could not rename $PKG"
-  die "$why"
-fi
-pkgutil --check-signature "$PKG" >"$WORK/sig.txt" 2>&1 || die "pkgutil --check-signature failed"
-pkgutil --payload-files "$PKG" >"$WORK/files.txt" 2>>"$LOG" || die "pkgutil --payload-files failed"
-pkgutil --expand "$PKG" "$WORK/expanded" >>"$LOG" 2>&1 || die "pkgutil --expand failed"
+why="$(check_signed_pkg "$NEW")" || die "$why"
+pkgutil --check-signature "$NEW" >"$WORK/sig.txt" 2>&1 || die "pkgutil --check-signature failed"
+pkgutil --payload-files "$NEW" >"$WORK/files.txt" 2>>"$LOG" || die "pkgutil --payload-files failed"
+pkgutil --expand "$NEW" "$WORK/expanded" >>"$LOG" 2>&1 || die "pkgutil --expand failed"
 {
   echo "--- pkgutil --check-signature"; cat "$WORK/sig.txt"
   echo "--- pkgutil --payload-files ($(wc -l <"$WORK/files.txt" | tr -d ' ') entries; the app's top level)"
@@ -87,11 +85,12 @@ grep -qx "./Applications/$NAME.app/Contents/Resources/claude-connect/install.sh"
 grep -q 'relocatable="false"' "$WORK/expanded/PackageInfo" || die "PackageInfo is not relocatable=\"false\""
 ! grep -q '<relocate>' "$WORK/expanded/PackageInfo" || die "PackageInfo lists bundles to relocate: the package would follow a copy found elsewhere"
 grep -q "identifier=\"$ID\"" "$WORK/expanded/PackageInfo" || die "PackageInfo does not carry identifier $ID"
-pkgutil --expand-full "$PKG" "$WORK/full" >>"$LOG" 2>&1 || die "pkgutil --expand-full failed"
+pkgutil --expand-full "$NEW" "$WORK/full" >>"$LOG" 2>&1 || die "pkgutil --expand-full failed"
 dots=$(find "$WORK/full" -name '._*' | wc -l | tr -d ' ')
 say "payload: $(grep -c '/\._' "$WORK/files.txt") ._ entries in the list (attributes); $dots ._ files after unpacking"
 [ "$dots" = 0 ] || die "unpacking leaves $dots ._ files inside the app"
 why="$(check_signed_app "$WORK/full/Payload/Applications/$NAME.app")" || die "the app inside the package: $why"
 say "the app inside the package: Developer ID, team $TEAM_ID, hardened runtime, timestamp on every Mach-O"
+mv -f "$NEW" "$PKG" || die "could not move the checked package to $PKG"
 rm -rf "$ROOT" "$WORK"
 say "built $PKG ($(du -h "$PKG" | cut -f1)), signed '$PKG_IDENTITY', id $ID, version $VERSION. NOT notarized yet (app/scripts/notarize.sh), NOT installed."

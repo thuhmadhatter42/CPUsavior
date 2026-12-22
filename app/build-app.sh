@@ -30,6 +30,10 @@ gated() {
 
 "$HERE/scripts/version.sh" --file "$REPO/VERSION" cli "$REPO/bin/cpu-guard" >>"$LOG" 2>&1 || die "could not stamp VERSION into bin/cpu-guard"
 say "CPU Savior $VERSION: building into $OUT"
+COMMIT="$(git -C "$REPO" rev-parse HEAD 2>>"$LOG")" || die "git rev-parse HEAD failed: the commit is stamped into the app"
+CHANGES="$(git -C "$REPO" status --porcelain 2>>"$LOG")" || die "git status failed: the app records whether the tree was clean"
+DIRTY=false; [ -z "$CHANGES" ] || DIRTY=true
+TESTED=true; [ "$SMOKE" = 1 ] || TESTED=false
 if [ "$TEST" = 1 ]; then
   ( cd "$HERE" && gated "swift test -j \"\${CPU_GUARD_JOBS:-2}\" --scratch-path '$OUT/swiftpm-test'" ) >>"$LOG" 2>&1 || die "swift test failed"
   say "swift test passed ($(grep -Eo 'Executed [0-9]+ tests?, with ([0-9]+ tests? skipped and )?0 failures' "$LOG" | tail -1))"
@@ -78,10 +82,20 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>SUPublicEDKey</key><string>$SPARKLE_PUBLIC_KEY</string>
   <key>SUEnableAutomaticChecks</key><true/>
   <key>SUScheduledCheckInterval</key><integer>86400</integer>
+  <key>CPUCommit</key><string>$COMMIT</string>
+  <key>CPUDirty</key><$DIRTY/>
+  <key>CPUSmokeTested</key><$TESTED/>
 </dict></plist>
 PLIST
 ( cd "$REPO" && "$HERE/scripts/version.sh" --file "$REPO/VERSION" plist "$APP/Contents/Info.plist" ) >>"$LOG" 2>&1 || die "version stamp failed"
 plutil -lint "$APP/Contents/Info.plist" >>"$LOG" || die "bad Info.plist"
+DSYM="$OUT/dsym/$APP_NAME $VERSION ${COMMIT:0:7}.dSYM"
+mkdir -p "$OUT/dsym"
+dsymutil "$BIN" -o "$DSYM" >>"$LOG" 2>&1 || die "dsymutil failed"
+grep -a -q -F "Sources/CPUGuard" "$DSYM/Contents/Resources/DWARF/"* || die "$DSYM holds no symbols of the app; not stripping"
+strip -S "$APP/Contents/MacOS/$APP_NAME" >>"$LOG" 2>&1 || die "strip -S failed"
+! grep -a -q -F -e "$REPO/" -e "$SCRATCH/" "$APP/Contents/MacOS/$APP_NAME" || die "the executable still names local paths after strip -S"
+say "debug symbols kept in $DSYM, stripped from the app"
 why="$(sign_app "$APP" 2>>"$LOG")" || die "signing failed: $why (if a keychain prompt or errSecInternalComponent is in $LOG, J unlocks the keychain; never work around it)"
 why="$(check_signed_app "$APP")" || die "$why"
 say "signed with '$SIGN_IDENTITY', hardened runtime, secure timestamp, no entitlements of its own"
@@ -91,10 +105,11 @@ if [ "$SMOKE" = 0 ]; then
   say "SMOKE SKIPPED (--no-smoke): this build was never launched and must not be published. App: $APP"
   exit 0
 fi
+refuse_app() { mv "$APP" "$APP.REFUSED" || say "FAIL could not rename $APP"; die "$1"; }
 RESULT="$OUT/smoke-result.txt"; rm -f "$RESULT"
 FAKE="$HERE/Tests/fake-cpu-guard/cpu-guard"
 CPU_GUARD_CLI="$FAKE" FAKE_CPU_GUARD_DIR="$OUT/fake-state-smoke" CPU_GUARD_APP_LOG_DIR="$OUT/smoke-logs" \
-  "$APP/Contents/MacOS/CPU Savior" --smoke-test "$RESULT" >>"$LOG" 2>&1 || { cat "$RESULT" 2>/dev/null >&2; die "smoke test failed"; }
-head -1 "$RESULT" | grep -qx OK || die "smoke result is not OK: $(head -1 "$RESULT")"
+  "$APP/Contents/MacOS/CPU Savior" --smoke-test "$RESULT" >>"$LOG" 2>&1 || { cat "$RESULT" 2>/dev/null >&2; refuse_app "smoke test failed"; }
+head -1 "$RESULT" | grep -qx OK || refuse_app "smoke result is not OK: $(head -1 "$RESULT")"
 cat "$RESULT" | tee -a "$LOG"
 say "SMOKE OK ($(grep -c '^ok' "$RESULT") checks). App: $APP"
