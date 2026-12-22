@@ -310,7 +310,7 @@
               "null"
             ],
             "minimum": 0,
-            "description": "Cores the job really uses now: the summed ps %cpu of its pids and everything below them, / 100. null = the process table could not be read (logged). Added 0.1.9."
+            "description": "Cores the job really uses now, over its pids and everything below them: the higher of the summed ps %cpu / 100 and the CPU time gained between the last two samples, ended and waited-for children included. null = the process table could not be read (logged). Added 0.1.9."
           },
           "starting": {
             "type": "boolean",

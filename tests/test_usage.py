@@ -1,5 +1,7 @@
 import os
+import subprocess
 import sys
+import time
 import unittest
 
 import helpers
@@ -67,6 +69,35 @@ class SampleJob(GuardCase):
     def test_a_process_that_may_not_be_read_is_counted_not_fatal(self):
         got = cg.usage.sample_job({"pids": [1]}, {1: {"ppid": 0, "uid": 0}})
         self.assertEqual((got["mem_now"], got["unread"]), (0.0, 1))
+
+    def test_cores_count_the_children_that_ended_between_two_samples(self):
+        churn = ("import subprocess,sys\nsys.stdin.readline()\nfor i in range(3):\n"
+                 " subprocess.run([sys.executable,'-c','import time\\nwhile time.process_time()<0.4: pass'])\n"
+                 "print('done',flush=True)\nsys.stdin.readline()")
+        p = self.spawn([sys.executable, "-c", churn], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        run = {"ticket": "t-1", "pids": [p.pid], "since_ts": time.time()}
+        state = {"running": [run]}
+        cg.usage.measure(state, time.time())
+        p.stdin.write("go\n")
+        p.stdin.flush()
+        self.assertEqual(p.stdout.readline(), "done\n")
+        run.pop("mem_at")
+        cg.usage.measure(state, time.time())
+        window = time.time() - run["since_ts"]
+        self.assertGreater(cg.usage.job_cores_used([run])["t-1"], 1.0 / window)
+        self.assertLess(cg.usage.job_cores_used([run])["t-1"] * window, 3.0)
+        p.stdin.close()
+        p.stdout.close()
+
+    def test_a_tree_read_in_part_keeps_its_baseline_and_never_goes_negative(self):
+        entry = {"cpu_ns": 10 ** 10, "cpu_at": 100.0, "cores_now": 0.9}
+        lower = {"cpu_ns": 10 ** 9, "t": 105.0, "cores_now": None, "unread": 1}
+        self.assertEqual(cg.usage.cpu_update(entry, lower), {})
+        self.assertEqual(cg.usage.cpu_update(entry, dict(lower, unread=0)), {"cpu_ns": 10 ** 9, "cpu_at": 105.0})
+
+    def test_parents_are_read_before_their_children(self):
+        table = {30: {"ppid": 1}, 20: {"ppid": 30}, 10: {"ppid": 20}}
+        self.assertEqual(cg.usage.parents_first(table, {10, 20, 30}), [30, 20, 10])
 
 
 if __name__ == "__main__":

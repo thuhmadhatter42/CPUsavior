@@ -15,6 +15,7 @@ LIBPROC = "/usr/lib/libproc.dylib"
 PROC_PIDT_SHORTBSDINFO, SHORTBSDINFO_WORDS, SZOMB = 13, 16, 5
 RUSAGE_INFO_V2, RUSAGE_WORDS = 2, 64
 RU_USER_TIME, RU_SYSTEM_TIME, RU_FOOTPRINT = 2, 3, 9
+RU_CHILD_USER_TIME, RU_CHILD_SYSTEM_TIME = 12, 13
 PROC_PIDPATHINFO_MAXSIZE = 4096
 PROC_PIDTBSDINFO, BSDINFO_SIZE = 3, 136
 BSDINFO_COMM, BSDINFO_COMM_LEN, BSDINFO_START = 48, 16, 120
@@ -173,7 +174,8 @@ def rusage(pid):
     rc = lib.proc_pid_rusage(pid, RUSAGE_INFO_V2, buf)
     if rc == 0:
         numer, denom = timebase()
-        return {"cpu_ns": (buf[RU_USER_TIME] + buf[RU_SYSTEM_TIME]) * numer // denom, "footprint": int(buf[RU_FOOTPRINT])}
+        return {"cpu_ns": (buf[RU_USER_TIME] + buf[RU_SYSTEM_TIME]) * numer // denom,
+                "child_ns": (buf[RU_CHILD_USER_TIME] + buf[RU_CHILD_SYSTEM_TIME]) * numer // denom, "footprint": int(buf[RU_FOOTPRINT])}
     err = ctypes.get_errno()
     if err in (errno.EPERM, errno.ESRCH):
         return None

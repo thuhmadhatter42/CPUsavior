@@ -208,14 +208,14 @@ class Measured(Env):
     def test_a_sample_writes_now_and_peak_and_only_moves_past_five_percent(self):
         gb = 1 << 30
         try:
-            real = self.patched(lambda pid: {"cpu_ns": 0, "footprint": 2 * gb})
+            real = self.patched(lambda pid: {"cpu_ns": 0, "child_ns": 0, "footprint": 2 * gb})
             first = cg.usage.mem_update(run_entry(), cg.usage.sample_job(run_entry(), self.table(), now=5.0), 5.0)
             self.assertEqual((first["mem_now"], first["mem_peak"]), (2.0, 2.0))
-            cg.proctable.rusage = lambda pid: {"cpu_ns": 0, "footprint": int(2.05 * gb)}
+            cg.proctable.rusage = lambda pid: {"cpu_ns": 0, "child_ns": 0, "footprint": int(2.05 * gb)}
             near = cg.usage.mem_update(run_entry(mem_now=2.0, mem_peak=2.0), cg.usage.sample_job(run_entry(), self.table(), now=10.0), 10.0)
             self.assertNotIn("mem_now", near)
             self.assertEqual(near["mem_peak"], 2.05)
-            cg.proctable.rusage = lambda pid: {"cpu_ns": 0, "footprint": 1 * gb}
+            cg.proctable.rusage = lambda pid: {"cpu_ns": 0, "child_ns": 0, "footprint": 1 * gb}
             down = cg.usage.mem_update(run_entry(mem_now=2.0, mem_peak=2.0), cg.usage.sample_job(run_entry(), self.table(), now=10.0), 10.0)
             self.assertEqual(down["mem_now"], 1.0)
             self.assertNotIn("mem_peak", down)
