@@ -339,7 +339,7 @@ class Fixtures(DoorCase):
             ("cargo build --release", ["cargo build --release"], []),
             ("cargo +nightly test", ["cargo +nightly test"], []),
             ("ctest -j8", ["ctest -j" + J(8)], ["-j8"]),
-            ("go test ./...", ["go test ./..."], []),
+            ("go test ./...", ["go test -p " + j + " ./..."], []),
             ("time make", ["time make"], []),
             ("nice -n 5 make -j4", ["nice -n 5 make -j" + J(4)], ["-j4"]),
             ("FOO=1 make all", ["FOO=1 make all"], []),
@@ -400,6 +400,11 @@ class Fixtures(DoorCase):
                           ("cmake --build b -- -kj64", "cmake --build b -- -kj" + capped(64)),
                           ("go build -p 64 ./...", "go build -p %s ./..." % capped(64)),
                           ("go test -p=64 ./...", "go test -p=%s ./..." % capped(64)),
+                          ("ctest --parallel", "ctest --parallel " + j), ("ctest -j", "ctest -j " + j), ("ctest -j0", "ctest -j" + j),
+                          ("bash -c 'ninja -j 100'", "bash -c 'ninja -j %s'" % capped(100)),
+                          ("cmake --build . --parallel", "cmake --build . --parallel " + j),
+                          ("go build", "go build -p " + j), ("go build -p 2 ./...", "go build -p %s ./..." % capped(2)),
+                          ("go test ./x -args -p 9", "go test -p %s ./x -args -p 9" % j),
                           ("make && mkdir -p $(dirname a/b)", "make && mkdir -p $(dirname a/b)")):
             line, _ = self.gated(cmd)
             self.assertTrue(line.endswith("; esac && " + want), (cmd, line))

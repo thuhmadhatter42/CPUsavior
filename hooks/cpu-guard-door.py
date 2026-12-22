@@ -908,6 +908,8 @@ def jobs_edits(seg, hit, cwd, each, lane_cores, bare):
     edits = []
     grants = cli_module().grants
     inject = grants.grant_flags(kind, grants.version_of(kind, seg[tool].val, cwd), jobs(), bare)
+    if kind == "go":
+        inject = ("-p", jobs())
     found = False
     native = kind
     k = tool + 1
@@ -920,7 +922,7 @@ def jobs_edits(seg, hit, cwd, each, lane_cores, bare):
         flag, eq, written = v.partition("=")
         if v == "--" and native == "cmake":
             native = "make"
-        elif v == "--" and native in ENDS_OPTIONS:
+        elif v == "--" and native in ENDS_OPTIONS or v == "-args" and native == "go":
             break
         elif short and short[1] and is_count(short[1], native):
             edits.append((seg[k].start, seg[k].end, short[0] + jobs(short[1])))
@@ -933,6 +935,7 @@ def jobs_edits(seg, hit, cwd, each, lane_cores, bare):
                 edits.append((seg[k].start, seg[k].end, short[0] + " " + jobs()))
             found = True
         elif go_p:
+            found = True
             if eq:
                 edits.append((seg[k].start, seg[k].end, "-p=" + jobs(written)))
             elif counted:
