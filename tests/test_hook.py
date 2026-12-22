@@ -299,6 +299,10 @@ class Fixtures(DoorCase):
     def test_already_gated_is_left_alone(self):
         self.passes('eval "$(~/.claude/scripts/cpu-guard enter --holder $$ --lane x --who a --label b)" && make -j"$CPU_GUARD_JOBS"')
         self.passes("~/.claude/scripts/cpu-guard run --lane Jtools -- ./waf build")
+        for folder in ("/a/od d", "/a/od d 'x'"):
+            cli = shlex.quote(folder + "/bin/cpu-guard")
+            self.passes("__cg=$(%s enter --holder $$ --lane x); eval \"$__cg\" && make" % cli)
+            self.passes("%s run --lane x -- make" % cli)
 
     def test_heavy_commands_are_gated_and_capped(self):
         def J(n=4):
@@ -938,9 +942,9 @@ class AppCheckFirst(DoorCase):
 
 STUB = """#!/bin/sh
 [ "$1" = --version ] && { echo 1.12.1; exit 0; }
-printf '%s' "${0##*/}"
-for a; do printf '|%s' "$a"; done
-echo
+line=${0##*/}
+for a; do line="$line|$a"; done
+printf '%s\n' "$line"
 """
 
 

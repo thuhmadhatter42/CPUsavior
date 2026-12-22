@@ -673,6 +673,7 @@ def _classify_builtin(seg, i, cwd=""):
 
 
 DEFAULT_JOBS = 4
+CLI_CALL = re.compile(r"""cpu-guard['"]? (?:enter|run)\b""")
 
 
 def jobs_text(written, lane_cores):
@@ -958,7 +959,7 @@ def run():
         return None
     if os.environ.get("CPU_GUARD_HELD") == "1":
         return None
-    if "cpu-guard enter" in cmd or "cpu-guard run" in cmd:
+    if CLI_CALL.search(cmd):
         return None
     segs, hits = analyze(cmd, read_rules(_rules_log))
     if not hits:

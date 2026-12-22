@@ -191,13 +191,15 @@ class EnterLeave(GuardCase):
             self.assertEqual(self.status()["running"], [], "%s: the EXIT trap should have released" % shell)
 
     def test_enter_takes_the_cores_the_job_asks_for(self):
-        r = self.cli("enter", "--lane", "L", "--cores", "2", "--holder", str(self.holder().pid))
+        holder = self.holder()
+        r = self.cli("enter", "--lane", "L", "--cores", "2", "--holder", str(holder.pid))
         self.assertIn("CPU_GUARD_JOBS=2 MAKEFLAGS='-j2 --jobserver-auth=fifo:", r.stdout, r.stderr)
         s = self.status()
         self.assertEqual((s["running"][0]["cores"], s["running"][0]["asked"], s["running"][0]["cores_changed"]), (2, 2, False))
         self.assertIn("asked=2", self.log_text())
         for bad in ("0", "-1", "x"):
             self.assertEqual(self.cli("enter", "--lane", "L", "--cores", bad).returncode, 2, bad)
+        helpers.reap(holder)
         rr = self.cli("run", "--lane", "R", "--cores", "3", "--", "sh", "-c", 'echo "$CPU_GUARD_JOBS"')
         self.assertEqual(rr.stdout.strip(), "3", rr.stderr)
 
