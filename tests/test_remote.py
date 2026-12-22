@@ -600,6 +600,22 @@ class CopyBack(PeerCase):
         self.assertEqual((self.read_repo("r.txt"), os.stat(here).st_mode & 0o777), ("mine\n", 0o444))
         self.assertEqual(self.read_repo("r.txt.from-sofia"), "theirs\n")
 
+    def test_a_returned_link_that_leaves_the_repo_is_refused_and_kept_on_the_peer(self):
+        secret = os.path.join(self.rhome, "secret.txt")
+        with open(secret, "w") as f:
+            f.write("secret\n")
+        r = self.job_that("ln -s %s r.txt; mkdir -p out; ln -s %s out/s.txt; echo ok > out/ok.txt\n" % (shlex.quote(secret), shlex.quote(secret)), ["r.txt", "out"])
+        self.assertEqual(r.returncode, 74, r.stderr)
+        self.assertEqual(self.read_repo("out/ok.txt"), "ok\n")
+        self.assertFalse(os.path.lexists(os.path.join(self.repo, "r.txt")))
+        self.assertFalse(os.path.lexists(os.path.join(self.repo, "out", "s.txt")))
+        line = [l for l in r.stderr.splitlines() if "are kept on sofia" in l]
+        self.assertEqual(len(line), 1, r.stderr)
+        self.assertIn("a link that leaves the repo", line[0])
+        self.assertIn("out/s.txt, r.txt", line[0])
+        self.assertRegex(self.log_text(), r"ERROR remote: t-\d+: copy-back refused .*r\.txt")
+        self.assertTrue(os.path.islink(os.path.join(self.kept(), "r.txt")))
+
     def test_a_failed_copy_back_keeps_the_jobs_own_exit_code(self):
         r = self.job_that("echo x > r.txt; exit 3\n", ["r.txt"], "touch \"$HOME/rsync-fails\"\n")
         self.assertEqual(r.returncode, 3, r.stderr)

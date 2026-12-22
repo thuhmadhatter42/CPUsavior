@@ -169,7 +169,8 @@ must not retry.
 
 A failed or interrupted copy-back, a lost link with results declared, or a run killed here before the copy-back keeps the folder on
 the linked Mac: one line says where it is and how to fetch it, `status` lists it, and it is never trashed for you. Exit code 74 when
-the job itself passed but its results did not come back. Once the folder is gone there, the next `link refresh` forgets it.
+the job itself passed but its results did not come back. Once the folder is gone there, the next `link refresh` forgets it. A result that is a link out of the job's folder on that Mac is not fetched: the folder is kept and the
+log line and the fetch line name it.
 
 A linked Mac whose CPU Savior app is closed takes no jobs: `status`, `link check` and the waiting job's line say
 `CPU Savior is not open on <name>` (`needs a newer CPU Savior on <name>` when its guard does not report the app), and the job
