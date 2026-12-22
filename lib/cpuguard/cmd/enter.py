@@ -40,9 +40,9 @@ def run(args, tail):
             prefix = "CPU_GUARD_HOME=%s " % shlex.quote(os.environ["CPU_GUARD_HOME"])
         leave_cmd = "%s%s leave --ticket %s" % (prefix, shlex.quote(home.entry_path()), granted["ticket"])
         disarm = "trap - EXIT %s" % " ".join(name for name, _ in leave.SIGNAL_TRAPS)
-        lines = ["trap %s EXIT" % shlex.quote("__cg_rc=$?; %s; %s --rc $__cg_rc; unset __cg_rc" % (disarm, leave_cmd))]
+        lines = ["trap %s EXIT" % shlex.quote("__cg_rc=$?; %s; %s --rc $__cg_rc 2>/dev/null || %s; unset __cg_rc" % (disarm, leave_cmd, leave_cmd))]
         for name, rc in leave.SIGNAL_TRAPS:
-            lines.append("trap %s %s" % (shlex.quote("%s; %s --rc %d; exit %d" % (disarm, leave_cmd, rc, rc)), name))
+            lines.append("trap %s %s" % (shlex.quote("%s; %s --rc %d 2>/dev/null || %s; exit %d" % (disarm, leave_cmd, rc, leave_cmd, rc)), name))
         trap = "\n".join(lines)
         if not say.out(exports + "\n" + trap + "\n"):
             slots.drop_ticket(granted["ticket"], cause="unread")

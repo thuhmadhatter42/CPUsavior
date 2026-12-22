@@ -45,7 +45,12 @@ def split_tail(argv):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     reload.remember_argv(argv)
-    if argv == ["--supports-resume"]:
+    if argv[:1] == ["--supports-resume"]:
+        unknown = reload.unknown_options(build_parser(), argv[1:])
+        if unknown:
+            log.error("--supports-resume: this version cannot resume a waiter that uses %s" % unknown)
+            say.tell("cpu-guard: this version cannot resume a waiter that uses %s\n" % unknown)
+            return 1
         say.out(reload.RESUME_PROTOCOL + "\n")
         return 0
     argv, tail = split_tail(argv)

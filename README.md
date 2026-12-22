@@ -142,8 +142,8 @@ must not retry.
   the reason changes, and `CPU Savior: you're in — t-1098, lane Artemis, 4 cores, waited 3m10s.` The door's deny
   text says the same in the future tense (`you'll be #3 ...`).
 - **New code reaches waiting jobs (0.1.9)**: a waiting `enter` / `run` checks the code stamp every poll: the entry file
-  and every `.py` of the installed package (the release `current` names, or `lib/cpuguard`), by mtime and size. When it has changed and stayed the same for one more poll, and the new file answers `--supports-resume` with
-  `resume 1` (so a rollback to code without resume, or a file that does not run, never gets the ticket), the waiter logs
+  and every `.py` of the installed package (the release `current` names, or `lib/cpuguard`), by mtime and size. When it has changed and stayed the same for one more poll, and the new file answers `--supports-resume run|enter --option ...` (the waiter's own subcommand and option names) with
+  `resume 1` (so a rollback to code without resume or without one of those options, or a file that does not run, never gets the ticket), the waiter logs
   `code changed: waiter t-N pid P re-execs the new code, same ticket` and `exec`s it with a hidden
   `--resume-ticket t-N`: same pid, same ticket, same place in line (`resumed t-N ...` in the log). A new file
   that fails the check is logged once and never run; the waiter keeps its running code. If the file changes again between the check and the switch, the waiter skips that switch and checks
