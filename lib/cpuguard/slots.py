@@ -171,7 +171,7 @@ def drop_ticket(ticket, cause="exited"):
 
 
 def caps_env(cores, fifo=None):
-    n = str(int(cores))
+    n = cores if isinstance(cores, str) else str(int(cores))
     makeflags = "-j" + n
     if fifo and slotfiles.makeflags_can_carry(fifo):
         makeflags += " --jobserver-auth=fifo:" + fifo

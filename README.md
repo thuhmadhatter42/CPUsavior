@@ -35,7 +35,17 @@ own kind with no -j edits: the string stays as typed, so the env caps (`MAKEFLAG
 Plus **custom rules** (`cpu-guard rule add`, below): any command that matches one is gated as kind `custom`
 by the same segment logic (first command word, after `nice`, `time`, `cd x &&`, pipes), with no -j edits.
 
-Not gated: `ssh` / `ssh-rc` (the work runs on the other Mac), anything inside quotes or heredoc
+Caps that survive the wrapper:
+
+- `xargs -P N`: N is lowered to the granted cores, each child gets `max(1, granted // N)` jobs (flag rewritten,
+  caps re-set with `env`), and `-P 0` becomes the granted cores with one job each. Gated as typed, uncapped and
+  logged: a `-P` that is not a plain number (`$N`, `$(nproc)`) and `xargs` inside `xargs`.
+- `sudo` strips the environment, so the caps go through as `sudo VAR=value ...`, and `cmake --build`, `cargo`,
+  `ninja` and `waf` also get `-jN` in the command. `sudo` accepts `VAR=value` when the matched sudoers rule is
+  `ALL` or has `SETENV` (a macOS admin account); under a narrower rule `sudo` refuses the command.
+- An explicit `-jN` inside `sh -c "..."` stays as typed, also under `xargs` or `sudo`.
+
+Not gated: `command -v|-V make` and `sudo -l make` (they only look the tool up), `ssh` / `ssh-rc` (the work runs on the other Mac), anything inside quotes or heredoc
 text, commands that already carry `cpu-guard enter` / `cpu-guard run`.
 
 The hook does not rewrite the command (a rewrite needs an auto-approve, which is a permission

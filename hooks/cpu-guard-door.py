@@ -78,6 +78,17 @@ def tokenize(s):
     state = {"ws": None, "buf": []}
     pending = []
 
+    def in_a_value():
+        if state["ws"] is not None:
+            return "".join(state["buf"]).startswith("-")
+        if not seg:
+            return False
+        if seg[-1].val in ("-j", "--jobs", "-jobs"):
+            return True
+        flag = seg[-1].val
+        takes_procs = flag == "--max-procs" or (flag.startswith("-") and flag.endswith("P"))
+        return takes_procs and any(os.path.basename(t.val) == "xargs" for t in seg)
+
     def begin(at):
         if state["ws"] is None:
             state["ws"] = at
@@ -135,9 +146,7 @@ def tokenize(s):
             state["buf"].append(s[i + 2:j])
             i = j + 1
         elif c == "$" and i + 1 < n and s[i + 1] == "(":
-            flaggy = (state["ws"] is not None and "".join(state["buf"]).startswith("-")) or \
-                     (state["ws"] is None and seg and seg[-1].val in ("-j", "--jobs", "-jobs"))
-            if flaggy or s[i:i + 3] == "$((":
+            if in_a_value() or s[i:i + 3] == "$((":
                 begin(i)
                 j = _balanced(s, i + 1)
                 state["buf"].append(s[i:j])
@@ -182,6 +191,11 @@ def tokenize(s):
             begin(i)
             state["buf"].append(c)
             i += 1
+        elif c == "`" and in_a_value() and s.find("`", i + 1) != -1:
+            begin(i)
+            j = s.find("`", i + 1) + 1
+            state["buf"].append(s[i:j])
+            i = j
         elif c in ";&|()`":
             end_word(i)
             end_seg()
@@ -268,7 +282,26 @@ def light_call(tool, args):
     return False
 
 
-def strip_prefix(seg):
+def flag_letters(a, valued):
+    if a[:1] != "-" or a[1:2] == "-":
+        return ""
+    out = ""
+    for c in a[1:]:
+        out += c
+        if "-" + c in valued:
+            break
+    return out
+
+
+def only_looks_up(wrapper, flags):
+    valued = VALUE_FLAGS.get(wrapper, ())
+    letters = "".join(flag_letters(a, valued) for a in flags)
+    if wrapper == "command":
+        return "v" in letters or "V" in letters
+    return wrapper == "sudo" and ("l" in letters or "--list" in flags)
+
+
+def strip_prefix(seg, wraps=None):
     i, n, env = 0, len(seg), {}
     while i < n:
         v = seg[i].val
@@ -280,7 +313,12 @@ def strip_prefix(seg):
             i += 1
         elif os.path.basename(v) in WRAPPERS:
             w = os.path.basename(v)
-            k, _ = _arg_start(w, [t.val for t in seg[i + 1:]], assigns=env if w == "env" else None)
+            rest = [t.val for t in seg[i + 1:]]
+            k, _ = _arg_start(w, rest, assigns=env if w == "env" else None)
+            if only_looks_up(w, rest[:k]):
+                return n, env
+            if wraps is not None:
+                wraps.append((w, i, i + 1 + k))
             i += 1 + k
             if w in WRAPPER_POSITIONAL and i < n and WRAPPER_POSITIONAL[w].match(seg[i].val):
                 i += 1
@@ -637,39 +675,128 @@ def _classify_builtin(seg, i, cwd=""):
 JOBS_TXT = '"$CPU_GUARD_JOBS"'
 
 
+NO_EDIT_KINDS = ("browser", "tsc", "custom")
+
+
+def procs_flag(seg, at, end):
+    valued = VALUE_FLAGS["xargs"]
+    found = None
+    k = at + 1
+    while k < end:
+        t = seg[k]
+        a = t.val
+        letters = flag_letters(a, valued)
+        attached = None
+        if a == "--max-procs" or letters.endswith("P") and len(letters) == len(a) - 1:
+            if k + 1 < end:
+                v = seg[k + 1]
+                found = (v.start, v.end, "", v.val)
+            k += 2
+            continue
+        if a.startswith("--max-procs="):
+            attached = len("--max-procs=")
+        elif letters.endswith("P"):
+            attached = 1 + len(letters)
+        if attached is not None:
+            found = (t.start, t.end, a[:attached], a[attached:])
+        k += 2 if a in valued or _takes_next(a, valued) else 1
+    return found
+
+
+def fan_out(seg, wraps):
+    flags = []
+    for name, at, end in wraps:
+        if name == "xargs":
+            flag = procs_flag(seg, at, end)
+            if flag:
+                flags.append((flag, end))
+    if not flags:
+        return JOBS_TXT, [], None
+    (start, stop, prefix, value), utility = flags[0]
+    if len(flags) > 1 or not value.isdigit():
+        cli_module().log.warn("door: xargs %s: gated without a rewrite, so its parallel jobs are not capped" % (
+            "inside xargs" if len(flags) > 1 else "-P %r is not a plain number" % value[:40]))
+        return None
+    n = int(value)
+    if n == 1:
+        return JOBS_TXT, [], None
+    if n == 0:
+        procs, each = '"${CPU_GUARD_JOBS:-0}"', "1"
+    else:
+        granted = "${CPU_GUARD_JOBS:-%d}" % n
+        fewer = "%s<%d?%s:%d" % (granted, n, granted, n)
+        procs, each = '"$((%s))"' % fewer, '"$((%s/(%s)))"' % (granted, fewer)
+    return each, [(start, stop, prefix + procs)], utility
+
+
+def cap_words(jobs):
+    return "".join("${CPU_GUARD_JOBS:+%s=%s} " % pair for pair in cli_module().slots.caps_env(jobs))
+
+
 def build_edits(seg, hit, cwd):
+    wraps = []
+    strip_prefix(seg, wraps)
+    fanned = fan_out(seg, wraps)
+    if fanned is None:
+        return []
+    jobs, edits, utility = fanned
+    if hit.kind in NO_EDIT_KINDS:
+        return edits
+    stripped = [end for name, _, end in wraps if name == "sudo" and end < len(seg)]
+    if utility is not None and utility < len(seg):
+        edits.append((seg[utility].start, seg[utility].start, "env " + cap_words(jobs)))
+    for end in stripped:
+        at = end - 1 if seg[end - 1].val == "--" else end
+        edits.append((seg[at].start, seg[at].start, cap_words(jobs)))
+    if hit.tool is None:
+        return edits
+    return edits + jobs_edits(seg, hit, cwd, jobs, bool(stripped) or utility is not None)
+
+
+def after_own_args(seg, tool):
+    last = tool
+    for k in range(tool + 1, len(seg)):
+        if seg[k].val == "--" or REDIRECT.match(seg[k].raw):
+            break
+        last = k
+    return None if seg[last].val == "--build" else seg[last].end
+
+
+def jobs_edits(seg, hit, cwd, jobs, bare):
     kind, tool, sub = hit.kind, hit.tool, hit.sub
     edits = []
-    if kind in ("browser", "tsc", "custom") or tool is None:
-        return edits
     grants = cli_module().grants
-    inject = grants.grant_flags(kind, grants.version_of(kind, seg[tool].val, cwd), JOBS_TXT)
+    inject = grants.grant_flags(kind, grants.version_of(kind, seg[tool].val, cwd), jobs, bare)
     found = False
     k = tool + 1
     while k < len(seg):
         v = seg[k].val
         nxt = seg[k + 1] if k + 1 < len(seg) else None
         if re.match(r"^-j(\d+|\$.*|`.*)$", v):
-            edits.append((seg[k].start, seg[k].end, "-j" + JOBS_TXT))
+            edits.append((seg[k].start, seg[k].end, "-j" + jobs))
             found = True
         elif v == "-j":
             if nxt is not None and JVAL.match(nxt.val):
-                edits.append((seg[k].start, nxt.end, "-j " + JOBS_TXT))
+                edits.append((seg[k].start, nxt.end, "-j " + jobs))
                 k += 1
             else:
-                edits.append((seg[k].start, seg[k].end, "-j " + JOBS_TXT))
+                edits.append((seg[k].start, seg[k].end, "-j " + jobs))
             found = True
         elif v in ("--jobs", "-jobs", "--parallel") and nxt is not None and JVAL.match(nxt.val):
-            edits.append((seg[k].start, nxt.end, v + " " + JOBS_TXT))
+            edits.append((seg[k].start, nxt.end, v + " " + jobs))
             found = True
             k += 1
         elif re.match(r"^--jobs=", v):
-            edits.append((seg[k].start, seg[k].end, "--jobs=" + JOBS_TXT))
+            edits.append((seg[k].start, seg[k].end, "--jobs=" + jobs))
             found = True
         k += 1
     if not found and inject:
-        at = seg[sub].end
-        edits.append((at, at, " " + " ".join(inject)))
+        words = " ".join(inject)
+        if bare and kind in grants.NEEDS_FLAG_WHEN_BARE:
+            words = "${CPU_GUARD_JOBS:+%s}" % words
+        at = after_own_args(seg, tool) if kind == "cmake" else seg[sub].end
+        if at is not None:
+            edits.append((at, at, " " + words))
     return edits
 
 

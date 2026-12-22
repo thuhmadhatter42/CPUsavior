@@ -268,6 +268,13 @@ class Fixtures(DoorCase):
                     "bash +o noexec build.sh"):
             self.gated(cmd)
 
+    def test_command_v_and_sudo_list_only_look_a_tool_up(self):
+        for cmd in ("command -v make", "command -V make", "command -pv make", "which make", "type make", "hash make",
+                    "command -v make >/dev/null 2>&1 || echo no", "sudo -l make", "sudo --list make"):
+            self.passes(cmd)
+        for cmd in ("command make -j8", "command -p make", "sudo -u lance make", "sudo -ulance make"):
+            self.gated(cmd)
+
     def test_a_quoted_argument_that_starts_like_a_redirect_is_an_argument(self):
         for cmd in ("./build.sh '>release' --help", './build.sh "2>log" -h', "./build.sh \\>x --help"):
             self.gated(cmd)
@@ -709,7 +716,7 @@ class EndToEnd(DoorCase):
             f.write('#!/bin/sh\nexec /usr/bin/env -u MAKEFLAGS "$@"\n')
         os.chmod(os.path.join(d, "sudo"), 0o755)
         for cmd, want in (("/usr/bin/env make -j64", "make args=[-j4]"), ("/usr/bin/nice make -j64", "make args=[-j4]"),
-                          ("echo all | xargs make -j64", "make args=[-j4 all]"), ("sudo make -j64", "make args=[-j4] MAKEFLAGS=[]")):
+                          ("echo all | xargs make -j64", "make args=[-j4 all]"), ("sudo make -j64", "make args=[-j4] MAKEFLAGS=[-j4] JOBS=[4] HELD=[1]")):
             r = self.run_gated(cmd)
             self.assertEqual(r.returncode, 0, (cmd, r.stderr))
             self.assertIn(want, r.stdout, cmd)
@@ -720,6 +727,86 @@ class EndToEnd(DoorCase):
         env["PATH"] = self.fake_tools() + os.pathsep + env["PATH"]
         r = subprocess.run([shell, "-c", line + "; echo status-inside-shell-done"], capture_output=True, text=True, env=env, cwd=self.work, timeout=60)
         return r
+
+    def stubs(self):
+        d = self.fake_tools()
+        show = '#!/bin/sh\necho "%s args=[$*] MAKEFLAGS=[$MAKEFLAGS] JOBS=[$JOBS] CARGO=[$CARGO_BUILD_JOBS] CMAKE=[$CMAKE_BUILD_PARALLEL_LEVEL]"\n'
+        for tool in ("make", "cargo", "cmake", "ninja", "waf", "build.sh"):
+            self.write(os.path.join("bin", tool), show % tool, 0o755)
+        self.write(os.path.join("bin", "sudo"), '''#!/bin/sh
+set_in=""
+while [ $# -gt 0 ]; do case "$1" in -u) shift 2;; --) shift; break;; -*) shift;; *=*) set_in="$set_in '$1'"; shift;; *) break;; esac; done
+printf 'sudo argv=[%s] env=[%s]\\n' "$*" "$set_in"
+eval "exec /usr/bin/env -i PATH=\\"\\$PATH\\" $set_in \\"\\$@\\""
+''', 0o755)
+        return d
+
+    def ran(self, cmd, shell="bash", cores=None):
+        line, _ = self.gated(cmd)
+        if cores:
+            line = line.replace("--cores 4 ", "--cores %d " % cores)
+        env = dict(self.env)
+        env["PATH"] = self.stubs() + os.pathsep + env["PATH"]
+        r = subprocess.run([shell, "-c", line], capture_output=True, text=True, env=env, cwd=self.work, timeout=60)
+        self.assertEqual(r.returncode, 0, (cmd, shell, line, r.stderr))
+        self.assertEqual(self.status()["running"], [], cmd)
+        return r.stdout
+
+    def test_xargs_parallel_times_make_jobs_stays_inside_the_grant(self):
+        four = "1\\n2\\n3\\n4\\n5\\n6\\n7\\n8"
+        for shell in [s for s in ("bash", "zsh", "sh") if shutil.which(s)]:
+            for flag, procs, each in (("-P 2", 2, 2), ("-P2", 2, 2), ("-0P 3", 3, 1), ("-P 16", 4, 1), ("--max-procs=2", 2, 2), ("-P 0", 4, 1)):
+                cmd = "printf '%s\\n' | tr '\\n' '\\0' | xargs %s -n 1 make -j8" % (four, flag)
+                if "0P" not in flag:
+                    cmd = "printf '%s\\n' | xargs %s -n 1 make -j8" % (four, flag)
+                out = self.ran(cmd, shell)
+                self.assertEqual(out.count("make args=[-j%d " % each), 8, (shell, flag, out))
+                self.assertIn("MAKEFLAGS=[-j%d] JOBS=[%d] CARGO=[%d]" % (each, each, each), out, (shell, flag))
+                line, _ = self.gated(cmd)
+                shown = subprocess.run([shell, "-c", "CPU_GUARD_JOBS=4; echo " + line.split("| xargs ", 1)[1].split(" -n 1", 1)[0]],
+                                       capture_output=True, text=True, timeout=60).stdout.strip()
+                self.assertTrue(shown.endswith(str(procs)), (shell, flag, shown))
+
+    def test_xargs_children_without_a_jobs_flag_are_capped_too(self):
+        out = self.ran("echo a b | xargs -P 2 -n 1 make")
+        self.assertEqual(out.count("MAKEFLAGS=[-j2] JOBS=[2]"), 2, out)
+        out = self.ran("echo a | xargs -P 2 ninja")
+        self.assertIn("ninja args=[-j2 a]", out)
+        out = self.ran("echo a | xargs -P 2 -n 1 -- sh -c 'make'")
+        self.assertIn("MAKEFLAGS=[-j2] JOBS=[2]", out)
+
+    def test_xargs_forms_that_cannot_be_rewritten_are_gated_as_typed_and_logged(self):
+        for cmd in ("echo a | xargs -P $(sysctl -n hw.ncpu) make -j8", 'echo a | xargs -P "$N" make -j8',
+                    "echo a | xargs -P `nproc` make -j8", "echo a | xargs -P 2 xargs -P 3 make -j8"):
+            line, _ = self.gated(cmd)
+            self.assertTrue(line.endswith("; esac && " + cmd), line)
+        self.assertIn("gated without a rewrite", self.log_text())
+
+    def test_xargs_rewrite_runs_as_typed_when_the_guard_granted_nothing(self):
+        line, _ = self.gated("echo a | xargs -P 2 -n 1 make")
+        env = dict(self.env)
+        env["PATH"] = self.stubs() + os.pathsep + env["PATH"]
+        for shell in [s for s in ("bash", "zsh", "sh") if shutil.which(s)]:
+            r = subprocess.run([shell, "-c", line.split("; esac && ", 1)[1]], capture_output=True, text=True, env=env, cwd=self.work, timeout=60)
+            self.assertIn("make args=[a] MAKEFLAGS=[] JOBS=[]", r.stdout, (shell, r.stderr))
+
+    def test_sudo_keeps_the_cap(self):
+        caps = "MAKEFLAGS=[-j4] JOBS=[4] CARGO=[4] CMAKE=[4]"
+        cases = (("sudo cmake --build out", "cmake args=[--build out -j4]"),
+                 ("sudo cmake --build out --target x > /dev/stdout", "cmake args=[--build out --target x -j4]"),
+                 ("sudo cargo build --release", "cargo args=[build -j4 --release]"),
+                 ("sudo -u root ninja all", "ninja args=[-j4 all]"),
+                 ("sudo -- waf build", "waf args=[-j4 build]"),
+                 ("sudo cargo build -j 16", "cargo args=[build -j 4]"),
+                 ("sudo ./bin/build.sh", "build.sh args=[]"),
+                 ("sudo sh -c 'make'", "make args=[]"))
+        for shell in [s for s in ("bash", "zsh", "sh") if shutil.which(s)]:
+            for cmd, want in cases:
+                self.stubs()
+                out = self.ran(cmd, shell)
+                self.assertIn(want + " " + caps, out, (shell, cmd, out))
+        out = self.ran("echo a | xargs -P 2 sudo make")
+        self.assertIn("make args=[a] MAKEFLAGS=[-j2] JOBS=[2]", out)
 
     def test_make_runs_capped_and_the_slot_is_released_afterwards(self):
         for shell in [s for s in ("bash", "zsh", "sh") if shutil.which(s)]:
