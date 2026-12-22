@@ -1093,6 +1093,16 @@ class RewrittenLineKeepsItsOwnLimit(DoorCase):
         out, err = p.communicate(timeout=60)
         self.assertEqual((p.returncode, out.strip()), (0, want), (shell, cmd, line, err))
 
+    def test_a_double_dash_after_env_i_stays_before_the_caps(self):
+        make = os.path.join(self.bin, "make")
+        for cmd in ("env -i -- %s -j8" % make, "env - -- %s -j8" % make, "sudo -- %s -j8" % make):
+            line = self.gated(cmd, env={"CPU_GUARD_LANE": "L"})[0]
+            for shell in self.shells:
+                if cmd.startswith("sudo"):
+                    self.assertIn("} -- %s" % make, line)
+                else:
+                    self.check(shell, line, "make|-j3", cmd)
+
     def test_the_app_quits_before_enter(self):
         lines = self.lines()
         os.remove(self.flag)

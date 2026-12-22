@@ -847,12 +847,12 @@ def build_edits(seg, hit, cwd, lane_cores):
         edits.extend(inner_edits(seg, cwd, lane_cores))
     if hit.kind in NO_EDIT_KINDS:
         return edits
-    stripped = [end for name, at, end in wraps if end < len(seg) and (
+    stripped = [(name, end) for name, at, end in wraps if end < len(seg) and (
         name == "sudo" or name == "env" and any(t.val in ("-", "-i", "--ignore-environment") for t in seg[at + 1:end]))]
     if utility is not None and utility < len(seg):
         edits.append((seg[utility].start, seg[utility].start, "env " + cap_words(jobs)))
-    for end in stripped:
-        at = end - 1 if seg[end - 1].val == "--" else end
+    for name, end in stripped:
+        at = end - 1 if name == "sudo" and seg[end - 1].val == "--" else end
         edits.append((seg[at].start, seg[at].start, cap_words(jobs)))
     if hit.tool is None:
         return edits
