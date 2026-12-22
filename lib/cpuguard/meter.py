@@ -25,6 +25,13 @@ def in_app(row):
     return ".app/Contents/" in head(row)
 
 
+def orphaned_app(row):
+    path = head(row)
+    outer, mark, _ = path.rpartition(".app/Contents/")
+    own = path.startswith("/") and " /" not in path.partition(".app/Contents/")[0] and ".framework/" not in outer
+    return row["ppid"] == 1 and bool(mark) and own
+
+
 def is_shell(row):
     return row["name"].lstrip("-") in proctable.SHELLS
 
@@ -46,7 +53,7 @@ def owners(rows, by_pid):
                 break
     agent_of = dict((r["sid"], r["pid"]) for r in rows if "sid" in r)
     for r in rows:
-        if r["pid"] not in owner:
+        if r["pid"] not in owner and not any(orphaned_app(a) for a in chain(by_pid, r)):
             for a in chain(by_pid, r):
                 if a.get("env_sid") in agent_of:
                     owner[r["pid"]] = agent_of[a["env_sid"]]
