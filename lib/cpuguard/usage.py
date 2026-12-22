@@ -51,6 +51,8 @@ def sample_job(entry, table, prev=None, now=None):
     footprint, cpu_ns, unread = 0, 0, 0
     for pid in parents_first(table, tree_pids(table, entry)):
         row = proctable.rusage(pid)
+        if row is proctable.GONE:
+            continue
         if row is None:
             unread += 1
             continue

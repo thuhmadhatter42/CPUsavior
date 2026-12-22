@@ -167,6 +167,9 @@ def timebase():
     return _TIMEBASE[0]
 
 
+GONE = False
+
+
 def rusage(pid):
     lib = libproc()
     buf = (ctypes.c_uint64 * RUSAGE_WORDS)()
@@ -177,7 +180,9 @@ def rusage(pid):
         return {"cpu_ns": (buf[RU_USER_TIME] + buf[RU_SYSTEM_TIME]) * numer // denom,
                 "child_ns": (buf[RU_CHILD_USER_TIME] + buf[RU_CHILD_SYSTEM_TIME]) * numer // denom, "footprint": int(buf[RU_FOOTPRINT])}
     err = ctypes.get_errno()
-    if err in (errno.EPERM, errno.ESRCH):
+    if err == errno.ESRCH:
+        return GONE
+    if err == errno.EPERM:
         return None
     raise errors.GuardError("process usage could not be read for pid %d: %s" % (pid, os.strerror(err)))
 
@@ -366,7 +371,7 @@ def cpu_times(pids):
         except errors.GuardError as e:
             log.error("meter: skipped pid %d, %s" % (pid, e))
             continue
-        if used is not None:
+        if used:
             out[pid] = used["cpu_ns"] / 1e9
     return out
 

@@ -36,7 +36,7 @@ class Libproc(GuardCase):
         self.assertIsNone(cg.proctable.rusage(1))
         p = self.spawn([sys.executable, "-c", "pass"])
         p.wait()
-        self.assertIsNone(cg.proctable.rusage(p.pid))
+        self.assertIs(cg.proctable.rusage(p.pid), cg.proctable.GONE)
 
 
 class SampleJob(GuardCase):
@@ -93,6 +93,12 @@ class SampleJob(GuardCase):
         entry = {"ticket": "t-1", "cores": 2, "pids": [1], "cpu_ns": 10 ** 10, "cpu_at": 100.0, "cores_now": 8.0}
         cg.usage.cpu_update(entry, {"cpu_ns": 10 ** 9, "t": 105.0, "cores_now": None, "unread": 1})
         self.assertEqual((entry["cpu_ns"], entry["cpu_at"], entry.get("cores_now")), (10 ** 9, 105.0, None))
+
+    def test_a_process_that_ended_during_the_scan_is_not_unread(self):
+        p = self.spawn([sys.executable, "-c", "pass"])
+        p.wait()
+        got = cg.usage.sample_job({"pids": [p.pid]}, {p.pid: {"ppid": os.getpid(), "uid": os.getuid()}})
+        self.assertEqual(got["unread"], 0)
 
     def test_parents_are_read_before_their_children(self):
         table = {30: {"ppid": 1}, 20: {"ppid": 30}, 10: {"ppid": 20}}
