@@ -25,7 +25,8 @@ while [ $# -gt 0 ]; do
 done
 
 . "$HERE/release.conf"
-for v in APP_NAME TAG_PREFIX GITHUB_REPO SPARKLE_ACCOUNT SPARKLE_PUBLIC_KEY; do
+. "$HERE/signing.sh"
+for v in APP_NAME TAG_PREFIX GITHUB_REPO SPARKLE_ACCOUNT SPARKLE_PUBLIC_KEY PKG_IDENTITY; do
   [ -n "${!v:-}" ] || { echo "release.conf has no $v" >&2; exit 2; }
 done
 
@@ -58,7 +59,11 @@ echo "== publishing $APP_NAME $V ($TAG) to $GITHUB_REPO$( [ "$DRY" = 1 ] && echo
 echo "== phase 1: checks (read-only)"
 [[ $V =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "VERSION '$V' is not N.N.N"
 [ -f "$PKG" ] || fail "no package at $PKG: run app/build-pkg.sh"
+case "$PKG" in *-NOSMOKE.pkg) fail "$PKG was built with --no-smoke and never launched: a trial, not a release" ;; esac
 ok "package: $PKG"
+why="$(check_signed_pkg "$PKG")" || fail "$why"
+why="$(check_notarized_pkg "$PKG")" || fail "$why"
+ok "signed by '$PKG_IDENTITY', ticket stapled, Gatekeeper says Notarized Developer ID"
 
 [ -z "$(git -C "$REPO" status --porcelain)" ] || gitfail "the tree has uncommitted or untracked files; commit them, then rebuild the package"
 HEAD_SHA="$(git -C "$REPO" rev-parse HEAD)" || fail "git rev-parse HEAD failed"
@@ -92,7 +97,7 @@ ASSET_BOM="$(find "$WORK/expanded" -name Bom | head -1)"
 [ -n "$ASSET_BOM" ] || fail "no Bom in the expanded package"
 AU="$(lsbom -p MUGf "$ASSET_BOM" | grep -E 'Sparkle\.framework/Versions/[^/]+/Autoupdate$' | head -1 || true)"
 [ -n "$AU" ] || fail "the package holds no Sparkle.framework/Versions/*/Autoupdate"
-[ "$(printf '%s' "$AU" | cut -f2)" = root ] || fail "Sparkle's Autoupdate would not be owned by root after installing the package ($(printf '%s' "$AU" | cut -f2- | tr '\t' ' ')): Sparkle refuses a .pkg update for an unsigned app then"
+[ "$(printf '%s' "$AU" | cut -f2)" = root ] || fail "Sparkle's Autoupdate would not be owned by root after installing the package ($(printf '%s' "$AU" | cut -f2- | tr '\t' ' ')): Sparkle refuses the next .pkg update when its helper's signature cannot vouch for itself"
 ok "Autoupdate is root-owned in the package"
 [ -f "$APP/Contents/Resources/WhatsNew.html" ] || fail "the app in the package has no WhatsNew.html"
 NOTES_HTML="$(V="$V" python3 -I - "$APP/Contents/Resources/WhatsNew.html" <<'PYEOF'

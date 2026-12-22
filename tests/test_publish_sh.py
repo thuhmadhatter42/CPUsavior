@@ -101,6 +101,28 @@ echo "generate_keys $*" >> "$CALL_LOG"
 echo "${STUB_KEY:-$REAL_PUBKEY}"
 '''
 
+PKGUTIL_STUB = r'''#!/bin/bash
+if [ "$1" = --check-signature ]; then
+  echo "pkgutil $*" >> "$CALL_LOG"
+  [ -n "${STUB_UNSIGNED:-}" ] && { echo "Status: no signature"; exit 1; }
+  printf 'Package "x":\n   Certificate Chain:\n    1. %s\n' "${STUB_SIGNER:-Developer ID Installer: J Shriver (9WTFGV63S2)}"; exit 0
+fi
+exec /usr/sbin/pkgutil "$@"
+'''
+
+XCRUN_STUB = r'''#!/bin/bash
+echo "xcrun $*" >> "$CALL_LOG"
+[ "$1 $2" = "stapler validate" ] || { echo "unexpected xcrun $*" >&2; exit 99; }
+exit "${STUB_VALIDATE_RC:-0}"
+'''
+
+SPCTL_STUB = r'''#!/bin/bash
+echo "spctl $*" >> "$CALL_LOG"
+echo "${@: -1}: ${STUB_VERDICT:-accepted}" >&2
+echo "source=${STUB_SOURCE:-Notarized Developer ID}" >&2
+exit "${STUB_SPCTL_RC:-0}"
+'''
+
 WHATSNEW = """<!doctype html><body><h1>What's New</h1>
 <h2>9.8.7</h2>
 <ul><li>Check for Updates works.</li></ul>
@@ -126,7 +148,8 @@ class PublishShTest(unittest.TestCase):
             os.makedirs(d)
         os.makedirs(os.path.join(self.repo, "app", "scripts"))
         shutil.copy(os.path.join(SCRIPTS, "publish.sh"), os.path.join(self.repo, "app", "scripts", "publish.sh"))
-        shutil.copy(os.path.join(SCRIPTS, "release.conf"), os.path.join(self.repo, "app", "scripts", "release.conf"))
+        for n in ("release.conf", "signing.sh"):
+            shutil.copy(os.path.join(SCRIPTS, n), os.path.join(self.repo, "app", "scripts", n))
         with open(os.path.join(self.repo, "VERSION"), "w") as f:
             f.write(V + "\n")
         self.git_env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
@@ -141,6 +164,7 @@ class PublishShTest(unittest.TestCase):
         self.sparkle = os.path.join(self.stubs, "sparkle")
         os.makedirs(self.bin); os.makedirs(self.sparkle)
         for d, name, body in ((self.bin, "gh", GH_STUB), (self.bin, "curl", CURL_STUB),
+                              (self.bin, "pkgutil", PKGUTIL_STUB), (self.bin, "xcrun", XCRUN_STUB), (self.bin, "spctl", SPCTL_STUB),
                               (self.sparkle, "sign_update", SIGN_STUB), (self.sparkle, "generate_keys", KEYS_STUB)):
             p = os.path.join(d, name)
             with open(p, "w") as f:
@@ -254,6 +278,33 @@ class PublishShTest(unittest.TestCase):
         self.assertIn("Public steps completed: none", out)
         self.assertEqual(self.writes(calls), [], "a refusal publishes nothing")
         return out
+
+    def test_b_unsigned_pkg(self):
+        self.refuses("is not signed", STUB_UNSIGNED="1")
+
+    def test_b_pkg_signed_by_somebody_else(self):
+        self.refuses("is not signed by", STUB_SIGNER="Developer ID Installer: Somebody (AAAAAAAAAA)")
+
+    def test_b_pkg_not_stapled(self):
+        self.refuses("no stapled notarization ticket", STUB_VALIDATE_RC="65")
+
+    def test_b_pkg_not_accepted(self):
+        self.refuses("does not accept", STUB_SPCTL_RC="3", STUB_VERDICT="rejected")
+
+    def test_b_pkg_accepted_but_not_notarized(self):
+        self.refuses("does not call", STUB_SOURCE="Developer ID")
+
+    def test_b_nosmoke_pkg(self):
+        trial = os.path.join(self.out, "CPU Savior-%s-NOSMOKE.pkg" % V)
+        shutil.copy(self.pkg, trial)
+        self.refuses("never launched", "--pkg", trial)
+
+    def test_b_checks_come_before_sparkles_signature(self):
+        r, out, calls = self.run_publish("--dry-run")
+        self.assertEqual(r.returncode, 0, out)
+        first = next(i for i, c in enumerate(calls) if c.startswith("sign_update"))
+        for tool in ("pkgutil", "xcrun stapler validate", "spctl"):
+            self.assertLess(next(i for i, c in enumerate(calls) if c.startswith(tool)), first, tool)
 
     def test_b_dirty_tree(self):
         with open(os.path.join(self.repo, "stray.txt"), "w") as f:

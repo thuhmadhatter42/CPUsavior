@@ -5,13 +5,15 @@ REPO="$(cd "$HERE/.." && pwd)"
 DEFAULT_OUT="/Volumes/MBP 2026/10-dev/CPUsavior-build"
 [ -d "/Volumes/MBP 2026" ] || DEFAULT_OUT="${TMPDIR:-/tmp}/CPUsavior-build"
 OUT="${CPU_GUARD_BUILD:-$DEFAULT_OUT}"; OUT="${OUT%/}"
-TEST=0
-for a in "$@"; do case $a in --test) TEST=1 ;; *) echo "unknown option $a" >&2; exit 2 ;; esac; done
+TEST=0; SMOKE=1
+for a in "$@"; do case $a in --test) TEST=1 ;; --no-smoke) SMOKE=0 ;; *) echo "unknown option $a" >&2; exit 2 ;; esac; done
 mkdir -p "$OUT"
 LOG="$OUT/build-app.log"
 say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*" | tee -a "$LOG" >&2; }
 die() { say "FAIL $*"; say "see $LOG"; exit 1; }
 trap 'say "FAIL unexpected error at line $LINENO: $BASH_COMMAND"' ERR
+. "$HERE/scripts/release.conf"
+. "$HERE/scripts/signing.sh"
 
 VERSION="$("$HERE/scripts/version.sh" --file "$REPO/VERSION" show)" || die "bad VERSION"
 SCRATCH="$OUT/swiftpm"
@@ -53,8 +55,6 @@ cp "$REPO/hooks/cpu-guard-door" "$REPO/hooks/cpu-guard-door.py" "$KIT/hooks/"
 chmod 755 "$KIT/install.sh" "$KIT/uninstall.sh" "$KIT/bin/cpu-guard" "$KIT/hooks/cpu-guard-door"
 [ -d "$BINDIR/Sparkle.framework" ] || die "Sparkle.framework is not in $BINDIR"
 ditto "$BINDIR/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
-conf() { ( . "$HERE/scripts/release.conf" && eval "printf '%s' \"\${$1:-}\"" ); }
-GITHUB_REPO="$(conf GITHUB_REPO)"; SPARKLE_PUBLIC_KEY="$(conf SPARKLE_PUBLIC_KEY)"
 [ -n "$GITHUB_REPO" ] && [ -n "$SPARKLE_PUBLIC_KEY" ] || die "scripts/release.conf has no GITHUB_REPO / SPARKLE_PUBLIC_KEY"
 SU_FEED_URL="https://github.com/$GITHUB_REPO/releases/latest/download/appcast.xml"
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -82,10 +82,15 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 ( cd "$REPO" && "$HERE/scripts/version.sh" --file "$REPO/VERSION" plist "$APP/Contents/Info.plist" ) >>"$LOG" 2>&1 || die "version stamp failed"
 plutil -lint "$APP/Contents/Info.plist" >>"$LOG" || die "bad Info.plist"
-codesign --force --sign - "$APP/Contents/Frameworks/Sparkle.framework" >>"$LOG" 2>&1 || die "codesign Sparkle failed"
-codesign --force --sign - "$APP" >>"$LOG" 2>&1 || die "ad-hoc codesign failed"
+why="$(sign_app "$APP" 2>>"$LOG")" || die "signing failed: $why (if a keychain prompt or errSecInternalComponent is in $LOG, J unlocks the keychain; never work around it)"
+why="$(check_signed_app "$APP")" || die "$why"
+say "signed with '$SIGN_IDENTITY', hardened runtime, secure timestamp, no entitlements of its own"
 say "built $APP ($(du -sh "$APP" | cut -f1)); $(lipo -info "$APP/Contents/MacOS/CPU Savior" | sed 's/.*: //')"
 
+if [ "$SMOKE" = 0 ]; then
+  say "SMOKE SKIPPED (--no-smoke): this build was never launched and must not be published. App: $APP"
+  exit 0
+fi
 RESULT="$OUT/smoke-result.txt"; rm -f "$RESULT"
 FAKE="$HERE/Tests/fake-cpu-guard/cpu-guard"
 CPU_GUARD_CLI="$FAKE" FAKE_CPU_GUARD_DIR="$OUT/fake-state-smoke" CPU_GUARD_APP_LOG_DIR="$OUT/smoke-logs" \
