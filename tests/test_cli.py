@@ -10,7 +10,7 @@ import time
 import unittest
 
 import helpers
-from helpers import GuardCase, ROOT, CLI, PY, VERSION, validate
+from helpers import GuardCase, ROOT, CLI, PY, VERSION, validate, SPACELESS_ROOT
 
 BANNED = ("please", "you can", "allows you to", "lets you", "simply", "easily", "in order to", "this will")
 
@@ -147,6 +147,8 @@ class Surface(GuardCase):
 
 
 class EnterLeave(GuardCase):
+    home_root = SPACELESS_ROOT
+
     def setUp(self):
         GuardCase.setUp(self)
         self.env["CPU_GUARD_FAKE_CPU"] = "90,5,5"
@@ -393,6 +395,8 @@ class FailOpen(GuardCase):
 
 
 class Run(GuardCase):
+    home_root = SPACELESS_ROOT
+
     def test_exit_code_passes_through(self):
         for code in (0, 7, 42):
             r = self.cli("run", "--lane", "R", "--", "sh", "-c", "exit %d" % code)

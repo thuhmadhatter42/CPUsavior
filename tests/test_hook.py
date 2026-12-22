@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 import helpers
-from helpers import GuardCase, HOOK, CLI, PY, ROOT, TMPROOT
+from helpers import GuardCase, HOOK, CLI, PY, ROOT, TMPROOT, SPACELESS_ROOT
 
 SESSION = "54a32719-1111-2222-3333-444455556666"
 WALL_BUDGET_SECONDS = 10.0
@@ -678,7 +678,7 @@ class FailOpen(DoorCase):
         other = self.write("other-cli", "#!/bin/sh\nexit 0\n", 0o755)
         line, _ = self.gated("make", env={"CPU_GUARD_CLI": other})
         self.assertNotIn(other, line)
-        self.assertIn(os.path.join("bin", "cpu-guard") + " enter", line)
+        self.assertIn(shlex.quote(os.path.join(ROOT, "bin", "cpu-guard")) + " enter", line)
 
     def test_door_errors_go_through_the_house_log(self):
         with open(os.path.join(self.home, "config.json"), "w") as f:
@@ -711,6 +711,8 @@ class FailOpen(DoorCase):
 
 @unittest.skipUnless(shutil.which("bash"), "needs bash")
 class EndToEnd(DoorCase):
+    home_root = SPACELESS_ROOT
+
 
     def fake_tools(self):
         d = os.path.join(self.work, "bin")

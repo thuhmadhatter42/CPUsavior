@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 import helpers
-from helpers import GuardCase, CLI, PY
+from helpers import GuardCase, CLI, PY, SPACELESS_ROOT
 from test_hook import DoorCase
 from test_keeper import KeeperCase, alive
 
@@ -48,6 +48,8 @@ class SlotsInTheFifo(KeeperCase):
 
 
 class NestedRun(KeeperCase):
+    home_root = SPACELESS_ROOT
+
     def outer(self, body, cores=4):
         hold = os.path.join(self.work, "hold")
         open(hold, "w").close()
@@ -349,6 +351,11 @@ class TheTableOfGrants(unittest.TestCase):
             helpers.shutil.rmtree(home, ignore_errors=True)
 
     def test_what_each_tool_is_given(self):
+        home = helpers.tempfile.mkdtemp(prefix="home-", dir=SPACELESS_ROOT)
+        self.addCleanup(helpers.shutil.rmtree, home, True)
+        env = mock.patch.dict(os.environ, {"CPU_GUARD_HOME": home})
+        env.start()
+        self.addCleanup(env.stop)
         g = cg.grants.grant_flags
         self.assertEqual(g("ninja", (1, 12), 4), ("-j", "4"))
         self.assertEqual(g("ninja", None, 4), ("-j", "4"))
@@ -378,6 +385,8 @@ FAKE_TOOL = '#!/bin/sh\nif [ "$1" = --version ]; then echo "${FAKE_NINJA_VERSION
 
 
 class WhatEachToolGets(GuardCase):
+    home_root = SPACELESS_ROOT
+
     def setUp(self):
         GuardCase.setUp(self)
         self.env["CPU_GUARD_FAKE_SYSCTL"] = "hw.logicalcpu=10,hw.memsize=34359738368"
@@ -462,6 +471,8 @@ class SpacedHome(DoorCase):
 
 
 class TheDoorEdits(DoorCase):
+    home_root = SPACELESS_ROOT
+
     def fake_ninja(self, version):
         d = os.path.join(self.work, "bin")
         os.makedirs(d, exist_ok=True)
