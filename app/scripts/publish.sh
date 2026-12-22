@@ -25,7 +25,8 @@ while [ $# -gt 0 ]; do
 done
 
 . "$HERE/release.conf"
-for v in APP_NAME TAG_PREFIX GITHUB_REPO SPARKLE_ACCOUNT SPARKLE_PUBLIC_KEY; do
+. "$HERE/signing.sh"
+for v in APP_NAME TAG_PREFIX GITHUB_REPO SPARKLE_ACCOUNT SPARKLE_PUBLIC_KEY PKG_IDENTITY; do
   [ -n "${!v:-}" ] || { echo "release.conf has no $v" >&2; exit 2; }
 done
 
@@ -59,6 +60,12 @@ echo "== phase 1: checks (read-only)"
 [[ $V =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "VERSION '$V' is not N.N.N"
 [ -f "$PKG" ] || fail "no package at $PKG: run app/build-pkg.sh"
 ok "package: $PKG"
+rm -rf "$WORK"; mkdir -p "$WORK"
+cp -p "$PKG" "$WORK/$ASSET" && cmp -s "$PKG" "$WORK/$ASSET" || fail "could not stage $ASSET"
+PKG="$WORK/$ASSET"
+why="$(check_signed_pkg "$PKG")" || fail "$why"
+why="$(check_notarized_pkg "$PKG")" || fail "$why"
+ok "signed by '$PKG_IDENTITY', ticket stapled, Gatekeeper says Notarized Developer ID"
 
 [ -z "$(git -C "$REPO" status --porcelain)" ] || gitfail "the tree has uncommitted or untracked files; commit them, then rebuild the package"
 HEAD_SHA="$(git -C "$REPO" rev-parse HEAD)" || fail "git rev-parse HEAD failed"
@@ -74,12 +81,15 @@ elif [ "$REMOTE_SHA" != "$HEAD_SHA" ]; then gitfail "origin's tag $TAG is at $RE
 [ "${#NOTES[@]}" -gt 0 ] || ok "tree clean, HEAD = tag $TAG = origin's tag ($HEAD_SHA)"
 BUILD_NO="$(git -C "$REPO" rev-list --count HEAD)" || fail "git rev-list --count failed"
 
-rm -rf "$WORK"; mkdir -p "$WORK"
 pkgutil --expand-full "$PKG" "$WORK/expanded" >"$WORK/expand.log" 2>&1 || fail "pkgutil --expand-full failed on $PKG (see $WORK/expand.log)"
 APP="$(find "$WORK/expanded" -type d -name "$APP_NAME.app" -path '*Payload/Applications/*' -prune | head -1)"
 [ -n "$APP" ] || fail "$PKG holds no Applications/$APP_NAME.app"
 PLIST="$APP/Contents/Info.plist"
 pl() { plutil -extract "$1" raw -o - "$PLIST" 2>/dev/null || true; }
+[ "$(pl CPUSmokeTested)" = true ] || fail "the app in the package did not go through the smoke test (a --no-smoke trial, or an old build): rebuild with app/build-pkg.sh"
+[ "$(pl CPUDirty)" = false ] || fail "the app in the package was built from a tree with uncommitted changes: commit, then rebuild"
+WANT_SHA="${TAG_SHA:-$HEAD_SHA}"
+[ "$(pl CPUCommit)" = "$WANT_SHA" ] || fail "the app in the package is stamped with commit '$(pl CPUCommit)', not $WANT_SHA of $TAG: rebuild from that commit"
 [ "$(pl CFBundleShortVersionString)" = "$V" ] || fail "the app in the package is version '$(pl CFBundleShortVersionString)', not $V (stale package; rebuild)"
 APP_BUILD="$(pl CFBundleVersion)"
 [ "$APP_BUILD" = "$BUILD_NO" ] || fail "the app in the package has build number '$APP_BUILD', this commit's is $BUILD_NO: it was built from another commit; rebuild the package from this commit"
@@ -92,7 +102,7 @@ ASSET_BOM="$(find "$WORK/expanded" -name Bom | head -1)"
 [ -n "$ASSET_BOM" ] || fail "no Bom in the expanded package"
 AU="$(lsbom -p MUGf "$ASSET_BOM" | grep -E 'Sparkle\.framework/Versions/[^/]+/Autoupdate$' | head -1 || true)"
 [ -n "$AU" ] || fail "the package holds no Sparkle.framework/Versions/*/Autoupdate"
-[ "$(printf '%s' "$AU" | cut -f2)" = root ] || fail "Sparkle's Autoupdate would not be owned by root after installing the package ($(printf '%s' "$AU" | cut -f2- | tr '\t' ' ')): Sparkle refuses a .pkg update for an unsigned app then"
+[ "$(printf '%s' "$AU" | cut -f2)" = root ] || fail "Sparkle's Autoupdate would not be owned by root after installing the package ($(printf '%s' "$AU" | cut -f2- | tr '\t' ' ')): Sparkle refuses the next .pkg update when its helper's signature cannot vouch for itself"
 ok "Autoupdate is root-owned in the package"
 [ -f "$APP/Contents/Resources/WhatsNew.html" ] || fail "the app in the package has no WhatsNew.html"
 NOTES_HTML="$(V="$V" python3 -I - "$APP/Contents/Resources/WhatsNew.html" <<'PYEOF'
@@ -120,7 +130,6 @@ else
   case "$GH_JSON" in *"release not found"*) GH_EXISTS=0 ;; *) fail "could not ask GitHub about release $TAG: $GH_JSON" ;; esac
 fi
 
-cp -p "$PKG" "$WORK/$ASSET" && cmp -s "$PKG" "$WORK/$ASSET" || fail "could not stage $ASSET"
 PKG_SIZE="$(stat -f%z "$WORK/$ASSET")"
 PKG_SHA="$(shasum -a 256 "$WORK/$ASSET" | awk '{print $1}')"
 if [ "$GH_EXISTS" = 1 ]; then

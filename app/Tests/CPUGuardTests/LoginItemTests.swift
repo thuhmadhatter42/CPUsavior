@@ -103,6 +103,32 @@ final class LoginItemTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: "loginItemRegisteredPath"), home)
     }
 
+    @MainActor func testADropAfterTheSignatureChangedRegistersAgainAndKeepsTheToggle() {
+        let (defaults, log, dir) = scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        defaults.set(home, forKey: "loginItemRegisteredPath")
+        let fake = FakeSystem(registered: false)
+        LoginItem.sync(wanted: true, runningPath: home, defaults: defaults, system: fake.system, signer: "9WTFGV63S2", log: log) { XCTFail("the signature changed, J did not switch it off") }
+        XCTAssertEqual(fake.calls, ["register"])
+        XCTAssertEqual(defaults.string(forKey: "loginItemRegisteredSigner"), "9WTFGV63S2")
+        var toggledOff = 0
+        fake.registered = false
+        LoginItem.sync(wanted: true, runningPath: home, defaults: defaults, system: fake.system, signer: "9WTFGV63S2", log: log) { toggledOff += 1 }
+        XCTAssertEqual(toggledOff, 1, "same signature: gone from the list means switched off")
+        XCTAssertEqual(fake.calls, ["register"])
+        XCTAssertNil(defaults.string(forKey: "loginItemRegisteredSigner"))
+    }
+
+    @MainActor func testStillListedAfterTheSignatureChangedIsRegisteredAgain() {
+        let (defaults, log, dir) = scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        defaults.set(home, forKey: "loginItemRegisteredPath")
+        let fake = FakeSystem(registered: true)
+        LoginItem.sync(wanted: true, runningPath: home, defaults: defaults, system: fake.system, signer: "9WTFGV63S2", log: log) { XCTFail("still listed") }
+        XCTAssertEqual(fake.calls, ["unregister", "register"])
+        XCTAssertEqual(defaults.string(forKey: "loginItemRegisteredSigner"), "9WTFGV63S2")
+    }
+
     @MainActor func testNoSystemOnAnOldMacLogsAWarning() throws {
         let (defaults, log, dir) = scratch()
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -10,14 +10,16 @@ LOG="$OUT/logs/build-pkg.log"
 say() { printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*" | tee -a "$LOG" >&2; }
 die() { say "FAIL $*"; say "see $LOG"; exit 1; }
 trap 'say "FAIL unexpected error at line $LINENO: $BASH_COMMAND"' ERR
+. "$HERE/scripts/release.conf"
+. "$HERE/scripts/signing.sh"
 
-BUILD_ARGS=()
-for a in "$@"; do case $a in --test) BUILD_ARGS+=(--test) ;; *) echo "unknown option $a" >&2; exit 2 ;; esac; done
+BUILD_ARGS=(); SUFFIX=""
+for a in "$@"; do case $a in --test) BUILD_ARGS+=(--test) ;; --no-smoke) BUILD_ARGS+=(--no-smoke); SUFFIX="-NOSMOKE" ;; *) echo "unknown option $a" >&2; exit 2 ;; esac; done
 
 VERSION="$("$HERE/scripts/version.sh" --file "$REPO/VERSION" show)" || die "bad VERSION"
 ID=com.jshriver.cpusavior.pkg
 NAME="CPU Savior"
-PKG="$OUT/$NAME-$VERSION.pkg"
+PKG="$OUT/$NAME-$VERSION$SUFFIX.pkg"
 [ ! -e "$PKG" ] || say "replacing the existing $PKG (same version, rebuilt)"
 
 say "CPU Savior $VERSION: building the app, then the package, into $OUT"
@@ -63,30 +65,32 @@ PYEOF
 say "component plist: $(grep -c '<key>BundleIsRelocatable</key>' "$WORK/components.plist") bundles marked not relocatable"
 
 rm -f "$PKG"
+NEW="$WORK/$NAME-$VERSION$SUFFIX.pkg"
 pkgbuild --root "$ROOT" --component-plist "$WORK/components.plist" --identifier "$ID" --version "$VERSION" \
-  --install-location / --ownership recommended "$PKG" >>"$LOG" 2>&1 || die "pkgbuild failed"
-[ -f "$PKG" ] || die "no package at $PKG"
+  --install-location / --ownership recommended --sign "$PKG_IDENTITY" --timestamp "$NEW" >>"$LOG" 2>&1 || die "pkgbuild failed (if a keychain prompt is the reason, J unlocks the keychain; never work around it)"
+[ -f "$NEW" ] || die "no package at $NEW"
 
-pkgutil --check-signature "$PKG" >"$WORK/sig.txt" 2>&1 || true
-pkgutil --payload-files "$PKG" >"$WORK/files.txt" 2>>"$LOG" || die "pkgutil --payload-files failed"
-pkgutil --expand "$PKG" "$WORK/expanded" >>"$LOG" 2>&1 || die "pkgutil --expand failed"
+why="$(check_signed_pkg "$NEW")" || die "$why"
+pkgutil --check-signature "$NEW" >"$WORK/sig.txt" 2>&1 || die "pkgutil --check-signature failed"
+pkgutil --payload-files "$NEW" >"$WORK/files.txt" 2>>"$LOG" || die "pkgutil --payload-files failed"
+pkgutil --expand "$NEW" "$WORK/expanded" >>"$LOG" 2>&1 || die "pkgutil --expand failed"
 {
   echo "--- pkgutil --check-signature"; cat "$WORK/sig.txt"
   echo "--- pkgutil --payload-files ($(wc -l <"$WORK/files.txt" | tr -d ' ') entries; the app's top level)"
   grep -E '^\./Applications/[^/]+(/Contents/(MacOS/.*|Info.plist|Resources/(VERSION|claude-connect/[^/]+)))?$' "$WORK/files.txt" || true
   echo "--- PackageInfo"; grep -E 'identifier=|install-location|relocat' "$WORK/expanded/PackageInfo" || true
 } >>"$LOG" 2>&1
-grep -qi "no signature" "$WORK/sig.txt" || die "the package should be UNSIGNED but pkgutil says otherwise"
 grep -qx "./Applications/$NAME.app/Contents/MacOS/$NAME" "$WORK/files.txt" || die "the app's executable is not in the payload"
 grep -qx "./Applications/$NAME.app/Contents/Resources/claude-connect/install.sh" "$WORK/files.txt" || die "the Claude Code kit is not in the payload"
 grep -q 'relocatable="false"' "$WORK/expanded/PackageInfo" || die "PackageInfo is not relocatable=\"false\""
 ! grep -q '<relocate>' "$WORK/expanded/PackageInfo" || die "PackageInfo lists bundles to relocate: the package would follow a copy found elsewhere"
 grep -q "identifier=\"$ID\"" "$WORK/expanded/PackageInfo" || die "PackageInfo does not carry identifier $ID"
-pkgutil --expand-full "$PKG" "$WORK/full" >>"$LOG" 2>&1 || die "pkgutil --expand-full failed"
+pkgutil --expand-full "$NEW" "$WORK/full" >>"$LOG" 2>&1 || die "pkgutil --expand-full failed"
 dots=$(find "$WORK/full" -name '._*' | wc -l | tr -d ' ')
 say "payload: $(grep -c '/\._' "$WORK/files.txt") ._ entries in the list (attributes); $dots ._ files after unpacking"
 [ "$dots" = 0 ] || die "unpacking leaves $dots ._ files inside the app"
-codesign --verify --deep --strict "$WORK/full/Payload/Applications/$NAME.app" >>"$LOG" 2>&1 || die "the app inside the package fails codesign --verify"
-say "the app inside the package passes codesign --verify (ad hoc seal intact)"
+why="$(check_signed_app "$WORK/full/Payload/Applications/$NAME.app")" || die "the app inside the package: $why"
+say "the app inside the package: Developer ID, team $TEAM_ID, hardened runtime, timestamp on every Mach-O"
+mv -f "$NEW" "$PKG" || die "could not move the checked package to $PKG"
 rm -rf "$ROOT" "$WORK"
-say "built $PKG ($(du -h "$PKG" | cut -f1)), unsigned, id $ID, version $VERSION. NOT installed."
+say "built $PKG ($(du -h "$PKG" | cut -f1)), signed '$PKG_IDENTITY', id $ID, version $VERSION. NOT notarized yet (app/scripts/notarize.sh), NOT installed."

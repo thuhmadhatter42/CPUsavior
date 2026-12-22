@@ -392,12 +392,13 @@ the door loads the CLI from `../scripts/cpu-guard` (installed) or `../bin/cpu-gu
 
 ```
 app/build-app.sh          # CPU Savior.app, universal, smoke-tested (output on /Volumes/MBP 2026/10-dev/CPUsavior-build)
-app/build-pkg.sh          # that, then an UNSIGNED "CPU Savior-<version>.pkg" for goatdapps.com (installs into /Applications)
+app/build-pkg.sh          # that, then a signed "CPU Savior-<version>.pkg" for goatdapps.com (installs into /Applications)
+app/scripts/notarize.sh   # Apple notarizes it; the ticket is stapled and Gatekeeper must accept it
 ```
 
 - `build-pkg.sh` packages nothing from an app that fails the house-kit gate: `app/scripts/release.sh --check-only
-  --app-path <app>` (the kit's Release module, copied as is; `app/scripts/release.conf` is this app's). Signing,
-  notarizing and the DMG in that script are never run for this app.
+  --app-path <app>` (the kit's Release module, copied as is; `app/scripts/release.conf` is this app's). The signing,
+  notarizing and DMG steps of that script are never run for this app; it has its own, below.
 
 - The app carries this repo's CLI, lib, hook, `install.sh`, `uninstall.sh` and `VERSION` in `Contents/Resources/claude-connect/`
   (copied by `build-app.sh`; one source). A friend who installs only the .pkg gets a **Connect to Claude Code** card in the popover
@@ -406,30 +407,37 @@ app/build-pkg.sh          # that, then an UNSIGNED "CPU Savior-<version>.pkg" fo
 - One `VERSION` file drives the app, the kit and the CLI: `build-app.sh` stamps it into the CLI's `__version__`
   (`app/scripts/version.sh cli`). The card shows when the installed `cpu-guard --version` is older than the bundled `VERSION`
   (compared as dotted numbers) or missing.
-- Not signed, not notarized (J, 2026-12-08). Store text and the "Open Anyway" steps: `docs/store-listing.md`.
+- Signed and notarized from 0.1.10 on (J, 2026-12-22); 0.1.9 and older are not. `build-app.sh` signs every Mach-O inside out
+  with Developer ID Application (hardened runtime, secure timestamp; the app needs no entitlements), `build-pkg.sh` signs the
+  package with Developer ID Installer, `notarize.sh` submits and staples it. Identities and the notary keychain profile live
+  in `app/scripts/release.conf`; the checks in `app/scripts/signing.sh`. `--no-smoke` builds without launching the app, names
+  the package `-NOSMOKE` and stamps the app as untested. The app also carries its commit and whether the tree was dirty;
+  `publish.sh` refuses untested, dirty or another commit. Debug symbols go to `$CPU_GUARD_BUILD/dsym/`, not into the app. Store text: `docs/store-listing.md`.
 
 **Updates (Sparkle 2, from GitHub Releases).** The app's *Check for Updates…* and its daily silent check read
 `https://github.com/thuhmadhatter42/CPUsavior/releases/latest/download/appcast.xml`. Each release `cpu-guard-<version>` carries
 two assets: `appcast.xml` (one item) and `CPU-Savior-<version>.pkg` (byte-identical to the store's `CPU Savior-<version>.pkg`;
 the name has no space because GitHub renames spaces, and the enclosure URL must be the URL GitHub serves). The feed, Sparkle
 account (`cpusavior`) and public key are in `app/scripts/release.conf`; `build-app.sh` writes them into Info.plist.
-The EdDSA private key lives in the login keychain only. Sparkle's EdDSA signature is the trust; the app stays unsigned.
+The EdDSA private key lives in the login keychain only. Sparkle's EdDSA signature is the trust for updates, made over the stapled package.
 
 ```
 git tag cpu-guard-<version> && git push origin main cpu-guard-<version>    # the version is committed and tagged first
 app/build-pkg.sh                       # from THAT commit: the app's build number is the commit count
+app/scripts/notarize.sh                # before publishing
 app/scripts/publish.sh --dry-run       # checks + signs + writes the appcast, no GitHub write
 app/scripts/publish.sh                 # draft release -> checks names/sizes/digests -> latest -> both URLs must answer 200
 ```
 
-- `publish.sh` refuses: a dirty tree; HEAD not at the tag, or the tag not on origin; a pkg that is another version, was built from
+- `publish.sh` refuses: a pkg that is unsigned, not stapled or not accepted as Notarized Developer ID; a dirty tree; HEAD not at the tag, or the tag not on origin; a pkg that is another version, was built from
   another commit, or whose app lacks this feed/key; a keychain key that is not the one the app embeds; a missing What's New
   section; a release that already exists with anything but this exact pkg. Every step and failure is logged to
-  `$CPU_GUARD_BUILD/logs/publish-<version>.log`. Tests: `tests/test_publish_sh.py` (stand-ins for gh, curl and the keychain tools).
+  `$CPU_GUARD_BUILD/logs/publish-<version>.log`. Tests: `tests/test_publish_sh.py` (stand-ins for gh, curl, Apple's checking tools and the keychain tools).
 - Sparkle's `generate_appcast` does not do `.pkg` ("does not support package-based (.pkg) updates"); `publish.sh` signs with
   `sign_update` and writes the item. An update asks for the Mac's admin password (Sparkle runs `installer -pkg` as root).
-- A copy installed by this .pkg updates; a copy dragged into a folder (its Autoupdate helper owned by a user, not root) is
-  refused by Sparkle for package updates (`Autoupdate/SUInstaller.m`). Install from the .pkg.
+- A copy installed by this .pkg updates. The update from 0.1.9 (ad hoc signed) is run by 0.1.9's own helper, which Sparkle
+  refuses for package updates unless it is owned by root inside the app (`Autoupdate/SUInstaller.m`): a copy dragged into a
+  folder is not. Install from the .pkg.
 
 ## The app's session map
 
