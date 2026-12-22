@@ -164,6 +164,7 @@ def execute_remote(granted, args, argv, assessment):
         say.tell("CPU Savior: %s; waiting for a slot on this Mac instead.\n" % e)
         log.error("run: %s; running locally" % e)
         slots.drop_ticket(granted["ticket"])
+        args.resume_ticket = None
         why = str(e) if isinstance(e, remote.Refused) else "copy to %s failed" % granted["remote"]["peer"]
         local = offload.stay(why, "no")
         kept = {"seq": granted["seq"], "since_ts": granted["since_ts"] - granted["waited"]}

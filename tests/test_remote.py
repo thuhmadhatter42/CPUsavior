@@ -1,4 +1,5 @@
 import glob
+import importlib
 import json
 import os
 import shlex
@@ -8,6 +9,7 @@ import subprocess
 import threading
 import time
 import unittest
+from unittest import mock
 
 import fakepeer
 import helpers
@@ -482,6 +484,17 @@ class UnreadableRecord(helpers.GuardCase):
         with self.assertRaises(cg.remote.NotStarted):
             cg.remote.execute(granted, ["make", "check"], {"job": None}, "repo", "x")
         self.assertIn("skipped", self.log_text())
+
+    def test_a_resumed_waiter_turned_down_by_the_peer_queues_here_under_a_new_ticket(self):
+        run = importlib.import_module("cpuguard.cmd.run")
+        args = mock.Mock(lane="repo", who="", label="x", cores=1, mem=None, kind=None, resume_ticket="t-1")
+        granted = {"ticket": "t-1", "seq": 1, "since_ts": 5.0, "waited": 0.0, "remote": {"peer": "sofia", "cores": 1}}
+        with mock.patch.object(run.remote, "execute", side_effect=cg.remote.NotStarted("no")), mock.patch.object(run.slots, "drop_ticket"), \
+                mock.patch.object(run.slots, "install_signal_raiser"), mock.patch.object(run.slots, "acquire", return_value=None) as acquire, \
+                mock.patch.object(run, "execute_local", return_value=0), mock.patch.dict(os.environ):
+            os.environ.pop("CPU_GUARD_HELD", None)
+            self.assertEqual(run.execute_remote(granted, args, ["make", "check"], {"job": None}), 0)
+        self.assertIsNone(acquire.call_args[0][5])
 
 
 class Interrupt(RemoteJobCase):

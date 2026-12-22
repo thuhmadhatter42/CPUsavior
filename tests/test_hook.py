@@ -1126,6 +1126,7 @@ class RewrittenLineKeepsItsOwnLimit(DoorCase):
                 self.check(shell, broken, want, cmd)
 
     def test_the_app_quits_while_the_shell_waits_in_line(self):
+        self.env["CPU_GUARD_APP_GONE"] = "1"
         lines = [x for x in self.lines() if x[0] in ("make -j8", "ninja", "swift build", "xcodebuild -scheme X", "cargo build -j 7")]
         self.assertEqual(self.cli("pool", "set", "1").returncode, 0)
         self.assertEqual(self.cli("pool", "set-ceiling", "1.0").returncode, 0)
