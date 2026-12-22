@@ -63,7 +63,7 @@ def add_link(args):
 
 
 def remove_link(args):
-    left = cleanup.pending().get(args.name, 0)
+    left = len(cleanup.load(args.name)[0])
     if left:
         sys.stderr.write("cpu-guard: %s still has %d temp folder(s) to clean; run link refresh first\n" % (args.name, left))
         return 1

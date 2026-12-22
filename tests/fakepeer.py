@@ -5,7 +5,7 @@ import subprocess
 import helpers
 
 FAKE_SSH = r'''#!/usr/bin/env python3
-import os, signal, subprocess, sys
+import os, signal, subprocess, sys, time
 args = sys.argv[1:]
 i = 0
 while i < len(args) and args[i] == "-o":
@@ -16,6 +16,9 @@ if os.path.exists(os.path.join(home, "unreachable")):
     sys.stderr.write("ssh: connect to host %s port 22: Operation timed out\n" % host)
     sys.exit(255)
 env = dict(os.environ, HOME=home, PATH=os.path.join(home, "fakebin") + os.pathsep + os.environ["PATH"])
+if os.path.exists(os.path.join(home, "hang")):
+    time.sleep(20)
+    sys.exit(255)
 stdin_data = sys.stdin.buffer.read()
 running = "run --lane" in cmd
 if running and os.path.exists(os.path.join(home, "no-perl")):
@@ -39,6 +42,10 @@ drop = os.path.exists(os.path.join(home, "drop-sentinel")) and running
 cut = os.path.exists(os.path.join(home, "drop-connection")) and running
 dies = os.path.exists(os.path.join(home, "ssh-dies")) and running
 early = os.path.exists(os.path.join(home, "cut-early")) and running
+if os.path.exists(os.path.join(home, "drop-everything")) and running:
+    child.stdout.read()
+    child.wait()
+    sys.exit(int(open(os.path.join(home, "drop-everything")).read()))
 pattern = re.compile(real + rb"=\d+\n") if real else None
 fd = child.stdout.fileno()
 while True:
@@ -87,6 +94,8 @@ if ":" in positional[0] and os.path.exists(os.path.join(home, "rsync-slow-back")
     time.sleep(20)
 for n in names:
     n = n.decode()
+    if n.startswith("sub/") and os.path.exists(os.path.join(home, "rsync-skips-sub")):
+        continue
     target = os.path.join(dest, n)
     os.makedirs(os.path.dirname(target), exist_ok=True)
     source = os.path.join(src, n)

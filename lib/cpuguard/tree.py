@@ -28,6 +28,18 @@ def files(root):
     return sorted(set(n for n in names if os.path.lexists(os.path.join(root, n))))
 
 
+def nested(root, names):
+    links = [e.split(b"\t", 1)[1].decode() for e in _git(root, "ls-files", "-s", "-z").split(b"\0") if e.startswith(b"160000 ")]
+    return sorted(links + [n.rstrip("/") for n in names if n.endswith("/")])
+
+
+def ignored(root, rel):
+    out = subprocess.run([GIT, "-C", root, "check-ignore", "-q", "--no-index", "--", rel], capture_output=True, timeout=30)
+    if out.returncode not in (0, 1):
+        raise errors.GuardError("git check-ignore %s failed in %s: %s" % (rel, root, out.stderr.decode("utf-8", "replace").strip()[:200]))
+    return out.returncode == 0
+
+
 def size_bytes(root, names):
     total = 0
     for n in names:

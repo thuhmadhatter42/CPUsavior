@@ -584,6 +584,147 @@ class CopyBack(PeerCase):
         self.assertEqual(self.read_repo("outlink.from-sofia/keep.txt"), "far\n")
 
 
+class LostLink(PeerCase):
+    def repo_files(self):
+        return {"Makefile": "check:\n\t@echo ran >> \"$$HOME/runs\"\n", "sub/Makefile": "check:\n\t@echo here $$(pwd)\n", "sub/in.txt": "i\n"}
+
+    def runs(self):
+        with open(os.path.join(self.rhome, "runs")) as f:
+            return f.read()
+
+    def lost_before_the_start_record(self, code):
+        with open(os.path.join(self.rhome, "drop-everything"), "w") as f:
+            f.write(str(code))
+        self.hog()
+        r = self.job()
+        self.assertEqual(r.returncode, 255, (r.stdout, r.stderr))
+        self.assertIn("lost the connection to sofia", r.stderr)
+        self.assertNotIn("could not start", r.stderr)
+        self.wait_until(lambda: os.path.exists(os.path.join(self.rhome, "runs")))
+        self.assertEqual(self.runs(), "ran\n")
+        self.assertEqual(self.status()["cleanup_pending"], 1)
+
+    def test_a_drop_before_the_start_record_with_ssh_255_is_lost_not_126(self):
+        self.lost_before_the_start_record(255)
+
+    def test_a_drop_before_the_start_record_with_any_other_code_is_lost_too(self):
+        self.lost_before_the_start_record(0)
+
+    def test_a_job_folder_missing_on_the_peer_runs_the_job_here(self):
+        open(os.path.join(self.rhome, "rsync-skips-sub"), "w").close()
+        self.hog(4)
+        r = self.cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=os.path.join(self.repo, "sub"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("cannot enter", r.stderr)
+        self.assertIn("waiting for a slot on this Mac", r.stderr)
+        self.assertIn("here " + os.path.join(self.repo, "sub"), r.stdout)
+        self.assertEqual(self.remote_temp(), [])
+
+
+class Qualify(helpers.GuardCase):
+    def setUp(self):
+        helpers.GuardCase.setUp(self)
+        self.repo = os.path.join(self.work, "repo")
+        fakepeer.make_repo(self.repo, {"Makefile": "check:\n", "a/b/Makefile": "check:\n", ".gitignore": "build/\n"})
+
+    def why(self, command, cwd="."):
+        config = {"lanes": {"repo": {"offload": "all"}}}
+        return cg.qualify.job_reason(config, "repo", ["/bin/sh", "-c", command], os.path.join(self.repo, cwd))[1]
+
+    def test_a_relative_path_that_leaves_the_repo_stays_here(self):
+        os.symlink(self.work, os.path.join(self.repo, "out"))
+        for command in ("cd ../x && make check", "make -C ../x check", "make -C../x check", "make --directory=../x check", "cd a && make -C ../.. check",
+                        "make -C a -C ../.. check", "cd out && make check", "make -C out check", "make -C $X check", "make check DIR=../x", "cd a/b && make check O=../../../x"):
+            self.assertIn("leaves the repo", self.why(command) or "eligible", command)
+
+    def test_a_relative_path_that_stays_inside_is_eligible(self):
+        for command in ("cd a && make check", "make -C a/b check", "cd a/b && make -C .. check", "make -C a -C b check", "make check | grep -C 3 x"):
+            self.assertIsNone(self.why(command), command)
+
+    def test_an_ignored_or_unsent_job_folder_stays_here(self):
+        os.makedirs(os.path.join(self.repo, "build"))
+        os.makedirs(os.path.join(self.repo, "empty"))
+        with open(os.path.join(self.repo, "build", "Makefile"), "w") as f:
+            f.write("check:\n")
+        for folder in ("build", "empty"):
+            self.assertIn("ignored by git or holds nothing", self.why("make check", folder) or "eligible", folder)
+        subprocess.run(["/usr/bin/git", "-C", self.repo, "add", "-f", "build/Makefile"], check=True)
+        self.assertIn("ignored by git", self.why("make check", "build") or "eligible")
+        self.assertIsNone(self.why("make check", "a/b"))
+
+    def test_a_submodule_or_nested_repo_stays_here(self):
+        fakepeer.make_repo(os.path.join(self.repo, "vendor"), {"v.c": "x\n"})
+        self.assertIn("vendor is a submodule or nested repo", self.why("make check") or "eligible")
+        subprocess.run(["/usr/bin/git", "-C", self.repo, "add", "vendor"], check=True, capture_output=True)
+        self.assertIn("vendor is a submodule or nested repo", self.why("make check") or "eligible")
+
+
+class KilledDriver(PeerCase):
+    def queue(self):
+        try:
+            with open(os.path.join(self.home, "peers", "sofia.cleanup.json")) as f:
+                return json.load(f)["items"]
+        except FileNotFoundError:
+            return []
+
+    def test_a_driver_killed_while_copying_leaves_a_folder_that_is_cleaned(self):
+        self.ok("link", "refresh", "sofia")
+        open(os.path.join(self.rhome, "rsync-slow"), "w").close()
+        self.hog()
+        p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo)
+        self.wait_until(lambda: self.remote_temp())
+        self.assertEqual(len(self.queue()), 1)
+        self.assertEqual(self.status()["cleanup_pending"], 0)
+        self.ok("link", "refresh", "sofia")
+        self.assertEqual(len(self.remote_temp()), 1)
+        p.kill()
+        p.wait(timeout=10)
+        time.sleep(4)
+        self.assertEqual(self.status()["cleanup_pending"], 1)
+        self.wait_until(lambda: not self.ok("link", "refresh", "sofia") or self.remote_temp() == [])
+        self.assertEqual(self.queue(), [])
+
+    def test_a_driver_killed_while_the_job_owes_results_keeps_the_folder(self):
+        fakepeer.write_exec(os.path.join(self.rhome, "fakebin", "cargo"), "#!/bin/sh\necho r > r.txt\ntouch \"$HOME/job-running\"\nwhile [ ! -e \"$HOME/job-stop\" ]; do sleep 0.2; done\n")
+        self.hog()
+        p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--return", "r.txt", "--", "cargo", "test", cwd=self.repo)
+        self.wait_until(lambda: os.path.exists(os.path.join(self.rhome, "job-running")))
+        p.kill()
+        p.wait(timeout=10)
+        open(os.path.join(self.rhome, "job-stop"), "w").close()
+        time.sleep(1.5)
+        for _ in range(3):
+            self.ok("link", "refresh", "sofia")
+        self.assertEqual(len(self.remote_temp()), 1)
+        row = json.loads(self.cli("status", "--json").stdout)["cleanup_aged"][0]
+        self.assertIn("ended before the copy-back", row["note"])
+        self.assertIn("fetch: rsync", row["note"])
+
+
+class TempParent(PeerCase):
+    def test_the_lane_temp_folder_is_removed_only_when_it_is_empty(self):
+        parent = os.path.join(self.rhome, "Downloads", "repo temp")
+        self.hog()
+        self.assertEqual(self.job().returncode, 0)
+        self.assertFalse(os.path.exists(parent))
+        os.makedirs(os.path.join(parent, "other"))
+        self.assertEqual(self.job().returncode, 0)
+        self.assertEqual(os.listdir(parent), ["other"])
+
+
+class HungPeer(PeerCase):
+    def test_a_hung_peer_is_unavailable_and_the_job_runs_here(self):
+        self.env["CPU_GUARD_SSH_TIMEOUT"] = "1"
+        open(os.path.join(self.rhome, "hang"), "w").close()
+        self.hog(5)
+        started = time.time()
+        r = self.job()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn(self.rhome, r.stdout)
+        self.assertLess(time.time() - started, 18)
+        self.assertIn("no answer within 1s", self.log_text())
+
+
 class KeepsItsPlace(PeerCase):
     def test_the_local_fallback_after_a_failed_copy_keeps_the_original_place(self):
         self.ok("link", "refresh", "sofia")
@@ -779,6 +920,25 @@ class Recorder:
 
     def text(self):
         return b"".join(d for _, d in self.chunks)
+
+
+class PidReuse(StreamCase):
+    def test_a_recorded_pid_with_another_start_time_is_not_signalled(self):
+        child = subprocess.Popen(["/bin/sleep", "30"])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        started = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(child.pid)], capture_output=True, text=True, env=dict(os.environ, LC_ALL="C")).stdout
+        journey = cg.remote.Journey.__new__(cg.remote.Journey)
+        journey.name, journey.host, journey.ticket, journey.remote_pid = "sofia", "fakehost", "t-1", None
+        journey.run_done = threading.Event()
+        journey.pidfile = shlex.quote(os.path.join(self.folder, "pid"))
+        for text, gone in (("%d\nMon Jan  1 00:00:00 2001\n" % child.pid, False), ("%d\n%s" % (child.pid, started), True)):
+            with open(os.path.join(self.folder, "pid"), "w") as f:
+                f.write(text)
+            journey.stop_remote(signal.SIGTERM, False)
+            time.sleep(0.5)
+            self.assertEqual(child.poll() is not None, gone)
+        self.assertIn("no longer that job", self.log_text())
 
 
 class OrphanedChild(StreamCase):

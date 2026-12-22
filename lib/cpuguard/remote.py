@@ -14,7 +14,7 @@ from cpuguard import cleanup, copyback, errors, home, knobs, lanes, log, peers, 
 GLOB = re.compile(r"^[A-Za-z0-9._/*?\[\]+@%=,:-]+$")
 PEER_PATH = "PATH=/usr/local/bin:/opt/homebrew/bin:$PATH"
 PIDFILE = ".cpu-savior.pid"
-PID_WRAPPER = 'echo $$ > "$1"; shift; exec "$@"'
+PID_WRAPPER = 'echo $$ > "$1"; LC_ALL=C /bin/ps -o lstart= -p $$ >> "$1"; shift; exec "$@"'
 COPY_FAILED = 74
 
 
@@ -59,6 +59,7 @@ class Journey:
         self.run_done = threading.Event()
         self.abandon = threading.Event()
         self.not_started = False
+        self.no_folder = None
         self.remote_pid = None
         self.pidfile = home_path(self.tmp + "/" + PIDFILE)
         self.transfer_s = 0.0
@@ -84,12 +85,15 @@ class Journey:
     def stop_remote(self, signum, wait):
         pf = self.pidfile
         tries = max(10, int(knobs.cleanup_grace_s() * 2))
-        send = 'i=0; while [ ! -s %s ] && [ $i -lt %d ]; do sleep 0.5; i=$((i+1)); done; [ -s %s ] || exit 3; p=$(cat %s 2>/dev/null) && [ -n "$p" ] && kill -%d "$p" && echo "$p"' % (pf, tries, pf, pf, signum)
-        rc, text = transport.ssh_capture(self.host, send)
+        send = ('i=0; while [ -z "$(sed -n 2p %(pf)s 2>/dev/null)" ] && [ $i -lt %(tries)d ]; do sleep 0.5; i=$((i+1)); done; s=$(sed -n 2p %(pf)s 2>/dev/null); [ -n "$s" ] || exit 3; '
+                'p=$(sed -n 1p %(pf)s); [ "$(LC_ALL=C /bin/ps -o lstart= -p "$p" 2>/dev/null)" = "$s" ] || exit 4; kill -%(signum)d "$p" && echo "$p"' % {"pf": pf, "tries": tries, "signum": signum})
+        rc, text = transport.ssh_capture(self.host, send, tries * 0.5 + knobs.ssh_timeout_s())
         if rc == 0:
             self.remote_pid = text.strip()
         if rc == 3:
             log.warning("remote: the pidfile of %s on %s did not appear within %gs; signal %d was not passed on" % (self.ticket, self.name, tries * 0.5, signum))
+        elif rc == 4:
+            log.warning("remote: the pid recorded for %s on %s is no longer that job; signal %d was not sent" % (self.ticket, self.name, signum))
         elif rc != 0:
             log.error("remote: could not pass signal %d on to the job %s on %s" % (signum, self.ticket, self.name))
         if wait and not self.run_done.wait(knobs.cleanup_grace_s()):
@@ -115,12 +119,10 @@ class Journey:
         return ok
 
     def script(self, argv, cores):
-        job = self.assessment["job"]
-        where = os.path.normpath(os.path.join(self.tmp, job.rel))
         remote_lane = "mbp-" + self.lane
         guard = peers.GUARD
-        return ("cd %s && %s && { %s status --json | grep -q %s || %s lane set %s --priority low >/dev/null; } && /bin/sh -c %s sh %s %s run --lane %s --who %s --label %s --cores %d -- %s"
-                % (home_path(where), PEER_PATH, guard, shlex.quote('"name": "%s"' % remote_lane), guard, shlex.quote(remote_lane), shlex.quote(PID_WRAPPER), self.pidfile, guard,
+        return ("%s && { %s status --json | grep -q %s || %s lane set %s --priority low >/dev/null; } && /bin/sh -c %s sh %s %s run --lane %s --who %s --label %s --cores %d -- %s"
+                % (PEER_PATH, guard, shlex.quote('"name": "%s"' % remote_lane), guard, shlex.quote(remote_lane), shlex.quote(PID_WRAPPER), self.pidfile, guard,
                    shlex.quote(remote_lane), shlex.quote("mbp-" + self.ticket), shlex.quote(lanes.clean_label(self.label)), self.granted["remote"]["cores"],
                    " ".join(shlex.quote(a) for a in argv)))
 
@@ -142,9 +144,13 @@ class Journey:
 
     def stream(self, argv):
         try:
-            return transport.ssh_stream(self.host, self.script(argv, self.granted["remote"]["cores"]), home_path(self.tmp), abandon=self.abandon)
+            where = os.path.normpath(os.path.join(self.tmp, self.assessment["job"].rel))
+            return transport.ssh_stream(self.host, self.script(argv, self.granted["remote"]["cores"]), home_path(self.tmp), abandon=self.abandon, cwd=home_path(where))
         except transport.SetupFailed as e:
             self.not_started = True
+            if e.no_folder:
+                self.no_folder = str(e)
+                return 126
             sys.stderr.write("CPU Savior: %s; %s is not rerun\n" % (e, self.ticket))
             return 126
 
@@ -185,9 +191,23 @@ class Journey:
         finally:
             shutil.rmtree(staging, ignore_errors=True)
 
+    def record_folder(self):
+        try:
+            cleanup.add(self.name, self.tmp, time.time(), "mbp-" + self.ticket, driver=os.getpid())
+        except Exception as e:
+            log.error("remote: could not record the folder of %s on %s: %s: %s" % (self.ticket, self.name, type(e).__name__, e))
+            raise NotStarted("could not record the folder of %s for cleanup" % self.ticket)
+
+    def owe_results(self):
+        try:
+            cleanup.owe(self.name, self.tmp)
+        except Exception as e:
+            log.error("remote: could not mark that %s on %s owes results: %s: %s" % (self.tmp, self.name, type(e).__name__, e))
+            self.clean_up(0.0)
+            raise NotStarted("could not record the results %s will owe" % self.ticket)
+
     def keep_results(self, why):
-        fetch = "rsync -a -s -L %s %s" % (shlex.quote("%s:%s/" % (self.host, self.tmp)), shlex.quote("%s-results-%s/" % (self.name, self.ticket)))
-        note = "%s: results of %s are kept on %s in ~/%s; fetch: %s" % (why, self.ticket, self.name, self.tmp, fetch)
+        note = cleanup.fetch_note(why, self.name, self.host, self.tmp, self.ticket)
         sys.stderr.write("CPU Savior: %s\n" % note)
         log.error("remote: %s" % note)
         try:
@@ -233,6 +253,7 @@ def execute(granted, argv, assessment, lane, label, returns):
 def drive(j, argv, patterns):
     j.patterns = patterns
     say.tell("CPU Savior: %s goes to %s (%s, %d cores): copying.\n" % (j.ticket, j.name, j.host, j.granted["remote"]["cores"]))
+    j.record_folder()
     j.mark("copying")
     if not j.copy_in() or j.signum:
         j.mark("cleaning")
@@ -240,10 +261,16 @@ def drive(j, argv, patterns):
         if j.signum:
             return 128 + j.signum
         raise NotStarted("could not copy %s to %s" % (j.ticket, j.name))
+    if patterns:
+        j.owe_results()
     j.mark("running")
     say.tell("CPU Savior: %s running on %s.\n" % (j.ticket, j.name))
     rc = j.run_command(argv)
     interrupted = j.signum is not None
+    if j.no_folder:
+        j.mark("cleaning")
+        j.clean_up(0.0)
+        raise NotStarted(j.no_folder)
     if j.not_started:
         j.mark("cleaning", rc=rc)
         j.queue_folder()

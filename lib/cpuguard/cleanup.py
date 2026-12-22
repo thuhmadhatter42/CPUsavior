@@ -3,7 +3,7 @@ import os
 import shlex
 import time
 
-from cpuguard import errors, home, log, peers, store, transport
+from cpuguard import errors, home, log, peers, proctable, store, transport
 
 
 LOCK = os.path.join("peers", "cleanup.lock")
@@ -89,13 +89,15 @@ def set_leftover(item, pid, name):
         log.warning("cleanup on %s: %s" % (name, leftover_text(item, name)))
 
 
-def add(name, tmp, not_before, who=None, leftover=None, keep=None):
+def add(name, tmp, not_before, who=None, leftover=None, keep=None, driver=None):
     safe_folder(tmp)
     item = {"tmp": tmp, "since_ts": time.time(), "not_before": not_before}
     if who:
         item["who"] = who
     if keep:
         item["keep"] = keep
+    if driver:
+        item["driver"] = driver
     with store.locked(name=LOCK):
         items = read(name, repair=True)
         for old in items:
@@ -120,6 +122,45 @@ def keep(name, tmp, who, note):
     add(name, tmp, time.time(), who, keep=note)
 
 
+def fetch_note(why, name, host, tmp, ticket):
+    fetch = "rsync -a -s -L %s %s" % (shlex.quote("%s:%s/" % (host, tmp)), shlex.quote("%s-results-%s/" % (name, ticket)))
+    return "%s: results of %s are kept on %s in ~/%s; fetch: %s" % (why, ticket, name, tmp, fetch)
+
+
+def driven(item):
+    pid = item.get("driver")
+    if not pid:
+        return False
+    try:
+        return pid in proctable.live_pids([pid])
+    except errors.GuardError as e:
+        log.error("cleanup: cannot tell whether pid %s still drives %s: %s" % (pid, item["tmp"], e))
+        return True
+
+
+def owe(name, tmp):
+    with store.locked(timeout=10.0, name=LOCK):
+        items = read(name, repair=True)
+        found = [i for i in items if i["tmp"] == tmp]
+        if not found:
+            raise errors.GuardError("%s is not in the cleanup queue of %s" % (tmp, name))
+        for i in found:
+            i["results"] = True
+        write(name, items)
+
+
+def keep_orphans(name, host):
+    with store.locked(timeout=10.0, name=LOCK):
+        items = read(name, repair=True)
+        lost = [i for i in items if i.get("results") and not i.get("keep") and not driven(i)]
+        for i in lost:
+            ticket = i.get("who", "")[len("mbp-"):] or "?"
+            i["keep"] = fetch_note("the run on this Mac ended before the copy-back", name, host, i["tmp"], ticket)
+            log.error("cleanup on %s: %s" % (name, i["keep"]))
+        if lost:
+            write(name, items)
+
+
 def forget(name, tmp):
     with store.locked(timeout=10.0, name=LOCK):
         items = read(name, repair=True)
@@ -132,7 +173,7 @@ def aged():
     out = []
     now = time.time()
     for name in sorted(pending()):
-        for item in load(name)[0]:
+        for item in [i for i in load(name)[0] if not driven(i)]:
             age = now - item["since_ts"]
             if item.get("keep"):
                 out.append({"peer": name, "tmp": item["tmp"], "age_h": round(age / 3600.0, 1), "note": item["keep"]})
@@ -148,7 +189,7 @@ def warn_aged(name):
     now = time.time()
     with store.locked(timeout=10.0, name=LOCK):
         items = read(name, repair=True)
-        fresh = [i for i in items if now - i["since_ts"] > AGED_S and not i.get("warned") and not i.get("keep")]
+        fresh = [i for i in items if now - i["since_ts"] > AGED_S and not i.get("warned") and not i.get("keep") and not driven(i)]
         if fresh:
             for i in fresh:
                 i["warned"] = True
@@ -165,12 +206,13 @@ def _names():
 
 
 def pending():
-    return dict((n, len(load(n)[0])) for n in _names())
+    return dict((n, len([i for i in load(n)[0] if not driven(i)])) for n in _names())
 
 
 def trash_folder(host, peer, tmp):
     safe_folder(tmp)
     quoted = "\"$HOME\"/" + shlex.quote(tmp)
+    parent = "\"$HOME\"/" + shlex.quote(tmp.rsplit("/", 1)[0])
     alive = quoted + "/" + transport.ALIVE
     script = (
         "[ ! -e %(q)s ] || { a=%(a)s; if [ -s \"$a\" ]; then p=$(sed -n 1p \"$a\"); s=$(sed -n 2p \"$a\"); "
@@ -178,8 +220,8 @@ def trash_folder(host, peer, tmp):
         "i=0; while live && [ -n \"$(sed -n 3p \"$a\")\" ] && [ $i -lt 10 ]; do sleep 0.1; i=$((i+1)); done; "
         "if live; then d=$(sed -n 3p \"$a\" | sed 's/^done //'); "
         "if [ -n \"$d\" ] && [ $(( $(date +%%s) - d )) -ge %(settle)d ]; then echo \"leftover $p\"; else echo \"running $p\"; fi; exit 0; fi; fi; "
-        "%(trash)s %(q)s; }; [ ! -e %(q)s ]"
-        % {"q": quoted, "a": alive, "trash": shlex.quote(peer["trash"]), "settle": SETTLE_S})
+        "%(trash)s %(q)s; }; [ ! -e %(q)s ] && { rmdir %(parent)s 2>/dev/null; true; }"
+        % {"q": quoted, "parent": parent, "a": alive, "trash": shlex.quote(peer["trash"]), "settle": SETTLE_S})
     rc, text = transport.ssh_capture(host, script)
     if rc is None:
         raise Unknown("could not ask %s about %s" % (host, tmp))
@@ -218,11 +260,16 @@ def retry(name, host):
         warn_aged(name)
     except Exception as e:
         log.error("cleanup retry on %s: could not check ages: %s: %s" % (name, type(e).__name__, e))
+    try:
+        keep_orphans(name, host)
+    except Exception as e:
+        log.error("cleanup retry on %s: could not check for abandoned runs, nothing trashed: %s: %s" % (name, type(e).__name__, e))
+        return 0
     peer = peers.read_safe(name)
     if not peer or not peer.get("reachable") or not peer.get("trash"):
         return 0
     with store.locked(timeout=10.0, name=LOCK):
-        due = [i for i in read(name, repair=True) if i["not_before"] <= time.time()]
+        due = [i for i in read(name, repair=True) if i["not_before"] <= time.time() and not driven(i)]
     if any(i.get("who") for i in due):
         peer = peers.refresh(name, host, force=True)
         if not peer.get("reachable") or not peer.get("trash"):

@@ -8,10 +8,11 @@ import subprocess
 import sys
 import threading
 
-from cpuguard import errors, log
+from cpuguard import errors, knobs, log
 
 
 SSH_FAILED = 255
+NOT_STARTED = "__CPU_SAVIOR_NOT_STARTED"
 WAIT_S = 30.0
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"]
 _ACTIVE = []
@@ -52,13 +53,19 @@ use warnings;
 use POSIX qw(setsid setpgid WNOHANG);
 use Fcntl qw(F_GETFL F_SETFL O_NONBLOCK);
 use Config;
-my ($alive, $script) = @ARGV;
+my ($alive, $script, $cwd) = @ARGV;
 my $LIMIT = 1048576;
 my %keep = map { $_ => 1 } qw(ZERO KILL STOP CHLD CLD CONT ABRT ILL FPE SEGV BUS TRAP SYS EMT IOT);
 my @catchable = grep { !$keep{$_} && !/^(NUM|RT)/ } split ' ', $Config{sig_name};
-pipe(my $rr, my $rw) or die "cpu-guard relay: pipe: $!\n";
+sub no_start {
+    my ($why, $m) = @_;
+    syswrite(STDERR, "cpu-guard relay: $m\n");
+    syswrite(STDOUT, "__CPU_SAVIOR_NOT_STARTED$why\n");
+    exit 0;
+}
+pipe(my $rr, my $rw) or no_start("", "pipe: $!");
 my $c = fork();
-die "cpu-guard relay: fork: $!\n" unless defined $c;
+no_start("", "fork: $!") unless defined $c;
 if ($c) {
     close $rw;
     sysread($rr, my $x, 1);
@@ -68,26 +75,22 @@ close $rr;
 setsid();
 $SIG{$_} = "IGNORE" for @catchable;
 $SIG{CONT} = sub { };
-sub refuse {
-    my $m = shift;
-    syswrite(STDERR, "cpu-guard relay: $m\n");
-    exit 0;
-}
 my $lstart = `/bin/ps -o lstart= -p $$ 2>/dev/null`;
 $lstart =~ s/^\s+|\s+$//g;
-refuse("ps could not read the relay's start time") unless length $lstart;
-open(my $af, ">", $alive) or refuse("cannot write $alive: $!");
+no_start("", "ps could not read the relay's start time") unless length $lstart;
+chdir($cwd) or no_start(" cwd", "cannot enter $cwd: $!");
+open(my $af, ">", $alive) or no_start("", "cannot write $alive: $!");
 print $af "$$\n$lstart\n";
-close($af) or refuse("cannot write $alive: $!");
-pipe(my $or, my $ow) or refuse("pipe: $!");
-pipe(my $er, my $ew) or refuse("pipe: $!");
+close($af) or no_start("", "cannot write $alive: $!");
+pipe(my $or, my $ow) or no_start("", "pipe: $!");
+pipe(my $er, my $ew) or no_start("", "pipe: $!");
 for my $fh (\*STDOUT, \*STDERR) {
     my $fl = fcntl($fh, F_GETFL, 0);
-    (defined $fl and fcntl($fh, F_SETFL, $fl | O_NONBLOCK)) or refuse("cannot make the ssh side non-blocking: $!");
+    (defined $fl and fcntl($fh, F_SETFL, $fl | O_NONBLOCK)) or no_start("", "cannot make the ssh side non-blocking: $!");
 }
-syswrite(STDOUT, "__CPU_SAVIOR_OK_${nonce}\n") or refuse("cannot report the setup: $!");
+syswrite(STDOUT, "__CPU_SAVIOR_OK_${nonce}\n") or no_start("", "cannot report the setup: $!");
 my $pid = fork();
-refuse("fork: $!") unless defined $pid;
+die "cpu-guard relay: fork: $!\n" unless defined $pid;
 if (!$pid) {
     close $or; close $er; close $rw;
     setpgid(0, 0);
@@ -239,9 +242,9 @@ def remote_command(script, nonce):
     return "/bin/sh -c " + shlex.quote(with_sentinel(script, nonce))
 
 
-def stream_command(script, folder):
+def stream_command(script, folder, cwd):
     relay = "%s/%s" % (folder, RELAY_FILE)
-    return "/bin/sh -c " + shlex.quote("cat > %s || exit 126\nexec /usr/bin/perl %s %s/%s %s" % (relay, relay, folder, ALIVE, shlex.quote(script)))
+    return "/bin/sh -c " + shlex.quote("cat > %s && [ -x /usr/bin/perl ] || { printf '%s\\n'; exit 126; }\nexec /usr/bin/perl %s %s/%s %s %s" % (relay, NOT_STARTED, relay, folder, ALIVE, shlex.quote(script), cwd))
 
 
 def interrupt(signum):
@@ -277,13 +280,21 @@ def _sentinel_rc(pattern, lines):
     return rc
 
 
-def ssh_capture(host, script):
+def ssh_capture(host, script, timeout=None):
     nonce = new_nonce()
     pattern = sentinel_pattern(nonce)
     argv = [ssh_bin()] + SSH_OPTIONS + [host, remote_command(script, nonce)]
     child = _spawn(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    limit = knobs.ssh_timeout_s() if timeout is None else timeout
     try:
-        out, err = child.communicate()
+        out, err = child.communicate(timeout=limit)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.stdout.close()
+        child.stderr.close()
+        child.wait()
+        fail("ssh %s" % host, child.returncode, "no answer within %gs" % limit)
+        return None, ""
     finally:
         _release(child)
     lines = out.split(b"\n")
@@ -307,7 +318,9 @@ def ok_record(nonce):
 
 
 class SetupFailed(errors.GuardError):
-    pass
+    def __init__(self, text, no_folder):
+        errors.GuardError.__init__(self, text)
+        self.no_folder = no_folder
 
 
 def _held_back(data, prefix):
@@ -332,13 +345,13 @@ def _tee_stderr(stream, first):
         return
 
 
-def ssh_stream(host, script, folder, out=None, abandon=None):
+def ssh_stream(host, script, folder, out=None, abandon=None, cwd=None):
     out = out or sys.stdout.buffer
     nonce = new_nonce()
     prefix = marker_prefix(nonce)
     ok = ok_record(nonce)
     ending = re.compile(re.escape(prefix) + rb"(\d+)\n")
-    argv = [ssh_bin()] + SSH_OPTIONS + [host, stream_command(script, folder)]
+    argv = [ssh_bin()] + SSH_OPTIONS + [host, stream_command(script, folder, cwd or folder)]
     child = _spawn(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     first = []
     tee = threading.Thread(target=_tee_stderr, args=(child.stderr, first), daemon=True)
@@ -351,6 +364,9 @@ def ssh_stream(host, script, folder, out=None, abandon=None):
     fd = child.stdout.fileno()
     rc = None
     started = False
+    unknown = False
+    refused = None
+    nope = NOT_STARTED.encode()
     pend = b""
     left = False
     try:
@@ -362,15 +378,19 @@ def ssh_stream(host, script, folder, out=None, abandon=None):
                 continue
             chunk = os.read(fd, 65536)
             data = pend + chunk
-            if not started:
+            if not started and not unknown:
                 if data.startswith(ok):
                     started = True
                     data = data[len(ok):]
-                elif chunk and ok.startswith(data):
+                elif data.startswith(nope) and b"\n" in data:
+                    refused = data.split(b"\n", 1)[0][len(nope):]
+                    pend = b""
+                    break
+                elif chunk and (ok.startswith(data) or nope.startswith(data) or data.startswith(nope)):
                     pend = data
                     continue
                 else:
-                    break
+                    unknown = True
             at = data.find(prefix)
             if at >= 0:
                 m = ending.match(data, at)
@@ -407,10 +427,13 @@ def ssh_stream(host, script, folder, out=None, abandon=None):
         log.warning("transport: stopped waiting on ssh to %s; it and the job are left alone" % host)
         return None
     tee.join(2.0)
-    if not started:
-        reason = first[0] if first else "ssh ended with code %s and no word from the peer" % child.returncode
+    if refused is not None:
+        reason = first[0] if first else "the peer refused before starting it"
         log.error("transport: could not start the job on %s: %s" % (host, reason))
-        raise SetupFailed("could not start the job on %s: %s" % (host, reason))
+        raise SetupFailed("could not start the job on %s: %s" % (host, reason), refused == b" cwd")
+    if not started:
+        log.error("transport: no start record from %s (ssh code %s); the job may be running" % (host, child.returncode))
+        return None
     if child.returncode == SSH_FAILED:
         rc = None
     if rc is None:
