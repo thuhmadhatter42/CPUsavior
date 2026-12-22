@@ -22,7 +22,7 @@ def fingerprint(path):
     with open(path, "rb") as f:
         for block in iter(lambda: f.read(1 << 20), b""):
             digest.update(block)
-    return (st.st_size, st.st_mtime_ns, digest.hexdigest())
+    return (st.st_size, st.st_mtime_ns, digest.hexdigest(), stat.S_IMODE(st.st_mode))
 
 
 def same_content(a, b):

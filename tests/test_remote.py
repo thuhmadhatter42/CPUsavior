@@ -591,6 +591,15 @@ class CopyBack(PeerCase):
         self.assertEqual(self.status()["cleanup_pending"], 0)
         self.assertEqual(json.loads(self.cli("status", "--json").stdout)["cleanup_aged"], [])
 
+    def test_a_file_made_read_only_here_during_the_run_stays_read_only(self):
+        self.write_repo("r.txt", "mine\n")
+        subprocess.run(["/usr/bin/git", "-C", self.repo, "add", "-A"], check=True)
+        here = os.path.join(self.repo, "r.txt")
+        r = self.job_that("echo theirs > r.txt; chmod 444 %s\n" % shlex.quote(here), ["r.txt"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.read_repo("r.txt"), os.stat(here).st_mode & 0o777), ("mine\n", 0o444))
+        self.assertEqual(self.read_repo("r.txt.from-sofia"), "theirs\n")
+
     def test_a_failed_copy_back_keeps_the_jobs_own_exit_code(self):
         r = self.job_that("echo x > r.txt; exit 3\n", ["r.txt"], "touch \"$HOME/rsync-fails\"\n")
         self.assertEqual(r.returncode, 3, r.stderr)
