@@ -40,9 +40,9 @@ def run(args, tail):
             prefix = "CPU_GUARD_HOME=%s " % shlex.quote(os.environ["CPU_GUARD_HOME"])
         leave_cmd = "%s%s leave --ticket %s" % (prefix, shlex.quote(home.entry_path()), granted["ticket"])
         disarm = "trap - EXIT %s" % " ".join(name for name, _ in leave.SIGNAL_TRAPS)
-        lines = ["trap %s EXIT" % shlex.quote("__cg_rc=$?; %s; %s --rc $__cg_rc; unset __cg_rc" % (disarm, leave_cmd))]
+        lines = ["trap %s EXIT" % shlex.quote("__cg_rc=$?; %s; %s --rc $__cg_rc 2>/dev/null || %s; unset __cg_rc" % (disarm, leave_cmd, leave_cmd))]
         for name, rc in leave.SIGNAL_TRAPS:
-            lines.append("trap %s %s" % (shlex.quote("%s; %s --rc %d; exit %d" % (disarm, leave_cmd, rc, rc)), name))
+            lines.append("trap %s %s" % (shlex.quote("%s; %s --rc %d 2>/dev/null || %s; exit %d" % (disarm, leave_cmd, rc, leave_cmd, rc)), name))
         trap = "\n".join(lines)
         if not say.out(exports + "\n" + trap + "\n"):
             slots.drop_ticket(granted["ticket"], cause="unread")
@@ -51,6 +51,9 @@ def run(args, tail):
         code = 128 + e.signum
         say.out("exit %d\n" % code)
         return code
+    except errors.HolderGone as e:
+        log.info("enter: %s" % e)
+        return 0
     except BaseException as e:
         log.error("enter failed, letting the job through ungated: %s: %s" % (type(e).__name__, e))
         return 0

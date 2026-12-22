@@ -20,6 +20,10 @@
     "host": {
       "type": "string"
     },
+    "app": {
+      "type": "boolean",
+      "description": "True when the CPU Savior app is open on this Mac. A linked Mac that says false takes no jobs; one that does not send it needs a newer CPU Savior. Added 0.1.10."
+    },
     "pool": {
       "type": "integer",
       "minimum": 1,

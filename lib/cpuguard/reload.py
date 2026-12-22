@@ -36,8 +36,35 @@ def code_stamp():
     return (st.st_mtime_ns, st.st_size, release, module_files(package_dir))
 
 
-def resume_argv(ticket):
+def command_head():
     cut = _ARGV.index("--") if "--" in _ARGV else len(_ARGV)
+    at = next(k for k, a in enumerate(_ARGV[:cut]) if a in ("enter", "run")) + 1
+    return cut, at
+
+
+def probe_words():
+    cut, at = command_head()
+    names = ["--resume-ticket"]
+    i = at
+    while i < cut:
+        name, joined, _ = _ARGV[i].partition("=")
+        names.append(name)
+        i += 1 if joined else 2
+    return [_ARGV[at - 1]] + names
+
+
+def unknown_options(parser, words):
+    if not words:
+        return ""
+    commands = parser._subparsers._group_actions[0].choices
+    if words[0] not in commands:
+        return words[0]
+    known = commands[words[0]]._option_string_actions
+    return " ".join(n for n in words[1:] if n not in known and len([k for k in known if k.startswith(n)]) != 1)
+
+
+def resume_argv(ticket):
+    cut, _ = command_head()
     head = []
     i = 0
     while i < cut:
@@ -55,7 +82,7 @@ def reexec(ticket, stamp):
         log.error("code changed under waiter %s, but its command line is unknown; it keeps the old code" % ticket)
         return True
     try:
-        probe = subprocess.run([sys.executable, home.entry_path(), "--supports-resume"], capture_output=True, text=True, timeout=10)
+        probe = subprocess.run([sys.executable, home.entry_path(), "--supports-resume"] + probe_words(), capture_output=True, text=True, timeout=10)
         said, detail = probe.stdout.strip(), probe.stderr.strip()[-160:]
     except Exception as e:
         said, detail = "", "%s: %s" % (type(e).__name__, e)

@@ -14,10 +14,29 @@ PEER_PATH = "PATH=/usr/local/bin:/opt/homebrew/bin:$PATH"
 PIDFILE = ".cpu-savior.pid"
 PID_WRAPPER = 'echo $$ > "$1"; LC_ALL=C /bin/ps -o lstart= -p $$ >> "$1"; shift; exec "$@"'
 COPY_FAILED = 74
+LINK_MARK = "CPU_SAVIOR_LINK_MARK"
+REFUSED_FILE = ".cpu-savior.refused"
+REFUSED_RC = 75
 
 
 class NotStarted(errors.GuardError):
     pass
+
+
+class Refused(NotStarted):
+    pass
+
+
+def refuse():
+    mark = os.environ[LINK_MARK]
+    log.error("run: CPU Savior is not open on this Mac; the linked job was not run here (%s)" % mark)
+    try:
+        with open(mark, "w"):
+            pass
+    except OSError as e:
+        log.error("run: could not tell the sender the job was not run: %s: %s" % (type(e).__name__, e))
+        say.tell("cpu-guard run: CPU Savior is not open on this Mac; the job was not run\n")
+    return REFUSED_RC
 
 
 def folder_name(lane):
@@ -51,6 +70,8 @@ class Journey:
         self.abandon = threading.Event()
         self.not_started = False
         self.no_folder = None
+        self.refused = False
+        self.refusal = home_path(self.tmp + "/" + REFUSED_FILE)
         self.remote_pid = None
         self.pidfile = home_path(self.tmp + "/" + PIDFILE)
         self.transfer_s = 0.0
@@ -112,8 +133,8 @@ class Journey:
     def script(self, argv, cores):
         remote_lane = "mbp-" + self.lane
         guard = peers.GUARD
-        return ("%s && { %s status --json | grep -q %s || %s lane set %s --priority low >/dev/null; } && /bin/sh -c %s sh %s %s run --lane %s --who %s --label %s --cores %d -- %s"
-                % (PEER_PATH, guard, shlex.quote('"name": "%s"' % remote_lane), guard, shlex.quote(remote_lane), shlex.quote(PID_WRAPPER), self.pidfile, guard,
+        return ("%s && { %s status --json | grep -q %s || %s lane set %s --priority low >/dev/null; } && %s=%s /bin/sh -c %s sh %s %s run --lane %s --who %s --label %s --cores %d -- %s"
+                % (PEER_PATH, guard, shlex.quote('"name": "%s"' % remote_lane), guard, shlex.quote(remote_lane), LINK_MARK, self.refusal, shlex.quote(PID_WRAPPER), self.pidfile, guard,
                    shlex.quote(remote_lane), shlex.quote("mbp-" + self.ticket), shlex.quote(lanes.clean_label(self.label)), self.granted["remote"]["cores"],
                    " ".join(shlex.quote(a) for a in argv)))
 
@@ -127,6 +148,7 @@ class Journey:
         self.ran = True
         try:
             rc = self.stream(argv)
+            self.refused = rc == REFUSED_RC and transport.ssh_capture(self.host, "[ -e %s ]" % self.refusal)[0] == 0
         finally:
             self.phase = "returning"
             self.run_done.set()
@@ -262,6 +284,10 @@ def drive(j, argv, patterns):
         j.mark("cleaning")
         j.clean_up(0.0)
         raise NotStarted(j.no_folder)
+    if j.refused and not interrupted:
+        j.mark("cleaning")
+        j.clean_up(0.0)
+        raise Refused("CPU Savior is not open on %s" % j.name)
     if j.not_started:
         j.mark("cleaning", rc=rc)
         j.queue_folder()

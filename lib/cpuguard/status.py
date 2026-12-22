@@ -2,7 +2,7 @@ import datetime
 import os
 import time
 
-from cpuguard import admission, cap, cleanup, history, home, knobs, lanes, log, machine, meter, peers, say, slots, store, tally, usage
+from cpuguard import admission, cap, cleanup, history, home, knobs, lanes, log, machine, meter, peers, savior, say, slots, store, tally, usage
 
 
 def inputs():
@@ -99,7 +99,7 @@ QUEUE_FIELDS = [queue_core, queue_mem, queue_offload]
 
 
 def machine_part(ctx):
-    return {"version": home.version(), "host": machine.host_name(), "logical_cpus": machine.logical_cpus(), "cpu": ctx["cpu"],
+    return {"version": home.version(), "host": machine.host_name(), "logical_cpus": machine.logical_cpus(), "cpu": ctx["cpu"], "app": savior.present(),
             "load": [round(x, 2) for x in ctx["load"]], "memory": ctx["memory"]}
 
 

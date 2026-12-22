@@ -3,7 +3,7 @@ import shlex
 import signal
 import time
 
-from cpuguard import admission, claim, errors, history, home, keeper, knobs, lanes, log, offload, reload, savior, say, slotfiles, store, sweep, usage, wake
+from cpuguard import admission, claim, errors, history, home, keeper, knobs, lanes, log, offload, proctable, reload, savior, say, slotfiles, store, sweep, usage, wake
 
 
 reap = sweep.reap
@@ -117,6 +117,8 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                     reap(state)
                     mine = [q for q in state["queue"] if q["ticket"] == ticket]
                     if not mine:
+                        if holder and not proctable.live_pids([holder]):
+                            raise errors.HolderGone("the holder of %s (pid %d) is gone; it left the line and nothing runs" % (ticket, holder))
                         raise errors.GuardError("ticket %s vanished from the line" % ticket)
                     now = time.time()
                     usage.measure(state, now)
@@ -160,9 +162,11 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                 log.failing("line-busy", "%s keeps its place and tries again: %s" % (ticket, e))
                 watch.wait(poll)
                 continue
-            key = (place["position"], [e["ticket"] for e in place["ahead"]], None if place["wait"]["behind"] else place["wait"]["blocked_by"])
+            stays = None if offload_note in (None, "eligible") else offload_note
+            key = (place["position"], [e["ticket"] for e in place["ahead"]], None if place["wait"]["behind"] else place["wait"]["blocked_by"], stays)
             if key != last:
-                say.tell("%s. %s, lane %s. You're in line; don't retry.\n" % (say.place_text(place, "you're"), ticket, lane))
+                text = say.place_text(place, "you're") + ("; %s" % stays if stays else "")
+                say.tell("%s. %s, lane %s. You're in line; don't retry.\n" % (text, ticket, lane))
                 last = key
             watch.wait(poll)
         say.tell(say.admit_text(ticket, lane, granted["cores"], granted["how"], time.time() - t0))

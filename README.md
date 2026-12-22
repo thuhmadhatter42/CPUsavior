@@ -142,8 +142,8 @@ must not retry.
   the reason changes, and `CPU Savior: you're in — t-1098, lane Artemis, 4 cores, waited 3m10s.` The door's deny
   text says the same in the future tense (`you'll be #3 ...`).
 - **New code reaches waiting jobs (0.1.9)**: a waiting `enter` / `run` checks the code stamp every poll: the entry file
-  and every `.py` of the installed package (the release `current` names, or `lib/cpuguard`), by mtime and size. When it has changed and stayed the same for one more poll, and the new file answers `--supports-resume` with
-  `resume 1` (so a rollback to code without resume, or a file that does not run, never gets the ticket), the waiter logs
+  and every `.py` of the installed package (the release `current` names, or `lib/cpuguard`), by mtime and size. When it has changed and stayed the same for one more poll, and the new file answers `--supports-resume run|enter --option ...` (the waiter's own subcommand and option names) with
+  `resume 1` (so a rollback to code without resume or without one of those options, or a file that does not run, never gets the ticket), the waiter logs
   `code changed: waiter t-N pid P re-execs the new code, same ticket` and `exec`s it with a hidden
   `--resume-ticket t-N`: same pid, same ticket, same place in line (`resumed t-N ...` in the log). A new file
   that fails the check is logged once and never run; the waiter keeps its running code. If the file changes again between the check and the switch, the waiter skips that switch and checks
@@ -170,6 +170,10 @@ must not retry.
 A failed or interrupted copy-back, a lost link with results declared, or a run killed here before the copy-back keeps the folder on
 the linked Mac: one line says where it is and how to fetch it, `status` lists it, and it is never trashed for you. Exit code 74 when
 the job itself passed but its results did not come back. Once the folder is gone there, the next `link refresh` forgets it.
+
+A linked Mac whose CPU Savior app is closed takes no jobs: `status`, `link check` and the waiting job's line say
+`CPU Savior is not open on <name>` (`needs a newer CPU Savior on <name>` when its guard does not report the app), and the job
+runs or waits here. A job already on its way there is not run there and is run here, once. A job already running there goes on to the end.
 
 ## Session map and signal path
 

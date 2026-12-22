@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import time
@@ -138,6 +139,71 @@ class Reload(GuardCase):
         out, err = w.communicate(timeout=15)
         self.assertIn("CPU_GUARD_TICKET=t-2", out, err)
         self.assertIn("CPU Savior: you're in — t-2", err)
+
+    def release(self, version):
+        src = os.path.join(self.work, "rel-" + version)
+        if version == "new":
+            return ROOT
+        tar = subprocess.run(["git", "-C", ROOT, "archive", "cpu-guard-0.1.9", "bin", "lib", "hooks", "install.sh", "VERSION"], capture_output=True, timeout=60)
+        if tar.returncode != 0:
+            self.skipTest("no tag cpu-guard-0.1.9 here: %s" % tar.stderr.decode().strip())
+        os.makedirs(src, exist_ok=True)
+        subprocess.run(["tar", "-x", "-C", src], input=tar.stdout, check=True, timeout=60)
+        return src
+
+    def install(self, version):
+        r = subprocess.run(["/bin/sh", os.path.join(self.release(version), "install.sh")], capture_output=True, text=True, env=self.env, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def waiters_survive_a_rollback(self, extra):
+        claude = os.path.join(self.work, "claude")
+        os.makedirs(claude)
+        self.env.update(CPU_GUARD_CLAUDE_DIR=claude, CPU_GUARD_TRASH="/usr/bin/true", CPU_GUARD_FAKE_CPU="0,0,100")
+        cli = os.path.join(claude, "scripts", "cpu-guard")
+        order = os.path.join(self.work, "order")
+        self.install("new")
+        self.ok_cli(cli, "pool", "set", "1")
+        self.ok_cli(cli, "pool", "set-ceiling", "1.0")
+        self.ok_cli(cli, "enter", "--lane", "a", "--holder", str(self.holder(120).pid))
+        job = "echo %s >> " + shlex.quote(order)
+        waiters = [self.spawn([PY, cli, "run", "--lane", "L"] + extra + ["--", "sh", "-c", job % "B"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)]
+        self.wait_until(lambda: len(self.queued()) == 1, timeout=30)
+        shell = 'eval "$(%s %s enter --holder $$ --lane L %s)" && %s' % (shlex.quote(PY), shlex.quote(cli), " ".join(extra), job % "D")
+        waiters.append(self.spawn(["/bin/sh", "-c", shell], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env))
+        self.wait_until(lambda: len(self.queued()) == 2, timeout=30)
+        for version, seen in (("old", "the new file cannot resume a ticket"), ("new", "resumed t-"), ("old", "the new file cannot resume a ticket")):
+            said = self.log_text().count(seen)
+            self.install(version)
+            self.wait_until(lambda: self.log_text().count(seen) >= said + 2, timeout=30)
+        self.assertEqual([t for t, _ in self.queued()], ["t-2", "t-3"])
+        self.ok_cli(cli, "leave", "--ticket", "t-1")
+        for w in waiters:
+            out, err = w.communicate(timeout=60)
+            self.assertEqual(w.returncode, 0, err)
+            self.assertNotIn("error:", err)
+        with open(order) as f:
+            self.assertEqual(f.read().split(), ["B", "D"])
+        self.assertEqual((self.status()["running"], self.status()["queue"]), ([], []))
+        self.assertNotIn("run: guard failed", self.log_text())
+        self.assertNotIn("enter failed", self.log_text())
+
+    def ok_cli(self, cli, *args):
+        r = subprocess.run([PY, cli] + list(args), capture_output=True, text=True, env=self.env, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_waiters_survive_a_rollback_to_0_1_9(self):
+        self.waiters_survive_a_rollback([])
+
+    def test_waiters_with_kind_and_mem_survive_a_rollback_to_0_1_9(self):
+        self.waiters_survive_a_rollback(["--kind", "make", "--mem", "1"])
+
+    def test_the_resume_probe_answers_only_for_options_it_knows(self):
+        self.assertEqual(self.cli("--supports-resume").stdout, "resume 1\n")
+        self.assertEqual(self.cli("--supports-resume", "run", "--resume-ticket", "--kind", "--mem").stdout, "resume 1\n")
+        r = self.cli("--supports-resume", "enter", "--resume-ticket", "--from-the-future")
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+        self.assertIn("--from-the-future", r.stderr)
+        self.assertIn("--from-the-future", self.log_text())
 
     def test_a_resume_ticket_that_left_the_line_fails_open_and_says_why(self):
         self.first_job()

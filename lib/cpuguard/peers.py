@@ -92,7 +92,8 @@ def parse(name, host, text):
         return None, "the guard on %s did not answer status --json" % host
     for key in ("mem_total_gb", "mem_avail_gb"):
         if key not in status:
-            return None, "the guard on %s is too old: status --json has no %s" % (host, key)
+            log.error("peer %s: the guard on %s is too old: status --json has no %s" % (name, host, key))
+            return None, "needs a newer CPU Savior on %s" % name
     disk_kb = int(s["disk"].split()[3])
     peer = {"name": name, "host": host, "reachable": True, "checked_ts": time.time(), "checked_at": say.now_iso(),
             "arch": s["arch"], "os": ".".join(s["os"].split(".")[:2]), "swift": swift_version(s.get("swift", "")), "version": status.get("version"),
@@ -105,7 +106,11 @@ def parse(name, host, text):
             "gate": {"start_fraction": status.get("start_fraction", knobs.START_FRACTION_DEFAULT), "ceiling_factor": status.get("ceiling_factor", knobs.CEILING_FACTOR_DEFAULT),
                      "load_limit": status.get("load_limit"), "memory_limit": status.get("memory_limit", knobs.MEMORY_GATE_DEFAULT), "memory_level": status["memory"]["level"]},
             "unusable": None}
-    if not peer["trash"]:
+    if status.get("app") is None:
+        peer["unusable"] = "needs a newer CPU Savior on %s" % name
+    elif not status["app"]:
+        peer["unusable"] = "CPU Savior is not open on %s" % name
+    elif not peer["trash"]:
         peer["unusable"] = "no trash command on %s (jobs never rm)" % host
     elif not peer["rsync"]:
         peer["unusable"] = "no rsync on %s keeps names with spaces (-s)" % host

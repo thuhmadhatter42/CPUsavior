@@ -159,7 +159,8 @@ class EnterLeave(GuardCase):
         fifo = os.path.join(self.home, "slots", "t-1.fifo")
         self.assertEqual(lines[0], "export CPU_GUARD_TICKET=t-1 CPU_GUARD_JOBS=4 MAKEFLAGS=%s JOBS=4 CMAKE_BUILD_PARALLEL_LEVEL=4 CARGO_BUILD_JOBS=4 CPU_GUARD_HELD=1 CPU_GUARD_JOBSERVER=%s" % (
             shlex.quote("-j4 --jobserver-auth=fifo:" + fifo), shlex.quote("fifo:" + fifo)))
-        self.assertTrue(lines[1].startswith("trap '") and lines[1].endswith(" leave --ticket t-1 --rc $__cg_rc; unset __cg_rc' EXIT"), lines[1])
+        self.assertTrue(lines[1].startswith("trap '") and lines[1].endswith(" leave --ticket t-1; unset __cg_rc' EXIT"), lines[1])
+        self.assertIn("leave --ticket t-1 --rc $__cg_rc 2>/dev/null || ", lines[1])
         self.assertIn("waited", r.stderr)
         self.assertEqual(len(self.status()["running"]), 1)
         self.assertEqual(self.cli("leave", "--ticket", "t-1").returncode, 0)
@@ -189,6 +190,19 @@ class EnterLeave(GuardCase):
                                     capture_output=True, text=True, env=self.env, timeout=60)
             self.assertRegex(env_ok.stdout.strip(), r"^-j4 --jobserver-auth=fifo:.+\.fifo 4 4$", shell)
             self.assertEqual(self.status()["running"], [], "%s: the EXIT trap should have released" % shell)
+
+    def test_a_waiter_whose_shell_was_killed_says_nothing_runs(self):
+        self.cli("enter", "--lane", "L", "--cores", "1", "--holder", str(self.holder().pid))
+        self.env["CPU_GUARD_FAKE_CPU"] = "90,5,5"
+        shell = self.holder()
+        w = self.popen_cli("enter", "--lane", "L", "--holder", str(shell.pid))
+        self.wait_until(lambda: self.status()["queue"])
+        shell.kill()
+        shell.wait()
+        out, err = w.communicate(timeout=30)
+        self.assertEqual((w.returncode, out), (0, ""), err)
+        self.assertIn("the holder of t-2 (pid %d) is gone; it left the line and nothing runs" % shell.pid, self.log_text())
+        self.assertNotIn("ungated", self.log_text())
 
     def test_enter_takes_the_cores_the_job_asks_for(self):
         holder = self.holder()
