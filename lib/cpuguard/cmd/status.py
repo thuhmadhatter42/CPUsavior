@@ -1,7 +1,6 @@
 import json
-import sys
 
-from cpuguard import status
+from cpuguard import say, status
 
 
 NAME = "status"
@@ -15,7 +14,7 @@ def add(subparsers):
 def run(args, tail):
     s = status.snapshot()
     if args.json:
-        sys.stdout.write(json.dumps(s) + "\n")
+        say.out(json.dumps(s) + "\n")
         return 0
-    sys.stdout.write(status.render(s))
+    say.out(status.render(s))
     return 0

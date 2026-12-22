@@ -1,8 +1,7 @@
 import os
 import shlex
-import sys
 
-from cpuguard import errors, home, keeper, lanes, log, proctable, slots
+from cpuguard import errors, home, keeper, lanes, log, proctable, say, slots
 from cpuguard.cmd import argtypes, jobargs, leave
 
 
@@ -37,13 +36,12 @@ def run(args, tail):
         for name, rc in leave.SIGNAL_TRAPS:
             lines.append("trap %s %s" % (shlex.quote("%s; %s --rc %d; exit %d" % (disarm, leave_cmd, rc, rc)), name))
         trap = "\n".join(lines)
-        sys.stdout.write(exports + "\n" + trap + "\n")
-        sys.stdout.flush()
+        if not say.out(exports + "\n" + trap + "\n"):
+            slots.drop_ticket(granted["ticket"], cause="unread")
         return 0
     except errors.Interrupted as e:
         code = 128 + e.signum
-        sys.stdout.write("exit %d\n" % code)
-        sys.stdout.flush()
+        say.out("exit %d\n" % code)
         return code
     except BaseException as e:
         log.error("enter failed, letting the job through ungated: %s: %s" % (type(e).__name__, e))

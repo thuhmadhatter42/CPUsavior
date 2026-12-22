@@ -2,7 +2,6 @@ import os
 import re
 import shlex
 import signal
-import sys
 import time
 
 from cpuguard import cleanup, errors, knobs, lanes, log, peers, say, slots, store, transport
@@ -133,7 +132,7 @@ def drive(j, argv, patterns):
     rc = j.run_command(argv)
     if rc is None:
         j.mark("lost")
-        sys.stderr.write("CPU Savior: lost the connection to %s during %s; not rerun\n" % (j.name, j.ticket))
+        say.tell("CPU Savior: lost the connection to %s during %s; not rerun\n" % (j.name, j.ticket))
         j.clean_up(knobs.cleanup_grace_s())
         return 128 + j.signum if j.signum else 255
     if j.signum:
@@ -143,7 +142,7 @@ def drive(j, argv, patterns):
     j.mark("returning", rc=rc)
     if not j.copy_back(patterns):
         log.error("remote: copy-back from %s failed for %s" % (j.name, j.ticket))
-        sys.stderr.write("CPU Savior: could not copy the results back from %s for %s\n" % (j.name, j.ticket))
+        say.tell("CPU Savior: could not copy the results back from %s for %s\n" % (j.name, j.ticket))
     j.mark("cleaning", rc=rc)
     j.clean_up(0.0)
     return rc

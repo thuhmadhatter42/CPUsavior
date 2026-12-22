@@ -1,6 +1,4 @@
-import sys
-
-from cpuguard import home, knobs, lanes, log, store
+from cpuguard import home, knobs, lanes, log, say, store
 from cpuguard.cmd import argtypes
 
 
@@ -32,7 +30,7 @@ def run(args, tail):
                 store.atomic_write(home.path_of("config.json"), config)
                 log.info("lane removed %s" % args.name)
             else:
-                sys.stderr.write("cpu-guard: no lane %s\n" % args.name)
+                say.tell("cpu-guard: no lane %s\n" % args.name)
                 return 1
             return 0
         lanes.ensure_lane(config, args.name)
@@ -57,5 +55,5 @@ def run(args, tail):
             if r["lane"] == args.name and not r.get("asked") and nxt != r["cores"]:
                 msg = "lane %s: %s keeps %d cores until it ends; its next run gets %d" % (args.name, r["ticket"], r["cores"], nxt)
                 log.info(msg)
-                sys.stdout.write(msg + "\n")
+                say.out(msg + "\n")
     return 0

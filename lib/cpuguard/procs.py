@@ -80,7 +80,7 @@ def collect_procs():
     mine = os.getuid()
     rows = meter.read_rows(mine)
     agent_pids = [r["pid"] for r in rows if proctable.is_agent_row(r)]
-    cwds = proctable.read_cwds(agent_pids)
+    cwds = proctable.read_cwds_soft(agent_pids)
     state = store.load_state(heal=False)
     slots.reap(state, quiet=True)
     custom = rules.config_rules(store.load_config(heal=False))

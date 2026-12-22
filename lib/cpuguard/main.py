@@ -46,7 +46,7 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     reload.remember_argv(argv)
     if argv == ["--supports-resume"]:
-        sys.stdout.write(reload.RESUME_PROTOCOL + "\n")
+        say.out(reload.RESUME_PROTOCOL + "\n")
         return 0
     argv, tail = split_tail(argv)
     parser = build_parser()
@@ -64,5 +64,5 @@ def main(argv=None):
         raise
     except BaseException as e:
         log.error("%s failed: %s: %s" % (args.cmd, type(e).__name__, e))
-        sys.stderr.write("cpu-guard: %s failed: %s\nLog: %s\n" % (args.cmd, e, log.log_paths()[0]))
+        say.tell("cpu-guard: %s failed: %s\nLog: %s\n" % (args.cmd, e, log.log_paths()[0]))
         return 1

@@ -3,9 +3,8 @@ import os
 import re
 import signal
 import subprocess
-import sys
 
-from cpuguard import errors, grants, home, jobserver, keeper, lanes, log, offload, remote, savior, slots, store
+from cpuguard import errors, grants, home, jobserver, keeper, lanes, log, offload, remote, savior, say, slots, store
 from cpuguard.cmd import jobargs, leave
 
 
@@ -90,10 +89,10 @@ def spawn_and_wait(cmd, env, started=None):
     try:
         child = subprocess.Popen(cmd, env=env)
     except FileNotFoundError:
-        sys.stderr.write("cpu-guard run: %s: command not found\n" % cmd[0])
+        say.tell("cpu-guard run: %s: command not found\n" % cmd[0])
         return 127
     except PermissionError:
-        sys.stderr.write("cpu-guard run: %s: permission denied\n" % cmd[0])
+        say.tell("cpu-guard run: %s: permission denied\n" % cmd[0])
         return 126
     for signum in early:
         forward(signum, None)
@@ -161,7 +160,7 @@ def execute_remote(granted, args, argv, assessment):
     try:
         return remote.execute(granted, argv, assessment, lanes.resolve_lane(args.lane), args.label or " ".join(argv), args.returns)
     except remote.NotStarted as e:
-        sys.stderr.write("CPU Savior: %s; waiting for a slot on this Mac instead.\n" % e)
+        say.tell("CPU Savior: %s; waiting for a slot on this Mac instead.\n" % e)
         log.error("run: %s; running locally" % e)
         slots.drop_ticket(granted["ticket"])
         local = offload.stay("copy to %s failed" % granted["remote"]["peer"], "no")
@@ -172,10 +171,10 @@ def execute_remote(granted, args, argv, assessment):
 
 def run(args, tail):
     if tail is None:
-        sys.stderr.write("cpu-guard run: put the command after --\n")
+        say.tell("cpu-guard run: put the command after --\n")
         return 2
     if not tail:
-        sys.stderr.write("cpu-guard run: nothing to run. Usage: cpu-guard run [--lane L] -- CMD ...\n")
+        say.tell("cpu-guard run: nothing to run. Usage: cpu-guard run [--lane L] -- CMD ...\n")
         return 2
     if os.environ.get("CPU_GUARD_HELD") == "1" and os.environ.get("CPU_GUARD_JOBSERVER"):
         return execute_nested(args, tail, jobserver.parse_auth(os.environ["CPU_GUARD_JOBSERVER"]))
@@ -187,7 +186,7 @@ def run(args, tail):
     except errors.Interrupted as e:
         return 128 + e.signum
     except errors.GuardError as e:
-        sys.stderr.write("cpu-guard run: %s\n" % e)
+        say.tell("cpu-guard run: %s\n" % e)
         return 2
     if granted is not None and granted.get("remote"):
         return execute_remote(granted, args, tail, assessment)

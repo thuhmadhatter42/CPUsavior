@@ -1,6 +1,4 @@
-import sys
-
-from cpuguard import cleanup, home, knobs, log, peers, store
+from cpuguard import cleanup, home, knobs, log, peers, say, store
 from cpuguard.cmd import argtypes
 
 
@@ -47,13 +45,13 @@ def set_link(args):
             link["cap_pct"] = args.percent
         config["link"] = link
         save(config, "link %s: %s" % (args.link_cmd, link))
-    sys.stdout.write("link: enabled %s, default %s, cap %g%%\n" % ("on" if link["enabled"] else "off", "on" if link["default"] else "off", link["cap_pct"]))
+    say.out("link: enabled %s, default %s, cap %g%%\n" % ("on" if link["enabled"] else "off", "on" if link["default"] else "off", link["cap_pct"]))
     return 0
 
 
 def add_link(args):
     if not peers.valid_name(args.name) or not peers.valid_host(args.host):
-        sys.stderr.write("cpu-guard: link names use letters, digits, - and _; hosts may not start with -\n")
+        say.tell("cpu-guard: link names use letters, digits, - and _; hosts may not start with -\n")
         return 2
     with store.locked():
         config = store.load_config()
@@ -65,12 +63,12 @@ def add_link(args):
 def remove_link(args):
     left = cleanup.pending().get(args.name, 0)
     if left:
-        sys.stderr.write("cpu-guard: %s still has %d temp folder(s) to clean; run link refresh first\n" % (args.name, left))
+        say.tell("cpu-guard: %s still has %d temp folder(s) to clean; run link refresh first\n" % (args.name, left))
         return 1
     with store.locked():
         config = store.load_config()
         if args.name not in config["links"]:
-            sys.stderr.write("cpu-guard: no link %s\n" % args.name)
+            say.tell("cpu-guard: no link %s\n" % args.name)
             return 1
         del config["links"][args.name]
         save(config, "link removed %s" % args.name)
@@ -101,9 +99,9 @@ def refresh_links(config, only, force):
 
 def list_links(config):
     if not config["links"]:
-        sys.stdout.write("no linked Macs\n")
+        say.out("no linked Macs\n")
     for n, l in sorted(config["links"].items()):
-        sys.stdout.write("%s (%s, %s)\n  %s\n" % (n, l["host"], "on" if l.get("enabled", True) else "off", describe(n, peers.read(n))))
+        say.out("%s (%s, %s)\n  %s\n" % (n, l["host"], "on" if l.get("enabled", True) else "off", describe(n, peers.read(n))))
     return 0
 
 
@@ -112,16 +110,16 @@ def look(config, args):
     try:
         looked = refresh_links(config, getattr(args, "name", None), checking)
     except KeyError as e:
-        sys.stderr.write("cpu-guard: no link %s\n" % e.args[0])
+        say.tell("cpu-guard: no link %s\n" % e.args[0])
         return 1
     bad = 0
     for n, peer, cleaned in looked:
-        sys.stdout.write(describe(n, peer) + "\n")
+        say.out(describe(n, peer) + "\n")
         if cleaned:
-            sys.stdout.write("%s: cleaned %d temp folder(s)\n" % (n, cleaned))
+            say.out("%s: cleaned %d temp folder(s)\n" % (n, cleaned))
         if checking:
             mb = peers.trash_megabytes(config["links"][n]["host"]) if peer["reachable"] else None
-            sys.stdout.write("%s: Trash %s\n" % (n, "unreadable" if mb is None else "%d MB (never emptied by us)" % mb))
+            say.out("%s: Trash %s\n" % (n, "unreadable" if mb is None else "%d MB (never emptied by us)" % mb))
             bad += 1 if peer["unusable"] else 0
     return 1 if bad else 0
 

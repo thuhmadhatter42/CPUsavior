@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -478,17 +479,26 @@ BUSY = "while :; do :; done"
 
 class Live(GuardCase):
     def spawn_agent(self):
-        script = "exec -a claude %s -c '%s -c \"while True: pass\"; true'" % ("/bin/sh", sys.executable)
-        p = subprocess.Popen(["/bin/sh", "-c", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        self.procs.append(p)
-        self.addCleanup(self.reap_group, p.pid)
-        return p
+        inner = "%s -c 'while True: pass'; true" % shlex.quote(sys.executable)
+        return self.spawn(["/bin/sh", "-c", "exec -a claude /bin/sh -c %s" % shlex.quote(inner)],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def reap_group(self, pgid):
-        try:
-            os.killpg(pgid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+    def test_the_agent_starts_from_a_python_path_with_a_space_and_an_apostrophe(self):
+        d = os.path.join(self.work, "it's a dir")
+        os.makedirs(d)
+        link = os.path.join(d, "python3")
+        os.symlink(sys.executable, link)
+        with mock.patch.object(sys, "executable", link):
+            p = self.spawn_agent()
+        self.wait_until(lambda: len(self.tree_rows(p.pid)[0]) > 1)
+
+    def test_the_cleanups_survive_a_group_that_refuses_the_signal(self):
+        p = self.spawn_agent()
+        self.wait_until(lambda: len(self.tree_rows(p.pid)[0]) > 1)
+        with mock.patch.object(os, "killpg", side_effect=PermissionError(1, "Operation not permitted")):
+            self.doCleanups()
+        os.killpg(p.pid, signal.SIGKILL)
+        self.assertIsNotNone(p.poll())
 
     def tree_rows(self, root_pid):
         mine = os.getuid()
@@ -543,6 +553,46 @@ class Live(GuardCase):
         t = cg.meter.tally(rows, cls, cg.machine.logical_cpus())
         n = cg.machine.logical_cpus()
         self.assertLessEqual(abs(sum(t.values()) - n), 0.1 * n, t)
+
+
+class RepeatedFailuresLogOnce(GuardCase):
+    def gone(self):
+        return {"CPU_GUARD_FAKE_PS": os.path.join(self.work, "nope.txt")}
+
+    def test_the_same_ps_failure_is_one_line_across_many_reads(self):
+        self.assertEqual(self.cli("run", "--lane", "K", "--", "true").returncode, 0)
+        h = self.holder()
+        self.assertEqual(self.cli("enter", "--lane", "K", "--holder", str(h.pid)).returncode, 0)
+        for _ in range(3):
+            self.assertEqual(self.cli("status", "--json", env=self.gone()).returncode, 0)
+            for args in (("procs", "--json"), ("meter", "tick", "--json")):
+                r = self.cli(*args, env=self.gone())
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("error", json.loads(r.stdout))
+        log = self.log_text()
+        for line in ("job CPU unread", "procs failed", "meter tick failed"):
+            self.assertEqual(log.count(line), 1, line)
+
+    def test_the_failure_logs_again_after_the_quiet_time(self):
+        for _ in range(2):
+            self.cli("procs", "--json", env=self.gone())
+        stamp = os.path.join(self.home, "logs", ".failing-procs")
+        old = time.time() - 301
+        os.utime(stamp, (old, old))
+        self.cli("procs", "--json", env=self.gone())
+        self.assertEqual(self.log_text().count("procs failed"), 2)
+
+    def test_an_lsof_timeout_keeps_the_snapshot_and_logs_once(self):
+        rows = self.write("ps.txt", "100 1 50.0 1000 00:10 claude\\t/usr/local/bin/claude\n".replace("\\t", "\t"))
+        late = subprocess.TimeoutExpired(["/usr/sbin/lsof"], 5)
+        env = {"CPU_GUARD_HOME": self.home, "CPU_GUARD_FAKE_PS": rows, "CPU_GUARD_FAKE_UIDS": self.write("uids", "100 %d\n" % os.getuid()),
+               "CPU_GUARD_SESSION_DIRS": ""}
+        with mock.patch.dict(os.environ, env), mock.patch.object(cg.proctable.subprocess, "run", side_effect=late), \
+                mock.patch.object(cg.machine, "logical_cpus", lambda: 10):
+            for _ in range(3):
+                got = cg.procs.collect_procs()
+        self.assertEqual([(a["claude_pid"], a["folder"]) for a in got["agents"]], [(100, "")])
+        self.assertEqual(self.log_text().count("could not read the folders"), 1)
 
 
 if __name__ == "__main__":

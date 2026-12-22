@@ -72,11 +72,11 @@ class Reload(GuardCase):
     def test_code_that_changes_again_while_checked_is_not_run_until_it_settles(self):
         marker = self.copy + ".probed"
         main_py = os.path.join(self.tree, "lib", "cpuguard", "main.py")
-        hook = 'sys.stdout.write(reload.RESUME_PROTOCOL + "\\n")\n        return 0'
+        hook = 'say.out(reload.RESUME_PROTOCOL + "\\n")\n        return 0'
         with open(main_py) as f:
             src = f.read()
         self.assertIn(hook, src)
-        moving = src.replace(hook, 'sys.stdout.write(reload.RESUME_PROTOCOL + "\\n")\n'
+        moving = src.replace(hook, 'say.out(reload.RESUME_PROTOCOL + "\\n")\n'
                              '        if not __import__("os").path.exists(home.entry_path() + ".probed"):\n'
                              '            open(home.entry_path() + ".probed", "w").close()\n'
                              '            with open(home.entry_path(), "a") as f:\n'

@@ -1,6 +1,4 @@
-import sys
-
-from cpuguard import home, keeper, knobs, lanes, log, proctable, slots, store
+from cpuguard import home, keeper, knobs, lanes, log, proctable, say, slots, store
 from cpuguard.cmd import argtypes
 
 
@@ -22,11 +20,11 @@ def run(args, tail):
         if slots.reap(state):
             store.atomic_write(home.path_of("state.json"), state)
         if args.pid not in proctable.live_pids([args.pid]):
-            sys.stderr.write("cpu-guard: process %d is not running\n" % args.pid)
+            say.tell("cpu-guard: process %d is not running\n" % args.pid)
             return 1
         holder = [r["ticket"] for r in state["running"] if args.pid in r["pids"]]
         if holder:
-            sys.stderr.write("cpu-guard: process %d is already held by %s\n" % (args.pid, holder[0]))
+            say.tell("cpu-guard: process %d is already held by %s\n" % (args.pid, holder[0]))
             return 1
         if lanes.ensure_lane(config, args.lane):
             store.atomic_write(home.path_of("config.json"), config)
@@ -39,5 +37,5 @@ def run(args, tail):
         store.atomic_write(home.path_of("state.json"), state)
         log.info("adopt %s lane=%s pid=%d cores=%d running=%d" % (ticket, args.lane, args.pid, need, len(state["running"])))
     keeper.launch(adopted)
-    sys.stdout.write("%s\n" % ticket)
+    say.out("%s\n" % ticket)
     return 0

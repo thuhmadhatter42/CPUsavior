@@ -1,5 +1,4 @@
 import json
-import sys
 
 from cpuguard import home, log, rules, say, store
 
@@ -30,15 +29,15 @@ def run(args, tail):
             config = store.load_config()
         valid = rules.config_rules(config)
         if args.json:
-            sys.stdout.write(json.dumps({"rules": valid}) + "\n")
+            say.out(json.dumps({"rules": valid}) + "\n")
             return 0
         if not valid:
-            sys.stdout.write("(no custom rules)\n")
+            say.out("(no custom rules)\n")
         for r in valid:
             what = ("comm " + r["comm"]) if "comm" in r else ("match " + r["match"])
-            sys.stdout.write("%-6s %s%s\n" % (r["id"], what, ("   # " + r["label"]) if r.get("label") else ""))
+            say.out("%-6s %s%s\n" % (r["id"], what, ("   # " + r["label"]) if r.get("label") else ""))
         if len(config["rules"]) != len(valid):
-            sys.stdout.write("(%d malformed rule(s) ignored, see %s)\n" % (len(config["rules"]) - len(valid), log.log_paths()[0]))
+            say.out("(%d malformed rule(s) ignored, see %s)\n" % (len(config["rules"]) - len(valid), log.log_paths()[0]))
         return 0
     with store.locked():
         config = store.load_config()
@@ -46,17 +45,17 @@ def run(args, tail):
         if args.rule_cmd == "rm":
             keep = [r for r in stored if not (isinstance(r, dict) and r.get("id") == args.id)]
             if len(keep) == len(stored):
-                sys.stderr.write("cpu-guard: no rule %s\n" % args.id)
+                say.tell("cpu-guard: no rule %s\n" % args.id)
                 return 1
             config["rules"] = keep
             store.atomic_write(home.path_of("config.json"), config)
             log.info("rule removed %s" % args.id)
-            sys.stdout.write("removed %s\n" % args.id)
+            say.out("removed %s\n" % args.id)
             return 0
         kind, value = ("comm", args.comm) if args.comm is not None else ("match", args.match)
         value = value.strip()
         if not value:
-            sys.stderr.write("cpu-guard: rule add: the %s is empty\n" % kind)
+            say.tell("cpu-guard: rule add: the %s is empty\n" % kind)
             return 2
         same = [v["id"] for v in rules.config_rules(config) if v.get(kind) == value]
         found = [r for r in stored if isinstance(r, dict) and same and r.get("id") == same[0]][:1]
@@ -68,7 +67,7 @@ def run(args, tail):
             store.atomic_write(home.path_of("config.json"), config)
             log.info("rule added %s %s=%r label=%r" % (found["id"], kind, value, found["label"]))
         if args.json:
-            sys.stdout.write(json.dumps(found) + "\n")
+            say.out(json.dumps(found) + "\n")
         else:
-            sys.stdout.write("%s\n" % found["id"])
+            say.out("%s\n" % found["id"])
     return 0

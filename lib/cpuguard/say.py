@@ -1,4 +1,6 @@
 import datetime
+import errno
+import os
 import sys
 
 from cpuguard import log, machine
@@ -66,15 +68,29 @@ def fmt_dur(sec):
     return "%dh%02dm" % (sec // 3600, (sec % 3600) // 60)
 
 
-_TOLD = {"closed": False}
+_GONE = set()
+STREAMS = {"stdout": 1, "stderr": 2}
+
+
+def put(name, text):
+    if name in _GONE:
+        return False
+    try:
+        if getattr(sys, name) is None:
+            raise OSError(errno.EBADF, os.strerror(errno.EBADF))
+        data = text.encode("utf-8", "replace")
+        while data:
+            data = data[os.write(STREAMS[name], data):]
+    except OSError as e:
+        _GONE.add(name)
+        log.info("%s closed (%s: %s); what would have gone there is dropped" % (name, type(e).__name__, e))
+        return False
+    return True
 
 
 def tell(msg):
-    if _TOLD["closed"]:
-        return
-    try:
-        sys.stderr.write(msg)
-        sys.stderr.flush()
-    except OSError as e:
-        _TOLD["closed"] = True
-        log.info("stderr closed (%s: %s); still in line, the job stays gated" % (type(e).__name__, e))
+    put("stderr", msg)
+
+
+def out(text):
+    return put("stdout", text)

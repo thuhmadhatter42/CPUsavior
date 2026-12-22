@@ -1,7 +1,6 @@
 import json
-import sys
 
-from cpuguard import log, procs
+from cpuguard import log, procs, say
 
 
 NAME = "procs"
@@ -21,15 +20,15 @@ def run(args, tail):
     except BaseException as e:
         if isinstance(e, (KeyboardInterrupt, SystemExit)):
             raise
-        log.error("procs failed: %s: %s" % (type(e).__name__, e))
+        log.failing("procs", "procs failed: %s: %s" % (type(e).__name__, e))
         msg = "%s: %s" % (type(e).__name__, e)
         if args.json:
-            sys.stdout.write(json.dumps({"error": msg}) + "\n")
+            say.out(json.dumps({"error": msg}) + "\n")
         else:
-            sys.stderr.write("cpu-guard: procs failed: %s\nLog: %s\n" % (msg, log.log_paths()[0]))
+            say.tell("cpu-guard: procs failed: %s\nLog: %s\n" % (msg, log.log_paths()[0]))
         return 0
     if args.json:
-        sys.stdout.write(json.dumps(data) + "\n")
+        say.out(json.dumps(data) + "\n")
         return 0
     out = ["CPU Savior procs · %d logical CPUs · load %s" % (data["logical_cpus"], " ".join("%.1f" % x for x in data["load"])), ""]
     out.append("Agents (a Claude session and everything it started)")
@@ -44,5 +43,5 @@ def run(args, tail):
     out.append("Everything else")
     for o in data["other"]:
         out.append("  %6d  %-28s %6.1f%%  %5d MB" % (o["pid"], o["comm"][:28], o["cpu"], o["rss_mb"]))
-    sys.stdout.write("\n".join(out) + "\n")
+    say.out("\n".join(out) + "\n")
     return 0

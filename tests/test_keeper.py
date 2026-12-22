@@ -192,13 +192,35 @@ class Sampling(KeeperCase):
 
 
 class NeverASignal(KeeperCase):
+    def witness(self, seconds):
+        d = os.path.join(self.work, "it's a dir")
+        os.makedirs(d, exist_ok=True)
+        marks = os.path.join(d, "marks")
+        trap = 'echo "SIGNAL" >> %s' % shlex.quote(marks)
+        body = '#!/bin/sh\ntrap %s TERM INT HUP USR1 USR2\necho up >> %s\nsleep %s\necho end >> %s\n' % (
+            shlex.quote(trap), shlex.quote(marks), seconds, shlex.quote(marks))
+        return self.write("job", body, 0o755), marks
+
+    def read(self, marks):
+        try:
+            with open(marks) as f:
+                return f.read().split()
+        except FileNotFoundError:
+            return []
+
     def test_no_job_ever_gets_a_signal_from_the_guard_or_its_keeper(self):
-        marks = os.path.join(self.work, "marks")
-        script = self.write("job", '#!/bin/sh\ntrap \'echo "SIGNAL $1" >> \'%s TERM INT HUP USR1 USR2 STOP\nsleep 1.5\necho end >> %s\n' % (shlex.quote(marks), shlex.quote(marks)), 0o755)
+        script, marks = self.witness(1.5)
         r = self.cli("run", "--lane", "K", "--cores", "2", "--", script)
         self.assertEqual(r.returncode, 0, r.stderr)
-        with open(marks) as f:
-            self.assertEqual(f.read().split(), ["end"])
+        self.assertEqual(self.read(marks), ["up", "end"])
+
+    def test_the_witness_records_a_signal_that_is_sent(self):
+        script, marks = self.witness(1)
+        p = self.spawn([script])
+        self.wait_until(lambda: "up" in self.read(marks))
+        os.kill(p.pid, signal.SIGTERM)
+        p.wait(timeout=15)
+        self.assertEqual(self.read(marks), ["up", "SIGNAL", "end"])
 
     def test_the_keeper_and_the_jobserver_hold_no_signal_call(self):
         for name in ("keeper.py", "jobserver.py", "wake.py"):

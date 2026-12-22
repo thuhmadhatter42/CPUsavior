@@ -1,9 +1,8 @@
 import json
 import os
-import sys
 import time
 
-from cpuguard import home, knobs, log, machine, meter, store
+from cpuguard import home, knobs, log, machine, meter, say, store
 from cpuguard.cmd import argtypes
 
 
@@ -25,7 +24,7 @@ def add(subparsers):
 
 def set_knob(args):
     if args.renice is None and args.cores is None and args.after is None:
-        sys.stderr.write("cpu-guard: meter set needs --renice, --cores or --after\n")
+        say.tell("cpu-guard: meter set needs --renice, --cores or --after\n")
         return 1
     with store.locked():
         config = store.load_config()
@@ -61,21 +60,21 @@ def run_tick(args):
     except BaseException as e:
         if isinstance(e, (KeyboardInterrupt, SystemExit)):
             raise
-        log.error("meter tick failed: %s: %s" % (type(e).__name__, e))
+        log.failing("meter-tick", "meter tick failed: %s: %s" % (type(e).__name__, e))
         msg = "%s: %s" % (type(e).__name__, e)
         if args.json:
-            sys.stdout.write(json.dumps({"error": msg}) + "\n")
+            say.out(json.dumps({"error": msg}) + "\n")
         else:
-            sys.stderr.write("cpu-guard: meter tick failed: %s\nLog: %s\n" % (msg, log.log_paths()[0]))
+            say.tell("cpu-guard: meter tick failed: %s\nLog: %s\n" % (msg, log.log_paths()[0]))
         return 0
     if args.json:
-        sys.stdout.write(json.dumps(data) + "\n")
+        say.out(json.dumps(data) + "\n")
         return 0
     out = ["renice %s%s · lowered today %d" % (data["renice"], " (dry run)" if data["dry_run"] else "", data["reniced_today"])]
     out.extend("  %-15s %6.2f cores" % (k, v) for k, v in data["classes"].items())
     for e in data["lowered"] + data["would_lower"]:
         out.append("  %s pid %d %s" % ("would lower" if data["dry_run"] else "lowered", e["pid"], e["comm"]))
-    sys.stdout.write("\n".join(out) + "\n")
+    say.out("\n".join(out) + "\n")
     return 0
 
 

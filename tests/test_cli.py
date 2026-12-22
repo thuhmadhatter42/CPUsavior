@@ -157,7 +157,8 @@ class EnterLeave(GuardCase):
         self.assertEqual(r.returncode, 0)
         lines = r.stdout.splitlines()
         fifo = os.path.join(self.home, "slots", "t-1.fifo")
-        self.assertEqual(lines[0], "export CPU_GUARD_TICKET=t-1 CPU_GUARD_JOBS=4 MAKEFLAGS='-j4 --jobserver-auth=fifo:%s' JOBS=4 CMAKE_BUILD_PARALLEL_LEVEL=4 CARGO_BUILD_JOBS=4 CPU_GUARD_HELD=1 CPU_GUARD_JOBSERVER=fifo:%s" % (fifo, fifo))
+        self.assertEqual(lines[0], "export CPU_GUARD_TICKET=t-1 CPU_GUARD_JOBS=4 MAKEFLAGS=%s JOBS=4 CMAKE_BUILD_PARALLEL_LEVEL=4 CARGO_BUILD_JOBS=4 CPU_GUARD_HELD=1 CPU_GUARD_JOBSERVER=%s" % (
+            shlex.quote("-j4 --jobserver-auth=fifo:" + fifo), shlex.quote("fifo:" + fifo)))
         self.assertTrue(lines[1].startswith("trap '") and lines[1].endswith(" leave --ticket t-1 --rc $__cg_rc; unset __cg_rc' EXIT"), lines[1])
         self.assertIn("waited", r.stderr)
         self.assertEqual(len(self.status()["running"]), 1)
@@ -186,7 +187,7 @@ class EnterLeave(GuardCase):
             self.assertEqual(inner["running"][0]["pids"], [shell_pid], "%s: holder should be the shell itself" % shell)
             env_ok = subprocess.run([shell, "-c", 'eval "$(%s %s enter --lane S)" && echo "$MAKEFLAGS $CPU_GUARD_JOBS $JOBS"' % (shlex.quote(PY), shlex.quote(CLI))],
                                     capture_output=True, text=True, env=self.env, timeout=60)
-            self.assertRegex(env_ok.stdout.strip(), r"^-j4 --jobserver-auth=fifo:\S+\.fifo 4 4$", shell)
+            self.assertRegex(env_ok.stdout.strip(), r"^-j4 --jobserver-auth=fifo:.+\.fifo 4 4$", shell)
             self.assertEqual(self.status()["running"], [], "%s: the EXIT trap should have released" % shell)
 
     def test_enter_takes_the_cores_the_job_asks_for(self):
@@ -256,14 +257,14 @@ class EnterLeave(GuardCase):
             return real(explicit, cwd)
         cg.lanes.resolve_lane = interrupted_lane
         out = []
-        real_write = cg.sys.stdout.write
+        real_write = cg.say.out
         os.environ["CPU_GUARD_HOME"] = self.home
         try:
-            cg.sys.stdout.write = out.append
+            cg.say.out = lambda text: out.append(text) or True
             args = cg.build_parser().parse_args(["enter", "--lane", "L", "--holder", str(self.holder().pid)])
             rc = cg.cmd_enter.run(args, None)
         finally:
-            cg.sys.stdout.write = real_write
+            cg.say.out = real_write
             os.environ.pop("CPU_GUARD_HOME", None)
             for s, h in saved.items():
                 signal.signal(s, h)
@@ -390,7 +391,7 @@ class Run(GuardCase):
     def test_caps_reach_the_child_and_numeric_j_is_rewritten(self):
         self.cli("lane", "set", "R", "--cores", "3")
         r = self.cli("run", "--lane", "R", "--", "sh", "-c", 'echo "$MAKEFLAGS $JOBS $CPU_GUARD_HELD $CARGO_BUILD_JOBS"')
-        self.assertRegex(r.stdout.strip(), r"^-j3 --jobserver-auth=fifo:\S+\.fifo 3 1 3$")
+        self.assertRegex(r.stdout.strip(), r"^-j3 --jobserver-auth=fifo:.+\.fifo 3 1 3$")
         r = self.cli("run", "--lane", "R", "--", "echo", "-j8", "--jobs", "12", "-j", "5", "--jobs=9", "-jobs", "7", "-jq", "x")
         self.assertEqual(r.stdout.strip(), "-j3 --jobs 3 -j 3 --jobs=3 -jobs 3 -jq x")
 

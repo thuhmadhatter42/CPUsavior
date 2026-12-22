@@ -244,8 +244,11 @@ class Cause(GuardCase):
         for shell in ("/bin/sh", "/bin/bash", "/bin/zsh"):
             if os.path.exists(counter):
                 os.remove(counter)
-            enter = '%s %s enter --holder $$ --lane A --cores 1 | sed "s|%s|%s|g"' % (
-                shlex.quote(helpers.PY), shlex.quote(helpers.CLI), helpers.CLI, shlex.quote(wrapper))
+            swap = "import sys; sys.stdout.write(sys.stdin.read().replace(sys.argv[1], sys.argv[2]))"
+            inside = lambda path: shlex.quote(path).replace("'", "'\"'\"'")
+            enter = '%s %s enter --holder $$ --lane A --cores 1 | %s -c %s %s %s' % (
+                shlex.quote(helpers.PY), shlex.quote(helpers.CLI), shlex.quote(helpers.PY), shlex.quote(swap),
+                shlex.quote(inside(helpers.CLI)), shlex.quote(inside(wrapper)))
             p = subprocess.Popen([shell, "-c", 'eval "$(%s)"; echo ready; read x; exit 3' % enter], env=self.env, stdin=subprocess.PIPE, preexec_fn=default_signals,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             self.procs.append(p)

@@ -1,6 +1,4 @@
-import sys
-
-from cpuguard import admission, home, knobs, log, store
+from cpuguard import admission, home, knobs, log, say, store
 from cpuguard.cmd import argtypes
 
 
@@ -65,7 +63,7 @@ def run(args, tail):
             return 0
         if args.pool_cmd == "reserve":
             if args.n >= knobs.calculated_pool():
-                sys.stderr.write("cpu-guard: reserve %d leaves no cores of the calculated %d\n" % (args.n, knobs.calculated_pool()))
+                say.tell("cpu-guard: reserve %d leaves no cores of the calculated %d\n" % (args.n, knobs.calculated_pool()))
                 return 1
             config["reserve"] = args.n
             store.atomic_write(home.path_of("config.json"), config)
