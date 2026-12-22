@@ -1,4 +1,5 @@
 import os
+import pwd
 import signal
 import subprocess
 import sys
@@ -17,6 +18,22 @@ class PyBinCleanup(unittest.TestCase):
         self.assertTrue(os.path.basename(d).startswith("pybin-"), d)
         self.assertEqual(os.path.dirname(d), helpers.TMPROOT)
         self.assertFalse(os.path.exists(d), "left behind: " + d)
+
+
+class LiveHomeGuard(unittest.TestCase):
+    def test_a_lookup_with_the_guard_variable_popped_lands_in_scratch_never_the_live_folder(self):
+        code = ("import os, pwd, sys; sys.path.insert(0, %r); import helpers; from cpuguard import home, rules; "
+                "os.environ.pop('CPU_GUARD_HOME'); "
+                "print(rules.load_door().guard_home()); print(home.guard_home()); print(helpers.LIVE_HOME)"
+                % os.path.dirname(os.path.abspath(__file__)))
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        door, cli, live = r.stdout.strip().splitlines()[-3:]
+        self.assertEqual(live, os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".cpu-guard"))
+        for found in (door, cli):
+            self.assertNotEqual(os.path.realpath(found), os.path.realpath(live))
+            self.assertTrue(found.startswith(helpers.TMPROOT), found)
+            self.assertFalse(os.path.exists(os.path.dirname(found)), "the scratch HOME was left behind: " + found)
 
 
 class SignalReap(unittest.TestCase):

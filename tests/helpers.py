@@ -3,6 +3,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import pwd
 import shutil
 import signal
 import subprocess
@@ -18,7 +19,8 @@ TMPROOT = os.path.join(ROOT, "tests", "tmp")
 PY = os.environ.get("CPU_GUARD_TEST_PY") or sys.executable
 with open(os.path.join(ROOT, "VERSION")) as _f:
     VERSION = _f.read().strip()
-LIVE_HOME = os.path.expanduser("~/.cpu-guard")
+REAL_HOME = pwd.getpwuid(os.getuid()).pw_dir
+LIVE_HOME = os.path.join(REAL_HOME, ".cpu-guard")
 
 os.makedirs(TMPROOT, exist_ok=True)
 
@@ -38,6 +40,9 @@ atexit.register(_fail_the_run_if_live_was_resolved)
 INPROC_HOME = tempfile.mkdtemp(prefix="inproc-", dir=TMPROOT)
 atexit.register(shutil.rmtree, INPROC_HOME, True)
 os.environ["CPU_GUARD_HOME"] = INPROC_HOME
+USER_HOME = tempfile.mkdtemp(prefix="userhome-", dir=TMPROOT)
+atexit.register(shutil.rmtree, USER_HOME, True)
+os.environ["HOME"] = USER_HOME
 
 
 def never_live(real):
@@ -72,6 +77,7 @@ atexit.register(_kill_groups)
 def _kill_groups_then_die(signum, frame):
     _kill_groups()
     shutil.rmtree(INPROC_HOME, True)
+    shutil.rmtree(USER_HOME, True)
     signal.signal(signum, signal.SIG_DFL)
     os.kill(os.getpid(), signum)
 
