@@ -1,3 +1,4 @@
+import json
 import os
 import shlex
 import subprocess
@@ -182,6 +183,8 @@ class PeerCase(helpers.GuardCase):
 
     def tearDown(self):
         import shutil
+        for hog in getattr(self, "hogs", []):
+            self.free(hog)
         for p in self.procs:
             if p.poll() is None:
                 p.terminate()
@@ -200,10 +203,32 @@ class PeerCase(helpers.GuardCase):
         self.assertEqual(r.returncode, 0, "%s: %s %s" % (args, r.stdout, r.stderr))
         return r
 
-    def hog(self, secs=600):
-        p = self.popen_cli("run", "--sofia", "no", "--cores", "1", "--lane", "hog", "--", "sleep", str(secs), cwd=self.work)
-        self.wait_until(lambda: len(self.status()["running"]) == 1)
+    def hog(self):
+        p = self.popen_cli("run", "--sofia", "no", "--cores", "1", "--lane", "hog", "--", "sleep", "600", cwd=self.work)
+        self.hogs = getattr(self, "hogs", []) + [p]
+        self.wait_until(lambda: [r for r in self.status()["running"] if r["lane"] == "hog"], timeout=60)
         return p
+
+    def free(self, hog):
+        if hog.poll() is None:
+            hog.terminate()
+            hog.wait(timeout=30)
+        self.wait_until(lambda: not [r for r in self.status()["running"] if r["lane"] == "hog"], timeout=60)
+
+    def queued_to_stay(self):
+        try:
+            with open(os.path.join(self.home, "state.json")) as f:
+                return [q for q in json.load(f)["queue"] if q["lane"] == "repo" and q.get("route") == "local"]
+        except FileNotFoundError:
+            return []
+
+    def job_after_the_hog(self, *extra, hog=None, until=None, cmd=("make", "check"), cwd=None, env=None):
+        hog = hog or self.hog()
+        p = self.popen_cli("run", "--cores", "1", "--lane", "repo", *(list(extra) + ["--"] + list(cmd)), cwd=cwd or self.repo, env=env or {})
+        self.wait_until(until or self.queued_to_stay, timeout=90)
+        self.free(hog)
+        out, err = p.communicate(timeout=120)
+        return subprocess.CompletedProcess(p.args, p.returncode, out, err)
 
     def job(self, *extra, **kw):
         return self.cli("run", "--cores", "1", "--lane", "repo", *(list(extra) + ["--", "make", "check"]), cwd=self.repo, **kw)

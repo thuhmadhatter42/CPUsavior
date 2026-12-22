@@ -138,8 +138,7 @@ class RouteAndRun(PeerCase):
 
     def test_an_unreachable_peer_never_fails_the_job(self):
         open(os.path.join(self.rhome, "unreachable"), "w").close()
-        self.hog(4)
-        r = self.job()
+        r = self.job_after_the_hog(until=lambda: "reachable=False" in self.log_text())
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn(self.rhome, r.stdout)
         p = self.ok("link", "refresh", "sofia")
@@ -148,8 +147,7 @@ class RouteAndRun(PeerCase):
     def test_a_failed_copy_falls_back_to_this_mac(self):
         self.ok("link", "refresh", "sofia")
         open(os.path.join(self.rhome, "rsync-fails"), "w").close()
-        self.hog(4)
-        r = self.job()
+        r = self.job_after_the_hog()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn(self.rhome, r.stdout)
         self.assertIn("waiting for a slot on this Mac", r.stderr)
@@ -612,8 +610,7 @@ class LostLink(PeerCase):
 
     def test_a_job_folder_missing_on_the_peer_runs_the_job_here(self):
         open(os.path.join(self.rhome, "rsync-skips-sub"), "w").close()
-        self.hog(4)
-        r = self.cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=os.path.join(self.repo, "sub"))
+        r = self.job_after_the_hog(cwd=os.path.join(self.repo, "sub"))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("cannot enter", r.stderr)
         self.assertIn("waiting for a slot on this Mac", r.stderr)
@@ -716,9 +713,9 @@ class HungPeer(PeerCase):
     def test_a_hung_peer_is_unavailable_and_the_job_runs_here(self):
         self.env["CPU_GUARD_SSH_TIMEOUT"] = "1"
         open(os.path.join(self.rhome, "hang"), "w").close()
-        self.hog(5)
+        hog = self.hog()
         started = time.time()
-        r = self.job()
+        r = self.job_after_the_hog(hog=hog, until=lambda: "no answer within 1s" in self.log_text())
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn(self.rhome, r.stdout)
         self.assertLess(time.time() - started, 18)
@@ -747,8 +744,7 @@ class Returns(PeerCase):
         config["lanes"]["repo"]["offload_return"] = ["../x"]
         with open(path, "w") as f:
             json.dump(config, f)
-        self.hog(4)
-        r = self.job()
+        r = self.job_after_the_hog()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn(self.rhome, r.stdout)
         self.assertIn("hello from", r.stdout)
@@ -771,8 +767,7 @@ class Rsync(PeerCase):
         cg.transport.RSYNC_PLACES = (good,)
         self.assertEqual(cg.transport.rsync_bin(), good)
         self.env["CPU_GUARD_RSYNC"] = bad
-        self.hog(4)
-        r = self.job()
+        r = self.job_after_the_hog()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn(self.rhome, r.stdout)
         os.environ["CPU_GUARD_RSYNC"] = bad
@@ -833,8 +828,7 @@ class SpacedPaths(PeerCase):
 
 class Switches(PeerCase):
     def stays_here(self, *extra):
-        self.hog(4)
-        r = self.job(*extra)
+        r = self.job_after_the_hog(*extra)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn(self.rhome, r.stdout)
 
@@ -858,11 +852,12 @@ class Switches(PeerCase):
         hog.terminate()
 
     def enter_note(self, who, *args, **kw):
-        self.hog()
+        hog = self.hog()
         p = self.popen_cli("enter", "--lane", "repo", "--holder", str(self.holder().pid), "--cores", "1", "--who", who, *args, **kw)
         found = self.wait_until(lambda: [q for q in self.status()["queue"] if q["who"] == who])
         p.kill()
         p.wait(timeout=10)
+        self.free(hog)
         return found[0]["offload"]
 
     def test_enter_takes_the_same_per_job_switch_as_run(self):
@@ -892,8 +887,7 @@ class Switches(PeerCase):
         self.assertEqual(self.enter_note("e000000c", "--sofia", "yes", env={"CPU_GUARD_SOFIA": "no"}), "enter holds a shell: its commands run on this Mac")
         r = self.cli("enter", "--sofia", "maybe", env={"CPU_GUARD_SOFIA": "no"})
         self.assertEqual(r.returncode, 2)
-        self.hog(4)
-        r = self.job(env={"CPU_GUARD_SOFIA": "no"})
+        r = self.job_after_the_hog(env={"CPU_GUARD_SOFIA": "no"})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn(self.rhome, r.stdout)
 
@@ -907,8 +901,7 @@ class Switches(PeerCase):
         hog.terminate()
 
     def test_a_job_flag_yes_does_not_force_an_xcode_job_across(self):
-        self.hog(4)
-        r = self.cli("run", "--cores", "1", "--lane", "repo", "--sofia", "yes", "--", "xcodebuild", "-version", cwd=self.repo)
+        r = self.job_after_the_hog("--sofia", "yes", cmd=("xcodebuild", "-version"))
         self.assertNotIn(self.rhome, r.stdout)
 
 
