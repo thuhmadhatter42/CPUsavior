@@ -171,6 +171,10 @@ A failed or interrupted copy-back, a lost link with results declared, or a run k
 the linked Mac: one line says where it is and how to fetch it, `status` lists it, and it is never trashed for you. Exit code 74 when
 the job itself passed but its results did not come back. Once the folder is gone there, the next `link refresh` forgets it.
 
+A linked Mac whose CPU Savior app is closed takes no jobs: `status`, `link check` and the waiting job's line say
+`CPU Savior is not open on <name>` (`needs a newer CPU Savior on <name>` when its guard does not report the app), and the job
+runs or waits here. A job already on its way there is not run there and is run here, once. A job already running there goes on to the end.
+
 ## Session map and signal path
 
 `bin/cpu-guard` is the entry: it finds the `cpuguard` package (installed: the release named by `~/.claude/scripts/cpu-guard-lib/current`;

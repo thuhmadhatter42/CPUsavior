@@ -117,6 +117,7 @@ def record_child(granted, pid):
 
 def execute_local(granted, argv):
     env = os.environ.copy()
+    env.pop(remote.LINK_MARK, None)
     cmd = list(argv)
     started = None
     if granted is not None:
@@ -163,7 +164,8 @@ def execute_remote(granted, args, argv, assessment):
         say.tell("CPU Savior: %s; waiting for a slot on this Mac instead.\n" % e)
         log.error("run: %s; running locally" % e)
         slots.drop_ticket(granted["ticket"])
-        local = offload.stay("copy to %s failed" % granted["remote"]["peer"], "no")
+        why = str(e) if isinstance(e, remote.Refused) else "copy to %s failed" % granted["remote"]["peer"]
+        local = offload.stay(why, "no")
         kept = {"seq": granted["seq"], "since_ts": granted["since_ts"] - granted["waited"]}
         return execute_local(acquire_slot(args, argv, local, kept), argv)
     finally:
@@ -179,11 +181,14 @@ def run(args, tail):
         return 2
     if os.environ.get("CPU_GUARD_HELD") == "1" and os.environ.get("CPU_GUARD_JOBSERVER"):
         return execute_nested(args, tail, jobserver.parse_auth(os.environ["CPU_GUARD_JOBSERVER"]))
+    linked = remote.LINK_MARK in os.environ
     try:
         if not savior.present():
-            return execute_local(None, tail)
+            return remote.refuse() if linked else execute_local(None, tail)
         assessment = assess_job(args, tail)
         granted = acquire_slot(args, tail, assessment)
+        if granted is None and linked and not savior.present():
+            return remote.refuse()
     except errors.Interrupted as e:
         return 128 + e.signum
     except errors.GuardError as e:

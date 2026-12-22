@@ -233,11 +233,15 @@ class PeerView(unittest.TestCase):
         self.assertIsNone(cg.admission.peer_blocked_by(peer(running=0, cores_free=0.0), 4))
 
     def test_the_probe_text_becomes_a_peer(self):
-        status = {"version": "0.1.9", "logical_cpus": 24, "pool": 22, "cores_free": 17.0, "cores_busy": 6.0, "cores_in_use": 0, "running": [{"who": "mbp-t-3"}], "queue": [],
+        status = {"version": "0.1.10", "app": True, "logical_cpus": 24, "pool": 22, "cores_free": 17.0, "cores_busy": 6.0, "cores_in_use": 0, "running": [{"who": "mbp-t-3"}], "queue": [],
                   "memory": {"level": 1}, "memory_limit": "warn", "mem_total_gb": 64.0, "mem_avail_gb": 40.0}
         text = "@arch\nx86_64\n@os\n12.7.6\n@swift\nswift-driver version: 1 Apple Swift version 5.7.2 (x)\n@disk\n/dev/disk 1000 1 524288000 1% / /\n@rsync\n/usr/local/bin/rsync\n@trash\n/usr/local/bin/trash\n@guard\n/x\n@perl\n/usr/bin/perl\n@status\n" + json.dumps(status) + "\n"
         p, why = cg.peers.parse("sofia", "h", text)
         self.assertIsNone(why)
+        closed, _ = cg.peers.parse("sofia", "h", text.replace('"app": true', '"app": false'))
+        self.assertEqual(closed["unusable"], "CPU Savior is not open on sofia")
+        older, _ = cg.peers.parse("sofia", "h", text.replace('"app": true, ', ""))
+        self.assertEqual(older["unusable"], "needs a newer CPU Savior on sofia")
         self.assertEqual((p["arch"], p["os"], p["swift"], p["ram_gb"], p["ram_avail_gb"], p["disk_free_gb"], p["marks"], p["unusable"]), ("x86_64", "12.7", "5.7.2", 64.0, 40.0, 500.0, ["mbp-t-3"], None))
         gone, why = cg.peers.parse("sofia", "h", text.replace("@trash\n/usr/local/bin/trash\n", "@trash\n"))
         self.assertIn("no trash", gone["unusable"])

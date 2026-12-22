@@ -52,6 +52,49 @@ class RouteAndRun(PeerCase):
         self.assertEqual(self.remote_temp(), [])
         self.assertNotIn("route ", self.log_text())
 
+    def set_peer_app(self, line):
+        fake = os.path.join(self.rhome, ".claude", "scripts", "cpu-guard")
+        with open(fake) as f:
+            text = f.read()
+        fakepeer.write_exec(fake, text.replace("exec ", line + "\nexec ", 1))
+
+    def test_a_peer_with_its_app_closed_takes_no_job_and_the_line_says_so(self):
+        self.set_peer_app("export CPU_GUARD_APP=absent")
+        hog = self.hog()
+        p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo)
+        self.wait_until(lambda: [q for q in self.status()["queue"] if q["offload"] == "CPU Savior is not open on sofia"], timeout=90)
+        self.assertEqual(self.status()["peers"][0]["unusable"], "CPU Savior is not open on sofia")
+        check = self.cli("link", "check", "sofia")
+        self.assertEqual(check.returncode, 1)
+        self.assertIn("CPU Savior is not open on sofia", check.stdout)
+        self.free(hog)
+        out, err = p.communicate(timeout=120)
+        self.assertEqual(p.returncode, 0, err)
+        self.assertIn("; CPU Savior is not open on sofia. ", err)
+        self.assertFalse(ran_under(out, self.rhome), out)
+        self.assertNotIn("route ", self.log_text())
+
+    def test_a_job_that_arrives_after_the_peer_app_closed_runs_here_once(self):
+        self.set_peer_app('[ "$1" = run ] && export CPU_GUARD_APP=absent')
+        hog = self.hog()
+        p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo)
+        self.wait_until(lambda: "the linked job was not run here" in self.peer_log() and self.queued_to_stay(), timeout=90)
+        self.free(hog)
+        out, err = p.communicate(timeout=120)
+        self.assertEqual(p.returncode, 0, err)
+        self.assertEqual(out.count("hello from"), 1, out)
+        self.assertFalse(ran_under(out, self.rhome), out)
+        self.assertIn("CPU Savior is not open on sofia; waiting for a slot on this Mac instead.", err)
+        self.assertIn("run: CPU Savior is not open on sofia; running locally", self.log_text())
+        self.assertEqual(self.remote_temp(), [])
+
+    def peer_log(self):
+        try:
+            with open(os.path.join(self.peer_home, "logs", "cpu-guard.log")) as f:
+                return f.read()
+        except FileNotFoundError:
+            return ""
+
     def test_the_exit_code_of_the_remote_job_is_the_job_exit_code(self):
         fakebin = os.path.join(self.rhome, "fakebin")
         for name, code in (("swift", 3), ("cargo", 0)):
