@@ -101,6 +101,19 @@ class RouteAndRun(PeerCase):
         self.assertIn("ERROR run: could not set up the lane on sofia; running locally", self.log_text())
         self.assertEqual(self.remote_temp(), [])
 
+    def test_a_stop_while_waiting_here_after_a_failed_copy_exits_like_any_wait(self):
+        open(os.path.join(self.rhome, "rsync-fails"), "w").close()
+        self.hog()
+        for signum, code in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
+            said = self.log_text().count("running locally")
+            p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo)
+            self.wait_until(lambda: self.log_text().count("running locally") > said and self.queued_to_stay(), timeout=90)
+            p.send_signal(signum)
+            out, err = p.communicate(timeout=60)
+            self.assertEqual(p.returncode, code, err)
+            self.assertNotIn("run failed", err)
+            self.wait_until(lambda: not self.queued_to_stay(), timeout=60)
+
     def peer_log(self):
         try:
             with open(os.path.join(self.peer_home, "logs", "cpu-guard.log")) as f:

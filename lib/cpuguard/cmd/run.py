@@ -167,7 +167,10 @@ def execute_remote(granted, args, argv, assessment):
         why = str(e) if isinstance(e, remote.Refused) else "copy to %s failed" % granted["remote"]["peer"]
         local = offload.stay(why, "no")
         kept = {"seq": granted["seq"], "since_ts": granted["since_ts"] - granted["waited"]}
-        return execute_local(acquire_slot(args, argv, local, kept), argv)
+        try:
+            return execute_local(acquire_slot(args, argv, local, kept), argv)
+        except errors.Interrupted as stopped:
+            return 128 + stopped.signum
     finally:
         slots.drop_ticket(granted["ticket"])
 
