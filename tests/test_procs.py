@@ -222,7 +222,7 @@ class Command(GuardCase):
         r = self.cli("procs", env={"CPU_GUARD_FAKE_PS": os.path.join(self.work, "nope.txt")})
         self.assertEqual(r.returncode, 0)
 
-    def test_a_source_that_cannot_be_read_is_an_error_never_a_half_snapshot(self):
+    def test_a_corrupt_file_is_an_error_and_an_unreadable_folder_list_is_logged(self):
         env = self.fake(synthetic(), {100: self.work})
         for name, text, why in (("state.json", "{not json", "state.json"), ("config.json", '{"rules": "oops"}', "rules is not a list")):
             with open(os.path.join(self.home, name), "w") as f:
@@ -231,9 +231,12 @@ class Command(GuardCase):
             self.assertEqual(r.returncode, 0)
             self.assertIn(why, json.loads(r.stdout)["error"])
             self.assertTrue(os.path.exists(os.path.join(self.home, name)))
-            os.rename(os.path.join(self.home, name), os.path.join(self.work, name + ".bad"))
+            shutil.move(os.path.join(self.home, name), os.path.join(self.work, name + ".bad"))
         r = self.cli("procs", "--json", env=dict(env, CPU_GUARD_FAKE_LSOF=os.path.join(self.work, "no-lsof.txt")))
-        self.assertIn("no-lsof.txt", json.loads(r.stdout)["error"])
+        d = json.loads(r.stdout)
+        self.assertNotIn("error", d)
+        self.assertEqual([a["folder"] for a in d["agents"]], ["", "", ""])
+        self.assertIn("no-lsof.txt", self.log_text())
 
     def test_the_classifier_is_the_door_beside_the_cli_or_an_error(self):
         kit = os.path.join(self.work, "kit")

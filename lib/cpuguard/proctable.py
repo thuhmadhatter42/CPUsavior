@@ -21,6 +21,7 @@ BSDINFO_COMM, BSDINFO_COMM_LEN, BSDINFO_START = 48, 16, 120
 _LIBPROC = []
 CTL_KERN, KERN_PROCARGS2 = 1, 49
 ARGS_BYTES = 1 << 20
+ENV_SESSION = b"CLAUDE_CODE_SESSION_ID="
 _PROCARGS = []
 
 
@@ -68,17 +69,38 @@ def procargs_reader():
     return _PROCARGS[0]
 
 
-def exec_path(pid):
+def procargs(pid, what):
     lib, buf = procargs_reader()
     mib = (ctypes.c_int * 3)(CTL_KERN, KERN_PROCARGS2, pid)
     size = ctypes.c_size_t(ARGS_BYTES)
     ctypes.set_errno(0)
     if lib.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) == 0:
-        return ctypes.string_at(buf, size.value)[4:].partition(b"\0")[0].decode("utf-8", "replace")
+        return ctypes.string_at(buf, size.value)
     err = ctypes.get_errno()
     if err in (errno.EINVAL, errno.ESRCH, errno.EPERM):
         return None
-    raise errors.GuardError("the exec path of pid %d could not be read: %s" % (pid, os.strerror(err)))
+    raise errors.GuardError("the %s of pid %d could not be read: %s" % (what, pid, os.strerror(err)))
+
+
+def exec_path(pid):
+    raw = procargs(pid, "exec path")
+    return None if raw is None else raw[4:].partition(b"\0")[0].decode("utf-8", "replace")
+
+
+def session_in_procargs(raw):
+    argc = int.from_bytes(raw[:4], "little")
+    after_exe = raw[4:].partition(b"\0")[2].lstrip(b"\0")
+    for entry in after_exe.split(b"\0")[argc:]:
+        if entry.startswith(ENV_SESSION):
+            return entry[len(ENV_SESSION):].decode("utf-8", "replace")[:8] or None
+    return None
+
+
+def env_session(pid):
+    if os.environ.get("CPU_GUARD_FAKE_PS"):
+        return None
+    raw = procargs(pid, "environment")
+    return None if raw is None else session_in_procargs(raw)
 
 
 def uid_of(pid):

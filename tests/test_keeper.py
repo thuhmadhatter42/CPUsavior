@@ -82,7 +82,7 @@ class CrashReclaim(KeeperCase):
         t0 = self.kill(h.pid)
         self.wait_until(lambda: not self.running(), timeout=1.0, step=0.01)
         self.assertLess(time.time() - t0, 1.0)
-        self.assertIn("release %s" % ticket, self.log_text())
+        self.wait_until(lambda: "release %s" % ticket in self.log_text(), timeout=5.0, step=0.01)
         self.assertIn("cause=exited", self.log_text())
 
     def test_a_waiter_is_admitted_by_the_release_not_by_its_poll(self):

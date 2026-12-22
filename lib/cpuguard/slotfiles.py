@@ -10,6 +10,10 @@ def directory():
     return home.path_of("slots")
 
 
+def makeflags_can_carry(path):
+    return not any(c.isspace() for c in path)
+
+
 def ensure():
     os.makedirs(directory(), exist_ok=True)
     return directory()

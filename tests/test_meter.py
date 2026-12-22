@@ -477,7 +477,109 @@ class Command(GuardCase):
 BUSY = "while :; do :; done"
 
 
+class Adopted(unittest.TestCase):
+    def row(self, pid, ppid, args, **kw):
+        return dict({"pid": pid, "ppid": ppid, "name": args.split(" ")[0].rsplit("/", 1)[-1], "args": args, "uid": ME, "cpu": 100.0}, **kw)
+
+    def test_an_orphan_and_its_children_go_to_the_agent_of_the_session_they_inherited(self):
+        rows = [self.row(100, 1, "claude", sid="aaaa1111"), self.row(10, 1, "python3 build.py", env_sid="aaaa1111"),
+                self.row(20, 1, "tmux new -d make", env_sid="aaaa1111"), self.row(21, 20, "-zsh"), self.row(22, 21, "clang -c a.c"),
+                self.row(30, 1, "python3 mine.py"), self.row(31, 1, "python3 old.py", env_sid="dead0000")]
+        cls, owner = cg.meter.classify(rows, ME, set())
+        self.assertEqual([owner.get(p) for p in (10, 20, 21, 22)], [100, 100, 100, 100])
+        self.assertEqual(cls[22], "agents_outside")
+        self.assertEqual((owner.get(30), owner.get(31)), (None, None))
+
+    def test_the_nearest_claude_above_beats_the_inherited_session(self):
+        rows = [self.row(100, 1, "claude", sid="aaaa1111"), self.row(200, 1, "claude", sid="bbbb2222"),
+                self.row(201, 200, "python3 x.py", env_sid="aaaa1111")]
+        self.assertEqual(cg.meter.classify(rows, ME, set())[1][201], 200)
+
+    def test_the_session_is_read_from_the_environment_not_the_arguments(self):
+        head = (2).to_bytes(4, "little") + b"/usr/bin/x\0\0\0x\0CLAUDE_CODE_SESSION_ID=argument\0"
+        self.assertIsNone(cg.proctable.session_in_procargs(head + b"HOME=/h\0"))
+        self.assertEqual(cg.proctable.session_in_procargs(head + b"CLAUDE_CODE_SESSION_ID=feedc0de-1\0"), "feedc0de")
+
+
+class OrphanedApps(unittest.TestCase):
+    BREW_PYTHON = "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Python"
+    XCODE_PYTHON = "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
+    ELECTRON_HELPER = "/Applications/Notes.app/Contents/Frameworks/Notes Helper.app/Contents/MacOS/Notes Helper"
+
+    def classes(self, *extra):
+        rows = [dict(r, sid="aaaa1111") if r["pid"] == 100 else r for r in fleet()]
+        rows += [dict(row(pid, ppid, cpu, "p%d" % pid, args), env_sid="aaaa1111") for pid, ppid, cpu, args in extra]
+        cls = classes_of(rows)
+        return rows, cls
+
+    def test_an_orphaned_app_that_inherited_a_session_stays_in_js_apps_with_its_helpers(self):
+        rows, cls = self.classes((900, 1, 400.0, "/Applications/Notes.app/Contents/MacOS/Notes"),
+                                 (901, 900, 5.0, "/usr/local/bin/helper"), (902, 1, 5.0, self.ELECTRON_HELPER))
+        self.assertEqual([cls[p] for p in (900, 901, 902)], ["j_apps"] * 3)
+        self.assertGreaterEqual(cg.meter.tally(rows, cls, 64)["j_apps"], 4.0)
+
+    def test_an_orphaned_framework_python_or_script_argument_still_shows_under_its_agent(self):
+        _, cls = self.classes((910, 1, 90.0, self.BREW_PYTHON + " job.py"), (911, 1, 90.0, self.XCODE_PYTHON + " job.py"),
+                              (912, 1, 90.0, "/usr/bin/python3 /Applications/Notes.app/Contents/Resources/x.py"))
+        self.assertEqual([cls[p] for p in (910, 911, 912)], ["agents_outside"] * 3)
+
+
+class DisplayOnly(unittest.TestCase):
+    def test_an_orphan_shown_under_an_agent_is_never_a_renice_candidate(self):
+        def made(pid, ppid, args, cpu=400.0, **kw):
+            return dict({"pid": pid, "ppid": ppid, "name": args.split(" ")[0].rsplit("/", 1)[-1], "args": args, "uid": ME, "cpu": cpu}, **kw)
+
+        rows = [made(100, 1, "claude", 0.0, sid="aaaa1111"), made(101, 100, "python3 child.py"),
+                made(10, 1, "python3 build.py", env_sid="aaaa1111"),
+                made(20, 1, "/Applications/Notes.app/Contents/MacOS/Notes", env_sid="aaaa1111"), made(21, 20, "helper")]
+        cls, owner = cg.meter.classify(rows, ME, set())
+        self.assertEqual([owner.get(p) for p in (10, 20, 21)], [100, None, None])
+        with mock.patch.object(cg.meter, "current_nice", lambda pid: 0):
+            self.assertEqual(sorted(cg.meter.hot_rows(rows, cls, ME, set(), 0.8, set())), [101])
+
+
 class Live(GuardCase):
+    def test_a_childless_agent_still_gets_its_orphan(self):
+        sessions = os.path.join(self.work, "sessions")
+        os.makedirs(sessions)
+        agent = self.spawn(["/bin/sh", "-c", "exec -a claude /bin/sleep 30"])
+        with open(os.path.join(sessions, "%d.json" % agent.pid), "w") as f:
+            json.dump({"sessionId": "feedc0de-0000"}, f)
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="feedc0de-0000")
+        shell = self.spawn(["/bin/sh", "-c", '"$0" -c "import time; time.sleep(30)" >/dev/null 2>&1 & echo $!', sys.executable],
+                           env=env, stdout=subprocess.PIPE, text=True)
+        orphan = int(shell.stdout.readline())
+        shell.wait(timeout=10)
+        with mock.patch.dict(os.environ, {"CPU_GUARD_SESSION_DIRS": sessions}):
+            time.sleep(0.5)
+            rows = cg.meter.read_rows(os.getuid())
+        self.assertEqual([r["pid"] for r in rows if r["ppid"] == agent.pid], [])
+        self.assertEqual(cg.meter.classify(rows, os.getuid(), set())[1].get(orphan), agent.pid)
+
+    def test_a_real_orphan_of_a_build_is_listed_under_its_agent(self):
+        sessions = os.path.join(self.work, "sessions")
+        os.makedirs(sessions)
+        agent = self.spawn(["/bin/sh", "-c", "exec -a claude /bin/sh -c 'sleep 30; true'"])
+        with open(os.path.join(sessions, "%d.json" % agent.pid), "w") as f:
+            json.dump({"sessionId": "feedc0de-0000"}, f)
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="feedc0de-0000")
+        shell = self.spawn(["/bin/sh", "-c", '"$0" -c "import time; time.sleep(30)" >/dev/null 2>&1 & echo $!', sys.executable],
+                           env=env, stdout=subprocess.PIPE, text=True)
+        orphan = int(shell.stdout.readline())
+        shell.wait(timeout=10)
+        before = os.environ.get("CPU_GUARD_SESSION_DIRS")
+        os.environ["CPU_GUARD_SESSION_DIRS"] = sessions
+        try:
+            time.sleep(0.5)
+            rows = cg.meter.read_rows(os.getuid())
+        finally:
+            if before is None:
+                del os.environ["CPU_GUARD_SESSION_DIRS"]
+            else:
+                os.environ["CPU_GUARD_SESSION_DIRS"] = before
+        self.assertEqual([r["ppid"] for r in rows if r["pid"] == orphan], [1])
+        self.assertEqual(cg.meter.classify(rows, os.getuid(), set())[1].get(orphan), agent.pid)
+
     def spawn_agent(self):
         inner = "%s -c 'while True: pass'; true" % shlex.quote(sys.executable)
         return self.spawn(["/bin/sh", "-c", "exec -a claude /bin/sh -c %s" % shlex.quote(inner)],

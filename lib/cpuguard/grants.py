@@ -4,17 +4,22 @@ import re
 import shutil
 import subprocess
 
-from cpuguard import log
+from cpuguard import log, slotfiles
 
 
 NINJA_JOINS_FIFO = (1, 13)
 _VERSIONS = {}
 
 
-def grant_flags(tool, version, n):
+NEEDS_FLAG_WHEN_BARE = ("cmake", "cargo", "ninja", "waf")
+
+
+def grant_flags(tool, version, n, bare=False):
     j = str(n)
+    if bare and tool in NEEDS_FLAG_WHEN_BARE:
+        return ("-j" + j,)
     if tool == "ninja":
-        joins = version is not None and tuple(version) >= NINJA_JOINS_FIFO
+        joins = version is not None and tuple(version) >= NINJA_JOINS_FIFO and slotfiles.makeflags_can_carry(slotfiles.directory())
         return () if joins else ("-j", j)
     if tool == "swift":
         return ("-j", j)

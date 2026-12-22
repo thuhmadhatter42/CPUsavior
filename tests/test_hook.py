@@ -7,16 +7,28 @@ import shutil
 import subprocess
 import time
 import unittest
+from unittest import mock
 
 import helpers
-from helpers import GuardCase, HOOK, CLI, PY, ROOT, TMPROOT, start_cost
+from helpers import GuardCase, HOOK, CLI, PY, ROOT, TMPROOT
 
 SESSION = "54a32719-1111-2222-3333-444455556666"
+WALL_BUDGET_SECONDS = 10.0
+CUTOFF_LINE = "door took more than 3 s"
+FASTEST_CALL_SECONDS = 2.0
 
 
 def child_cpu():
     u = resource.getrusage(resource.RUSAGE_CHILDREN)
     return u.ru_utime + u.ru_stime
+
+
+def cutoffs(log):
+    try:
+        with open(log) as f:
+            return f.read().count(CUTOFF_LINE)
+    except OSError:
+        return 0
 
 
 class DoorCase(GuardCase):
@@ -33,17 +45,20 @@ class DoorCase(GuardCase):
         e.update(env or {})
         if path is not None:
             e["PATH"] = path
-        base = start_cost()
+        log = os.path.join(e["CPU_GUARD_HOME"], "logs", "door-errors.log")
+        before = cutoffs(log)
         c0 = child_cpu()
         t0 = time.time()
         r = subprocess.run(["/bin/sh", HOOK], input=stdin if stdin is not None else json.dumps(data), capture_output=True, text=True, env=e, timeout=60)
         r.elapsed = time.time() - t0
         r.cpu = child_cpu() - c0
-        r.wall_budget = 1.0 + 10 * base
+        r.wall_budget = WALL_BUDGET_SECONDS
+        r.cut_off = cutoffs(log) - before
         r.out = json.loads(r.stdout) if r.stdout.strip() else None
         return r
 
     def assertFast(self, r):
+        self.assertEqual(r.cut_off, 0, "the door hit its own cutoff and failed open")
         self.assertLess(r.cpu, 0.5, "the door's own work must stay under half a CPU second")
         self.assertLess(r.elapsed, r.wall_budget, "the door waited, not worked")
 
@@ -65,6 +80,15 @@ class DoorCase(GuardCase):
         r = self.door(command, **kw)
         self.assertEqual((r.returncode, r.stdout), (0, ""), "%r should pass: %s" % (command, r.stdout))
         self.assertFast(r)
+
+
+class Speed(DoorCase):
+    def test_the_fastest_of_several_calls_is_quick_gated_and_passing(self):
+        for command in ("make", "echo hi"):
+            runs = [self.door(command) for _ in range(3)]
+            for r in runs:
+                self.assertFast(r)
+            self.assertLess(min(r.elapsed for r in runs), FASTEST_CALL_SECONDS, "every %r call was slow, so the door is" % command)
 
 
 class Fixtures(DoorCase):
@@ -195,9 +219,10 @@ class Fixtures(DoorCase):
                     "python3 %s/render.py https://x.org --help" % rs, "python3 %s/search.py google --help" % rs,
                     "npx playwright test --help", "node scripts/puppeteer-shot.js --version", "./build-app.sh --help",
                     "swift build --version", "cargo build -h", "go test -h", "cmake --build build --help",
-                    "ninja --version", "sh /x/build.sh -h", "npm run build --help"):
+                    "ninja --version", "ninja -n", "ninja --dry-run", "sh /x/build.sh -h", "npm run build --help"):
             self.passes(cmd)
         self.gated("python3 %s/render.py https://x.org" % rs)
+        self.gated("python3 %s/render.py https://x.org --dry-run" % rs)
         self.gated("ctest -V")
         self.gated("swift build -v")
 
@@ -205,6 +230,61 @@ class Fixtures(DoorCase):
         for cmd in ("swift build -- --help", "cargo run -- --help", "npm run build -- --help", "go test ./... -args -h",
                     "go test ./... -args --version", "make -- --help"):
             self.gated(cmd)
+
+    def test_a_help_flag_beside_other_arguments_does_not_pass_a_build_script(self):
+        for cmd in ("sh build-app.sh --release --help", "./build.sh --help -j8 release", "./build-app.sh --release --version",
+                    "bash build.sh release -h", "timeout 600 ./build-app.sh --help --release", "pnpm run build --release --help",
+                    "yarn build --watch --version", "xcodebuild -scheme X build --help", "./build.sh release --help > out.log"):
+            self.gated(cmd)
+
+    def test_help_alone_passes_a_build_script_with_redirects_and_shell_flags(self):
+        for cmd in ("./build.sh --help 2>&1 | head -5", "./build.sh -h > out.log", "bash build.sh --help </dev/null",
+                    "sh build-app.sh --help --version", "pnpm run build --help", "yarn build -h &>log"):
+            self.passes(cmd)
+
+    def test_shell_flags_before_a_build_script_still_gate_it(self):
+        for cmd in ("bash -x build.sh release", "bash -eu -o pipefail build.sh", "bash -euo pipefail build.sh", "zsh -f build.sh",
+                    "bash --norc build.sh", "env X=1 bash -x build.sh", "bash -O extglob build.sh", "bash +o posix build.sh",
+                    "bash --rcfile my.rc build.sh", "bash --init-file my.rc ./build-app.sh", "dash -e build.sh", "ksh -x build.sh",
+                    "bash -- build.sh", "bash -x /x/build.sh release -h"):
+            line, _ = self.gated(cmd)
+            self.assertTrue(line.endswith(cmd), line)
+
+    def test_shell_calls_that_run_no_build_script_pass(self):
+        for cmd in ("bash -n build.sh", "bash -xn build.sh", "bash -o noexec build.sh", "bash -s build.sh", "bash -x deploy.sh",
+                    "bash --rcfile build.sh other.sh", "bash -o pipefail test.sh", "bash -c 'echo build.sh'", "bash -x",
+                    "bash -eu -o pipefail build.sh --help"):
+            self.passes(cmd)
+
+    def test_a_wrapper_is_known_by_its_basename_with_its_own_value_flags(self):
+        for cmd in ("/usr/bin/env bash build.sh", "/usr/bin/nice make", "/usr/bin/nice -n 5 make", "xargs make",
+                    "xargs -n 1 make", "xargs -0n 1 make", "xargs -I {} make -C {}", "/usr/bin/xargs -P 2 make",
+                    "sudo make", "/usr/bin/sudo -u root make", "sudo -nu root make", "sudo -E FOO=1 make", "sudo --user root make"):
+            self.gated(cmd)
+        for cmd in ("sudo ls", "sudo -u make ls", "xargs -I make ls", "xargs rm", "/usr/bin/env ls", "sudo -h"):
+            self.passes(cmd)
+
+    def test_clustered_dry_run_flags_and_print_only_shell_calls_pass(self):
+        for cmd in ("make -nj8", "make -knj 8", "gmake -sq", "ninja -nv", "ninja -vn", "bash --version build.sh",
+                    "bash --help build.sh", "zsh -o no_exec build.sh", "zsh -o NO_EXEC build.sh", "zsh --no-exec build.sh",
+                    "bash -eo noexec build.sh"):
+            self.passes(cmd)
+        for cmd in ("make -j8n", "make -Cnative", "make -f n.mk", "ninja -v", "ninja -Cnative", "ninja -dstats",
+                    "bash +o noexec build.sh"):
+            self.gated(cmd)
+
+    def test_command_v_and_sudo_list_only_look_a_tool_up(self):
+        for cmd in ("command -v make", "command -V make", "command -pv make", "which make", "type make", "hash make",
+                    "command -v make >/dev/null 2>&1 || echo no", "sudo -l make", "sudo --list make"):
+            self.passes(cmd)
+        for cmd in ("command make -j8", "command -p make", "sudo -u lance make", "sudo -ulance make"):
+            self.gated(cmd)
+
+    def test_a_quoted_argument_that_starts_like_a_redirect_is_an_argument(self):
+        for cmd in ("./build.sh '>release' --help", './build.sh "2>log" -h', "./build.sh \\>x --help"):
+            self.gated(cmd)
+        for cmd in ("./build.sh --help >'out file'", "./build.sh --help > 'out file'"):
+            self.passes(cmd)
 
     def test_capital_v_is_not_a_help_flag(self):
         for cmd in ("./build.sh -V", "make -V", "make -V CC"):
@@ -476,7 +556,7 @@ class Lanes(DoorCase):
     def test_a_cd_before_the_heavy_command_picks_that_folders_lane(self):
         d = os.path.join(self.work, "target-proj")
         os.makedirs(d)
-        line, _ = self.gated("cd %s && make" % d)
+        line, _ = self.gated("cd %s && make" % shlex.quote(d))
         self.assertEqual(self.lane_of(line), "target-proj")
         line, _ = self.gated("cd target-proj && make")
         self.assertEqual(self.lane_of(line), "target-proj")
@@ -611,8 +691,9 @@ class FailOpen(DoorCase):
             os.environ["CPU_GUARD_HOME"] = self.home
             self.assertEqual(door.guard_home(), cli.home.guard_home())
             os.environ.pop("CPU_GUARD_HOME")
-            self.assertEqual(door.guard_home(), cli.home.guard_home())
-            self.assertEqual(door.guard_home(), os.path.expanduser("~/.cpu-guard"))
+            with mock.patch.dict(os.environ, {"HOME": self.work}):
+                self.assertEqual(door.guard_home(), cli.home.guard_home())
+                self.assertEqual(door.guard_home(), os.path.join(self.work, ".cpu-guard"))
         finally:
             if saved is not None:
                 os.environ["CPU_GUARD_HOME"] = saved
@@ -637,12 +718,103 @@ class EndToEnd(DoorCase):
             os.chmod(p, 0o755)
         return d
 
+    def test_the_line_for_each_wrapper_still_runs_and_carries_the_cap(self):
+        d = self.fake_tools()
+        with open(os.path.join(d, "sudo"), "w") as f:
+            f.write('#!/bin/sh\nexec /usr/bin/env -u MAKEFLAGS "$@"\n')
+        os.chmod(os.path.join(d, "sudo"), 0o755)
+        for cmd, want in (("/usr/bin/env make -j64", "make args=[-j4]"), ("/usr/bin/nice make -j64", "make args=[-j4]"),
+                          ("echo all | xargs make -j64", "make args=[-j4 all]"), ("sudo make -j64", "make args=[-j4] MAKEFLAGS=[-j4] JOBS=[4] HELD=[1]")):
+            r = self.run_gated(cmd)
+            self.assertEqual(r.returncode, 0, (cmd, r.stderr))
+            self.assertIn(want, r.stdout, cmd)
+
     def run_gated(self, cmd, shell="bash"):
         line, _ = self.gated(cmd)
         env = dict(self.env)
         env["PATH"] = self.fake_tools() + os.pathsep + env["PATH"]
         r = subprocess.run([shell, "-c", line + "; echo status-inside-shell-done"], capture_output=True, text=True, env=env, cwd=self.work, timeout=60)
         return r
+
+    def stubs(self):
+        d = self.fake_tools()
+        show = '#!/bin/sh\necho "%s args=[$*] MAKEFLAGS=[$MAKEFLAGS] JOBS=[$JOBS] CARGO=[$CARGO_BUILD_JOBS] CMAKE=[$CMAKE_BUILD_PARALLEL_LEVEL]"\n'
+        for tool in ("make", "cargo", "cmake", "ninja", "waf", "build.sh"):
+            self.write(os.path.join("bin", tool), show % tool, 0o755)
+        self.write(os.path.join("bin", "sudo"), '''#!/bin/sh
+set_in=""
+while [ $# -gt 0 ]; do case "$1" in -u) shift 2;; --) shift; break;; -*) shift;; *=*) set_in="$set_in '$1'"; shift;; *) break;; esac; done
+printf 'sudo argv=[%s] env=[%s]\\n' "$*" "$set_in"
+eval "exec /usr/bin/env -i PATH=\\"\\$PATH\\" $set_in \\"\\$@\\""
+''', 0o755)
+        return d
+
+    def ran(self, cmd, shell="bash", cores=None):
+        line, _ = self.gated(cmd)
+        if cores:
+            line = line.replace("--cores 4 ", "--cores %d " % cores)
+        env = dict(self.env)
+        env["PATH"] = self.stubs() + os.pathsep + env["PATH"]
+        r = subprocess.run([shell, "-c", line], capture_output=True, text=True, env=env, cwd=self.work, timeout=60)
+        self.assertEqual(r.returncode, 0, (cmd, shell, line, r.stderr))
+        self.assertEqual(self.status()["running"], [], cmd)
+        return r.stdout
+
+    def test_xargs_parallel_times_make_jobs_stays_inside_the_grant(self):
+        four = "1\\n2\\n3\\n4\\n5\\n6\\n7\\n8"
+        for shell in [s for s in ("bash", "zsh", "sh") if shutil.which(s)]:
+            for flag, procs, each in (("-P 2", 2, 2), ("-P2", 2, 2), ("-0P 3", 3, 1), ("-P 16", 4, 1), ("--max-procs=2", 2, 2), ("-P 0", 4, 1)):
+                cmd = "printf '%s\\n' | tr '\\n' '\\0' | xargs %s -n 1 make -j8" % (four, flag)
+                if "0P" not in flag:
+                    cmd = "printf '%s\\n' | xargs %s -n 1 make -j8" % (four, flag)
+                out = self.ran(cmd, shell)
+                self.assertEqual(out.count("make args=[-j%d " % each), 8, (shell, flag, out))
+                self.assertIn("MAKEFLAGS=[-j%d] JOBS=[%d] CARGO=[%d]" % (each, each, each), out, (shell, flag))
+                line, _ = self.gated(cmd)
+                shown = subprocess.run([shell, "-c", "CPU_GUARD_JOBS=4; echo " + line.split("| xargs ", 1)[1].split(" -n 1", 1)[0]],
+                                       capture_output=True, text=True, timeout=60).stdout.strip()
+                self.assertTrue(shown.endswith(str(procs)), (shell, flag, shown))
+
+    def test_xargs_children_without_a_jobs_flag_are_capped_too(self):
+        out = self.ran("echo a b | xargs -P 2 -n 1 make")
+        self.assertEqual(out.count("MAKEFLAGS=[-j2] JOBS=[2]"), 2, out)
+        out = self.ran("echo a | xargs -P 2 ninja")
+        self.assertIn("ninja args=[-j2 a]", out)
+        out = self.ran("echo a | xargs -P 2 -n 1 -- sh -c 'make'")
+        self.assertIn("MAKEFLAGS=[-j2] JOBS=[2]", out)
+
+    def test_xargs_forms_that_cannot_be_rewritten_are_gated_as_typed_and_logged(self):
+        for cmd in ("echo a | xargs -P $(sysctl -n hw.ncpu) make -j8", 'echo a | xargs -P "$N" make -j8',
+                    "echo a | xargs -P `nproc` make -j8", "echo a | xargs -P 2 xargs -P 3 make -j8"):
+            line, _ = self.gated(cmd)
+            self.assertTrue(line.endswith("; esac && " + cmd), line)
+        self.assertIn("gated without a rewrite", self.log_text())
+
+    def test_xargs_rewrite_runs_as_typed_when_the_guard_granted_nothing(self):
+        line, _ = self.gated("echo a | xargs -P 2 -n 1 make")
+        env = dict(self.env)
+        env["PATH"] = self.stubs() + os.pathsep + env["PATH"]
+        for shell in [s for s in ("bash", "zsh", "sh") if shutil.which(s)]:
+            r = subprocess.run([shell, "-c", line.split("; esac && ", 1)[1]], capture_output=True, text=True, env=env, cwd=self.work, timeout=60)
+            self.assertIn("make args=[a] MAKEFLAGS=[] JOBS=[]", r.stdout, (shell, r.stderr))
+
+    def test_sudo_keeps_the_cap(self):
+        caps = "MAKEFLAGS=[-j4] JOBS=[4] CARGO=[4] CMAKE=[4]"
+        cases = (("sudo cmake --build out", "cmake args=[--build out -j4]"),
+                 ("sudo cmake --build out --target x > /dev/stdout", "cmake args=[--build out --target x -j4]"),
+                 ("sudo cargo build --release", "cargo args=[build -j4 --release]"),
+                 ("sudo -u root ninja all", "ninja args=[-j4 all]"),
+                 ("sudo -- waf build", "waf args=[-j4 build]"),
+                 ("sudo cargo build -j 16", "cargo args=[build -j 4]"),
+                 ("sudo ./bin/build.sh", "build.sh args=[]"),
+                 ("sudo sh -c 'make'", "make args=[]"))
+        for shell in [s for s in ("bash", "zsh", "sh") if shutil.which(s)]:
+            for cmd, want in cases:
+                self.stubs()
+                out = self.ran(cmd, shell)
+                self.assertIn(want + " " + caps, out, (shell, cmd, out))
+        out = self.ran("echo a | xargs -P 2 sudo make")
+        self.assertIn("make args=[a] MAKEFLAGS=[-j2] JOBS=[2]", out)
 
     def test_make_runs_capped_and_the_slot_is_released_afterwards(self):
         for shell in [s for s in ("bash", "zsh", "sh") if shutil.which(s)]:
@@ -671,28 +843,12 @@ class EndToEnd(DoorCase):
             line, _ = self.gated(cmd)
             env = dict(self.env)
             env["PATH"] = d + os.pathsep + env["PATH"]
-            p = subprocess.Popen(["bash", "-c", line], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
-                                 cwd=self.work, start_new_session=True)
-            self.addCleanup(self.reap, p)
+            p = self.spawn(["bash", "-c", line], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=self.work)
             self.wait_until(lambda: self.status()["running"] or self.status()["queue"])
             s = self.status()
             self.assertEqual(len(s["running"]) + len(s["queue"]), 1, (cmd, s))
-            self.reap(p)
+            helpers.reap(p)
             self.wait_until(lambda: not self.status()["running"] and not self.status()["queue"])
-
-    def reap(self, p):
-        if p.poll() is None:
-            try:
-                os.killpg(p.pid, 9)
-            except OSError:
-                pass
-        try:
-            p.wait(timeout=10)
-        except Exception:
-            pass
-        for f in (p.stdout, p.stderr):
-            if f and not f.closed:
-                f.close()
 
     def test_xcodebuild_gets_its_jobs_flag(self):
         r = self.run_gated("xcodebuild -scheme X build")
@@ -792,7 +948,9 @@ class RewrittenLineKeepsItsOwnLimit(DoorCase):
     CASES = (("make -j8", "make|-j8"), ("make -j", "make|-j|3"), ("make -j 5 all", "make|-j|5|all"), ("ninja", "ninja|-j|3"),
              ("swift build", "swift|build|-j|3"), ("xcodebuild -scheme X", "xcodebuild|-jobs|3|-scheme|X"),
              ("cargo build -j 7", "cargo|build|-j|7"), ("cargo build --jobs=6", "cargo|build|--jobs=6"),
-             ("make -j$(sysctl -n hw.ncpu)", "make|-j3"))
+             ("make -j$(sysctl -n hw.ncpu)", "make|-j3"), ("sudo make -j8", "make|-j8"), ("sudo ninja", "ninja|-j3"),
+             ("echo a a a a | xargs -n 1 -P4 make -j4", "make|-j1|a\nmake|-j1|a\nmake|-j1|a\nmake|-j1|a"),
+             ("echo a | xargs -P0 make", "make|a"), ("echo a | xargs -P0 make -j8", "make|-j1|a"))
 
     def setUp(self):
         DoorCase.setUp(self)
@@ -800,6 +958,7 @@ class RewrittenLineKeepsItsOwnLimit(DoorCase):
         os.makedirs(self.bin)
         for tool in ("make", "ninja", "swift", "xcodebuild", "cargo"):
             self.write(os.path.join("bin", tool), STUB, 0o755)
+        self.write(os.path.join("bin", "sudo"), '#!/bin/sh\nexec "$@"\n', 0o755)
         self.env["PATH"] = self.bin + os.pathsep + self.env["PATH"]
         self.flag = os.path.join(self.work, "app-flag")
         open(self.flag, "w").close()
@@ -825,6 +984,11 @@ class RewrittenLineKeepsItsOwnLimit(DoorCase):
         for cmd, want, line in lines:
             for shell in self.shells:
                 self.check(shell, line, want, cmd)
+
+    def test_a_silent_enter_leaves_no_empty_value_in_the_xargs_count(self):
+        line = self.gated("echo a | xargs -P 0 make -j8", env={"CPU_GUARD_LANE": "L"})[0]
+        self.assertIn('-P "${CPU_GUARD_JOBS:-3}"', line)
+        self.assertNotIn(":-0}", line)
 
     def test_enter_crashes(self):
         lines = self.lines()

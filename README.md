@@ -18,7 +18,7 @@ command segment (so `cd x && make` counts, `echo "make sure"` and `git commit -m
 `make` `gmake` `ninja` `waf` (also `python3 waf`) `xcodebuild` (not `-list`, `-version`, `-showsdks`,
 `-showBuildSettings`) `xcrun xcodebuild` `swift build|test` `cargo build|test|run|bench|install`
 `cmake --build` `ctest` `go build|test` `npm|pnpm|yarn|bun run build` `pnpm|yarn build`
-`build*.sh` scripts (incl. J Tools `build-slot.sh`).
+`build*.sh` scripts (incl. J Tools `build-slot.sh`), also behind `sh|bash|zsh|dash|ksh` flags (`bash -x build.sh`; `-n` only checks syntax and passes).
 
 Headless-browser jobs (incident 2026-12-08 20:37: 10 agents ran `render.py` in parallel, ~80 Chrome
 processes, load 366), after an optional `timeout [opts] DURATION` / `gtimeout` prefix:
@@ -35,7 +35,17 @@ own kind with no -j edits: the string stays as typed, so the env caps (`MAKEFLAG
 Plus **custom rules** (`cpu-guard rule add`, below): any command that matches one is gated as kind `custom`
 by the same segment logic (first command word, after `nice`, `time`, `cd x &&`, pipes), with no -j edits.
 
-Not gated: `ssh` / `ssh-rc` (the work runs on the other Mac), anything inside quotes or heredoc
+Caps that survive the wrapper:
+
+- `xargs -P N`: N is lowered to the granted cores, each child gets `max(1, granted // N)` jobs (flag rewritten,
+  caps re-set with `env`), and `-P 0` becomes the granted cores with one job each. Gated as typed, uncapped and
+  logged: a `-P` that is not a plain number (`$N`, `$(nproc)`) and `xargs` inside `xargs`.
+- `sudo` strips the environment, so the caps go through as `sudo VAR=value ...`, and `cmake --build`, `cargo`,
+  `ninja` and `waf` also get `-jN` in the command. `sudo` accepts `VAR=value` when the matched sudoers rule is
+  `ALL` or has `SETENV` (a macOS admin account); under a narrower rule `sudo` refuses the command.
+- An explicit `-jN` inside `sh -c "..."` stays as typed, also under `xargs` or `sudo`.
+
+Not gated: `command -v|-V make` and `sudo -l make` (they only look the tool up), `ssh` / `ssh-rc` (the work runs on the other Mac), anything inside quotes or heredoc
 text, commands that already carry `cpu-guard enter` / `cpu-guard run`.
 
 The hook does not rewrite the command (a rewrite needs an auto-approve, which is a permission
@@ -197,7 +207,7 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | admission | admission.py | `need`, `mem_need`, `charge`, `headroom`, `view`, `View`, `decide`, `settle`, `preview`, `blocked_by`, `line_head`, `wait_reasons`, `mem_needs`, `line_place`, `shadow`, `fits_beside`, `holds_head`, `backfill_pick`, `beside_notes`, `head_eta`, `first_fit_after`, `smooth_idle`, `smooth_mem`, `free_cores`, `ceiling`, `booked`, `paced` | who goes in next (the head, a job passed over a stalled head, or a backfill that cannot delay the head), why the rest wait, where a job stands |
 | history | history.py | `record`, `load`, `estimates`, `learned_mem`, `trim` | one line per finished job in `history.jsonl`; what a lane and kind usually take in time and RAM |
 | words | say.py | `n_cores`, `n_gb`, `wait_text`, `place_text`, `admit_text`, `fmt_dur`, `now_iso`, `put`, `tell`, `out` | every sentence people read: the one message, durations, the one writer to stdout and stderr, a closed one cannot end the wait |
-| processes | proctable.py | `libproc`, `live_pids`, `all_pids`, `exe_path`, `exec_path`, `uid_of`, `table`, `rusage`, `default_holder`, `parse_ps`, `read_ps`, `read_cwds`, `read_uids`, `read_sessions`, `cpu_times`, `held_tree`, `is_agent_row`, `is_runtime_row` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers, uids, Claude session files, exact CPU time per pid (`proc_pid_rusage`) |
+| processes | proctable.py | `libproc`, `live_pids`, `all_pids`, `exe_path`, `procargs`, `exec_path`, `env_session`, `uid_of`, `table`, `rusage`, `default_holder`, `parse_ps`, `read_ps`, `read_cwds`, `read_uids`, `read_sessions`, `cpu_times`, `held_tree`, `is_agent_row`, `is_runtime_row` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers, uids, Claude session files and the session id a process inherited, exact CPU time per pid (`proc_pid_rusage`) |
 | meter | meter.py | `read_rows`, `measure`, `classify`, `owners`, `tally`, `top_of`, `is_protected`, `tick`, `report`, `set_nice` | every process's CPU, named by who started it (in line, agent, Claude itself, J's apps, system, other); the one place that lowers a priority (nice 10, never a signal) |
 | use | usage.py | `job_cores_used`, `sample_job`, `measure` | the cores each running job really uses; its RAM footprint now and at peak |
 | reload | reload.py | `code_stamp`, `module_files`, `reexec`, `resume_argv`, `remember_argv` | a waiter moves onto newly installed code (entry, release pointer or any module file) with its ticket and place |
@@ -260,7 +270,10 @@ cpu-guard --help | --version
 
 `cpu-guard procs [--json]` is one read-only snapshot (it moves, pauses and stops nothing; it writes
 nothing; no sudo). Every process is attributed to the nearest `claude` process above it (one agent =
-one Claude Code session; the Chrome native host is not a session). Per agent: folder (its cwd, one
+one Claude Code session; the Chrome native host is not a session). A process with none above it (nohup, setsid,
+tmux) goes to the live agent whose `CLAUDE_CODE_SESSION_ID` it inherited; macOS hides the
+environment of Apple's own binaries, so an orphan made only of those stays unattributed. That session-id match is for display only: such a process is never
+reniced. Per agent: folder (its cwd, one
 `lsof` call), lane (same derivation as the door), CPU % summed, memory, process count, `gated_cpu`
 (inside an admitted job: the job's recorded pids and everything below them) and `ungated_cpu`, and `top`:
 its biggest process groups outside the line, each with `kind` / `gate_rule` from the door's own classifier

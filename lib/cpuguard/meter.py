@@ -25,6 +25,13 @@ def in_app(row):
     return ".app/Contents/" in head(row)
 
 
+def orphaned_app(row):
+    path = head(row)
+    outer, mark, _ = path.rpartition(".app/Contents/")
+    own = path.startswith("/") and " /" not in path.partition(".app/Contents/")[0] and ".framework/" not in outer
+    return row["ppid"] == 1 and bool(mark) and own
+
+
 def is_shell(row):
     return row["name"].lstrip("-") in proctable.SHELLS
 
@@ -44,7 +51,38 @@ def owners(rows, by_pid):
             if proctable.is_agent_row(a):
                 owner[r["pid"]] = a["pid"]
                 break
+    agent_of = dict((r["sid"], r["pid"]) for r in rows if "sid" in r)
+    for r in rows:
+        if r["pid"] not in owner and not any(orphaned_app(a) for a in chain(by_pid, r)):
+            for a in chain(by_pid, r):
+                if a.get("env_sid") in agent_of:
+                    owner[r["pid"]] = agent_of[a["env_sid"]]
+                    break
     return owner
+
+
+def mark_sessions(rows, mine):
+    owner = owners(rows, dict((r["pid"], r) for r in rows))
+    sids = proctable.read_sessions(sorted(set(owner.values())))
+    if not sids:
+        return rows
+    out, failed = [], []
+    for r in rows:
+        pid = r["pid"]
+        if pid in sids:
+            r = dict(r, sid=sids[pid])
+        elif pid not in owner and r.get("uid", -1) == mine:
+            try:
+                env_sid = proctable.env_session(pid)
+            except errors.GuardError as e:
+                env_sid = None
+                failed.append(str(e))
+            if env_sid:
+                r = dict(r, env_sid=env_sid)
+        out.append(r)
+    if failed:
+        log.error("meter: %d process environments could not be read, first: %s" % (len(failed), failed[0]))
+    return out
 
 
 def owner_class(row, by_pid, owner, held, mine):
@@ -71,7 +109,7 @@ def guard_pids(rows, state):
 
 
 def is_protected(row, by_pid, guarded):
-    if row["pid"] in guarded:
+    if row["pid"] in guarded or not any(proctable.is_agent_row(a) for a in chain(by_pid, row)):
         return True
     return any(a["name"] in PROTECTED_NAMES or PROTECTED_PATH.search(head(a)) or GUARD_OWN.search(a["args"]) for a in chain(by_pid, row))
 
@@ -97,7 +135,7 @@ def measure(rows, mine, read_times=None, sleep=None, clock=time.monotonic):
 def read_rows(mine):
     uids = proctable.read_uids()
     rows = proctable.parse_ps(proctable.read_ps())
-    return measure([dict(r, uid=uids.get(r["pid"], -1)) for r in rows], mine)
+    return mark_sessions(measure([dict(r, uid=uids.get(r["pid"], -1)) for r in rows], mine), mine)
 
 
 def tally(rows, cls, logical):

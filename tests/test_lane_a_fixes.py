@@ -249,9 +249,8 @@ class Cause(GuardCase):
             enter = '%s %s enter --holder $$ --lane A --cores 1 | %s -c %s %s %s' % (
                 shlex.quote(helpers.PY), shlex.quote(helpers.CLI), shlex.quote(helpers.PY), shlex.quote(swap),
                 shlex.quote(inside(helpers.CLI)), shlex.quote(inside(wrapper)))
-            p = subprocess.Popen([shell, "-c", 'eval "$(%s)"; echo ready; read x; exit 3' % enter], env=self.env, stdin=subprocess.PIPE, preexec_fn=default_signals,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            self.procs.append(p)
+            p = self.spawn([shell, "-c", 'eval "$(%s)"; echo ready; read x; exit 3' % enter], env=self.env, stdin=subprocess.PIPE, preexec_fn=default_signals,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             self.assertEqual(p.stdout.readline().strip(), "ready")
             p.stdin.write("\n")
             p.stdin.flush()
@@ -268,9 +267,8 @@ class Cause(GuardCase):
 
     def shell_in_line(self, shell, after):
         enter = "%s enter --holder $$ --lane A --cores 1" % shlex.quote(os.path.join(ROOT, "bin", "cpu-guard"))
-        p = subprocess.Popen([shell, "-c", 'eval "$(%s)"; echo ready; read x; %s' % (enter, after)], env=self.env, stdin=subprocess.PIPE, preexec_fn=default_signals,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.procs.append(p)
+        p = self.spawn([shell, "-c", 'eval "$(%s)"; echo ready; read x; %s' % (enter, after)], env=self.env, stdin=subprocess.PIPE, preexec_fn=default_signals,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertEqual(p.stdout.readline().strip(), "ready")
         return p
 
