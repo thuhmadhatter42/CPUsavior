@@ -428,6 +428,26 @@ class Fixtures(DoorCase):
                 r = subprocess.run([shell, "-c", tail], capture_output=True, text=True, env=env, cwd=self.work, timeout=60)
                 self.assertEqual((r.returncode, r.stdout.strip()), (0, want), (cmd, shell, r.stderr))
 
+    def test_a_joining_ninja_gets_a_flag_only_without_the_jobserver(self):
+        d = os.path.join(self.work, "bin")
+        os.makedirs(d)
+        self.write(os.path.join("bin", "ninja"), '#!/bin/sh\n[ "$1" = --version ] && { echo 1.13.0; exit; }\necho "args=[$*]"\n', 0o755)
+        path = d + os.pathsep + self.env["PATH"]
+        for cmd, joined, alone in (("ninja all", "args=[all]", "args=[-j4 all]"), ("sh -c 'ninja all'", "args=[all]", "args=[-j4 all]")):
+            line, _ = self.gated(cmd, path=path)
+            tail = line.split("; esac && ", 1)[1]
+            for shell in ("sh", "bash", "zsh"):
+                if not shutil.which(shell):
+                    continue
+                for extra, want in (({"CPU_GUARD_JOBSERVER": "fifo:/x", "CPU_GUARD_JOBS": "4"}, joined), ({}, alone)):
+                    env = dict(self.env, PATH=path)
+                    env.pop("CPU_GUARD_JOBS", None)
+                    env.pop("CPU_GUARD_JOBSERVER", None)
+                    env.update(extra)
+                    r = subprocess.run([shell, "-c", ("export CPU_GUARD_JOBSERVER CPU_GUARD_JOBS; " if extra else "") + tail],
+                                       capture_output=True, text=True, env=env, cwd=self.work, timeout=60)
+                    self.assertEqual((r.returncode, r.stdout.strip()), (0, want), (cmd, shell, tail, r.stderr))
+
     def test_env_i_is_handed_the_caps_like_sudo(self):
         line, _ = self.gated("env -i sh -c 'make -j64'")
         self.assertIn("env -i ${CPU_GUARD_JOBS:+CPU_GUARD_JOBS=", line)

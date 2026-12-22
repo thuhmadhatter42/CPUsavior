@@ -910,6 +910,8 @@ def jobs_edits(seg, hit, cwd, each, lane_cores, bare):
     inject = grants.grant_flags(kind, grants.version_of(kind, seg[tool].val, cwd), jobs(), bare)
     if kind == "go":
         inject = ("-p", jobs())
+    elif kind == "ninja" and not inject:
+        inject = ('$([ -n "$CPU_GUARD_JOBSERVER" ] || echo -j%s)' % jobs(),)
     found = False
     native = kind
     k = tool + 1

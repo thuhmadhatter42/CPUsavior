@@ -482,15 +482,15 @@ class TheDoorEdits(DoorCase):
         line, _ = self.gated("cd a && ./ninja all")
         self.assertTrue(line.endswith('./ninja -j "${CPU_GUARD_JOBS:-4}" all'), line)
         line, _ = self.gated("cd b && ./ninja all")
-        self.assertTrue(line.endswith("./ninja all"), line)
+        self.assertTrue(line.endswith('./ninja $([ -n "$CPU_GUARD_JOBSERVER" ] || echo -j"${CPU_GUARD_JOBS:-4}") all'), line)
         line, _ = self.gated("./ninja all", cwd=os.path.join(self.work, "b"))
-        self.assertTrue(line.endswith("./ninja all"), line)
+        self.assertTrue(line.endswith('./ninja $([ -n "$CPU_GUARD_JOBSERVER" ] || echo -j"${CPU_GUARD_JOBS:-4}") all'), line)
 
     def test_the_door_reads_the_same_table(self):
         line, _ = self.gated("ninja all", path=self.fake_ninja("1.12.1"))
         self.assertTrue(line.endswith('ninja -j "${CPU_GUARD_JOBS:-4}" all'), line)
         line, _ = self.gated("ninja all", path=self.fake_ninja("1.13.0"))
-        self.assertTrue(line.endswith("ninja all"), line)
+        self.assertTrue(line.endswith('ninja $([ -n "$CPU_GUARD_JOBSERVER" ] || echo -j"${CPU_GUARD_JOBS:-4}") all'), line)
         line, _ = self.gated("ninja -j8 all", path=self.fake_ninja("1.13.0"))
         self.assertTrue(line.endswith('ninja -j"$((${CPU_GUARD_JOBS:-4}<8?${CPU_GUARD_JOBS:-4}:8))" all'), line)
         line, _ = self.gated("swift test")
