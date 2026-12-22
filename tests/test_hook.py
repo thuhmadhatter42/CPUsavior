@@ -31,6 +31,15 @@ def cutoffs(log):
         return 0
 
 
+def capped(n):
+    granted = "${CPU_GUARD_JOBS:-%d}" % min(n, 4)
+    return '"$((%s<%d?%s:%d))"' % (granted, n, granted, n)
+
+
+def dq(text):
+    return text.replace('"', '\\"').replace("$", "\\$")
+
+
 class DoorCase(GuardCase):
     def setUp(self):
         GuardCase.setUp(self)
@@ -305,10 +314,10 @@ class Fixtures(DoorCase):
             self.passes("%s run --lane x -- make" % cli)
 
     def test_heavy_commands_are_gated_and_capped(self):
-        def J(n=4):
-            return '"${CPU_GUARD_JOBS:-%d}"' % n
+        def J(n):
+            return capped(n)
 
-        j = J()
+        j = '"${CPU_GUARD_JOBS:-4}"'
         cases = [
             ("make -j8 2>&1 | tail", ["make -j" + J(8) + " 2>&1 | tail"], ["-j8"]),
             ("cd x && ./waf build -j6", ["cd x && ./waf build -j" + J(6)], ["-j6"]),
@@ -334,7 +343,7 @@ class Fixtures(DoorCase):
             ("cargo build --release", ["cargo build --release"], []),
             ("cargo +nightly test", ["cargo +nightly test"], []),
             ("ctest -j8", ["ctest -j" + J(8)], ["-j8"]),
-            ("go test ./...", ["go test ./..."], []),
+            ("go test ./...", ["go test -p " + j + " ./..."], []),
             ("time make", ["time make"], []),
             ("nice -n 5 make -j4", ["nice -n 5 make -j" + J(4)], ["-j4"]),
             ("FOO=1 make all", ["FOO=1 make all"], []),
@@ -357,24 +366,126 @@ class Fixtures(DoorCase):
             for m in must:
                 self.assertIn(m, line, "%r -> %s" % (cmd, line))
             for m in must_not:
-                self.assertNotIn(m, re.sub(r"\$\{CPU_GUARD_JOBS:-\d+\}", "J", line.split("&& ", 1)[1]), "%r -> %s" % (cmd, line))
+                self.assertNotIn(m, re.sub(r"\$\(\([^)]*\)\)|\$\{CPU_GUARD_JOBS:-\d+\}", "J", line.split("&& ", 1)[1]), "%r -> %s" % (cmd, line))
             self.assertTrue(line.split("; esac && ", 1)[1].strip(), line)
 
-    def test_a_command_inside_sh_c_is_gated_by_its_own_kind_and_left_as_typed(self):
-        for cmd in ('bash -c "make -j8 all"', "sh -c 'cd x && make'", 'bash -lc "xcodebuild -scheme X build"',
-                    'zsh -o pipefail -c "swift build"', 'nohup bash -c "ninja" > log 2>&1', '/bin/bash -c "./build-app.sh"',
-                    "bash -c \"sh -c 'cargo build'\""):
+    def test_a_command_inside_sh_c_is_gated_by_its_own_kind_and_capped_inside_its_quotes(self):
+        j = '"${CPU_GUARD_JOBS:-4}"'
+        for cmd, want in (('bash -c "make -j8 all"', 'bash -c "make -j%s all"' % dq(capped(8))),
+                          ("sh -c 'cd x && make'", "sh -c 'cd x && make'"),
+                          ('bash -lc "xcodebuild -scheme X build"', 'bash -lc "xcodebuild -jobs %s -scheme X build"' % dq(j)),
+                          ('zsh -o pipefail -c "swift build"', 'zsh -o pipefail -c "swift build -j %s"' % dq(j)),
+                          ('nohup bash -c "ninja" > log 2>&1', 'nohup bash -c "ninja -j %s" > log 2>&1' % dq(j)),
+                          ('/bin/bash -c "./build-app.sh"', '/bin/bash -c "./build-app.sh"'),
+                          ("bash -c \"sh -c 'cargo build'\"", "bash -c \"sh -c 'cargo build'\"")):
             line, _ = self.gated(cmd)
-            self.assertTrue(line.endswith("; esac && " + cmd), line)
+            self.assertTrue(line.endswith("; esac && " + want), line)
         for cmd in ('bash -c "echo make"', "bash -c 'ls -la'", "sh -c \"git commit -m 'run make'\"", "bash -x deploy.sh", "zsh -c"):
             self.passes(cmd)
         self.cli("rule", "add", "--comm", "ffmpeg")
         line, _ = self.gated("bash -c 'ffmpeg -i a.mov b.mp4'")
         self.assertIn("ffmpeg -i a.mov", line)
 
+    def test_every_spelling_of_a_job_count_is_capped(self):
+        j = '"${CPU_GUARD_JOBS:-4}"'
+        for cmd, want in (("make --jobs", "make --jobs " + j), ("make --jobs all", "make --jobs %s all" % j),
+                          ("make -kj", "make -kj " + j), ("make -kj64", "make -kj" + capped(64)),
+                          ("make -kj 64 all", "make -kj %s all" % capped(64)), ("gmake -Bj64", "gmake -Bj" + capped(64)),
+                          ("make -kj$(nproc) all", "make -kj%s all" % j), ("make -kj $(nproc)", "make -kj " + j),
+                          ("make -j1", "make -j1"), ("make -kj 1", "make -kj 1"), ("make -fjobs.mk", "make -fjobs.mk"),
+                          ("make -Ij8", "make -Ij8"), ("make -- -j64", "make -- -j64"), ("ninja -vj64", "ninja -vj" + capped(64)),
+                          ("ninja -j0", "ninja -j" + j), ("waf build -vj 64", "waf build -vj " + capped(64)),
+                          ("cargo build -vj64", "cargo build -vj" + capped(64)), ("cargo build -j=64", "cargo build -j=" + capped(64)),
+                          ("cargo build -j -1", "cargo build -j " + j), ("cargo run -- -j 64", "cargo run -- -j 64"),
+                          ("swift test --parallel", "swift test -j %s --parallel" % j),
+                          ("cmake --build b --parallel", "cmake --build b --parallel " + j),
+                          ("cmake --build b --parallel $(nproc)", "cmake --build b --parallel " + j),
+                          ("cmake --build b --parallel --target x", "cmake --build b --parallel %s --target x" % j),
+                          ("cmake --build b -- -kj64", "cmake --build b -- -kj" + capped(64)),
+                          ("go build -p 64 ./...", "go build -p %s ./..." % capped(64)),
+                          ("go test -p=64 ./...", "go test -p=%s ./..." % capped(64)),
+                          ("ctest --parallel", "ctest --parallel " + j), ("ctest -j", "ctest -j " + j), ("ctest -j0", "ctest -j" + j),
+                          ("bash -c 'ninja -j 100'", "bash -c 'ninja -j %s'" % capped(100)),
+                          ("cmake --build . --parallel", "cmake --build . --parallel " + j),
+                          ("go build", "go build -p " + j), ("go build -p 2 ./...", "go build -p %s ./..." % capped(2)),
+                          ("go test ./x -args -p 9", "go test -p %s ./x -args -p 9" % j),
+                          ("make && mkdir -p $(dirname a/b)", "make && mkdir -p $(dirname a/b)")):
+            line, _ = self.gated(cmd)
+            self.assertTrue(line.endswith("; esac && " + want), (cmd, line))
+
+    def test_with_nothing_from_enter_a_count_is_the_smaller_of_typed_and_the_lane(self):
+        self.write("show", '#!/bin/sh\necho "$*"\n', 0o755)
+        for tool in ("make", "ninja", "ctest", "go"):
+            os.symlink("show", os.path.join(self.work, tool))
+        env = dict(self.env)
+        env.pop("CPU_GUARD_JOBS", None)
+        env["PATH"] = self.work + os.pathsep + env["PATH"]
+        for cmd, want in (("make -j64", "-j4"), ("make -j2", "-j2"), ("ninja -j0", "-j4"), ("ctest -j0", "-j4"),
+                          ("make --jobs", "--jobs 4"), ("echo a | xargs -P 64 -n 1 make", "a"),
+                          ("go build -p 64", "build -p 4")):
+            line, _ = self.gated(cmd)
+            tail = line.split("; esac && ", 1)[1]
+            self.assertNotIn(":-64", tail, cmd)
+            for shell in ("sh", "bash", "zsh"):
+                if not shutil.which(shell):
+                    continue
+                r = subprocess.run([shell, "-c", tail], capture_output=True, text=True, env=env, cwd=self.work, timeout=60)
+                self.assertEqual((r.returncode, r.stdout.strip()), (0, want), (cmd, shell, r.stderr))
+
+    def test_a_joining_ninja_gets_a_flag_only_without_the_jobserver(self):
+        d = os.path.join(self.work, "bin")
+        os.makedirs(d)
+        self.write(os.path.join("bin", "ninja"), '#!/bin/sh\n[ "$1" = --version ] && { echo 1.13.0; exit; }\necho "args=[$*]"\n', 0o755)
+        path = d + os.pathsep + self.env["PATH"]
+        for cmd, joined, alone in (("ninja all", "args=[all]", "args=[-j4 all]"), ("sh -c 'ninja all'", "args=[all]", "args=[-j4 all]")):
+            line, _ = self.gated(cmd, path=path)
+            tail = line.split("; esac && ", 1)[1]
+            for shell in ("sh", "bash", "zsh"):
+                if not shutil.which(shell):
+                    continue
+                for extra, want in (({"CPU_GUARD_JOBSERVER": "fifo:/x", "CPU_GUARD_JOBS": "4"}, joined), ({}, alone)):
+                    env = dict(self.env, PATH=path)
+                    env.pop("CPU_GUARD_JOBS", None)
+                    env.pop("CPU_GUARD_JOBSERVER", None)
+                    env.update(extra)
+                    r = subprocess.run([shell, "-c", ("export CPU_GUARD_JOBSERVER CPU_GUARD_JOBS; " if extra else "") + tail],
+                                       capture_output=True, text=True, env=env, cwd=self.work, timeout=60)
+                    self.assertEqual((r.returncode, r.stdout.strip()), (0, want), (cmd, shell, tail, r.stderr))
+
+    def test_env_i_is_handed_the_caps_like_sudo(self):
+        line, _ = self.gated("env -i sh -c 'make -j64'")
+        self.assertIn("env -i ${CPU_GUARD_JOBS:+CPU_GUARD_JOBS=", line)
+
+    def test_an_inner_text_that_cannot_be_requoted_stays_as_typed_and_is_logged(self):
+        for cmd in ("sh -c make\\ -j64", "bash -c 'make -j '\"64\"", "bash -c $'make -j64\\n'"):
+            line, _ = self.gated(cmd)
+            self.assertTrue(line.endswith("; esac && " + cmd), line)
+        with open(os.path.join(self.home, "logs", "cpu-guard.log")) as f:
+            self.assertEqual(f.read().count("cannot be rewritten safely"), 3)
+
+    def test_real_make_stays_at_the_grant_in_every_shell(self):
+        os.makedirs(os.path.join(self.work, "peak", "run"))
+        names = " ".join("t%d" % i for i in range(8))
+        self.write("Makefile", 'all: %s\n%s:\n\t@d=peak/run/$@.$$$$; mkdir $$d; ls peak/run | wc -l >> peak/n; sleep 0.3; rmdir $$d\n' % (names, names))
+        for cmd, most in (("make --jobs", 4), ("make -kj64", 4), ("make -j2", 2), ("sh -c 'make -j'", 4),
+                          ("bash -c \"sh -c 'make -kj'\"", 4), ('sh -c "bash -c \\"make -j64\\""', 4),
+                          ('env A=1 zsh -c "make --jobs && make -j2"', 4)):
+            line, _ = self.gated(cmd)
+            for shell in ("sh", "bash", "zsh"):
+                if not shutil.which(shell):
+                    continue
+                count = os.path.join(self.work, "peak", "n")
+                if os.path.exists(count):
+                    os.remove(count)
+                r = subprocess.run([shell, "-c", "export CPU_GUARD_JOBS=4; " + line.split("; esac && ", 1)[1]],
+                                   capture_output=True, text=True, env=self.env, cwd=self.work, timeout=60)
+                self.assertEqual(r.returncode, 0, (cmd, shell, r.stderr))
+                with open(count) as f:
+                    self.assertEqual(max(int(x) for x in f.read().split()), most, (cmd, shell))
+
     def test_quoted_text_is_never_rewritten(self):
         line, _ = self.gated('make -j8 CFLAGS="-j9 make" && echo "xcodebuild build -j7"')
-        self.assertIn('-j"${CPU_GUARD_JOBS:-8}" CFLAGS="-j9 make"', line)
+        self.assertIn('-j%s CFLAGS="-j9 make"' % capped(8), line)
         self.assertIn('echo "xcodebuild build -j7"', line)
 
     def test_the_deny_text(self):
@@ -949,10 +1060,10 @@ printf '%s\n' "$line"
 
 
 class RewrittenLineKeepsItsOwnLimit(DoorCase):
-    CASES = (("make -j8", "make|-j8"), ("make -j", "make|-j|3"), ("make -j 5 all", "make|-j|5|all"), ("ninja", "ninja|-j|3"),
+    CASES = (("make -j8", "make|-j3"), ("make -j", "make|-j|3"), ("make -j 5 all", "make|-j|3|all"), ("ninja", "ninja|-j|3"),
              ("swift build", "swift|build|-j|3"), ("xcodebuild -scheme X", "xcodebuild|-jobs|3|-scheme|X"),
-             ("cargo build -j 7", "cargo|build|-j|7"), ("cargo build --jobs=6", "cargo|build|--jobs=6"),
-             ("make -j$(sysctl -n hw.ncpu)", "make|-j3"), ("sudo make -j8", "make|-j8"), ("sudo ninja", "ninja|-j3"),
+             ("cargo build -j 7", "cargo|build|-j|3"), ("cargo build --jobs=6", "cargo|build|--jobs=3"),
+             ("make -j$(sysctl -n hw.ncpu)", "make|-j3"), ("sudo make -j8", "make|-j3"), ("sudo ninja", "ninja|-j3"),
              ("echo a a a a | xargs -n 1 -P4 make -j4", "make|-j1|a\nmake|-j1|a\nmake|-j1|a\nmake|-j1|a"),
              ("echo a | xargs -P0 make", "make|a"), ("echo a | xargs -P0 make -j8", "make|-j1|a"))
 
