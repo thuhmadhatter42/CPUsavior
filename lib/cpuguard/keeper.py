@@ -125,5 +125,5 @@ def settle(state, run, quiet):
     if had:
         run["fifo_before"] = had
     log.warn("keeper lost for %s, respawned" % ticket)
-    spawn(ticket)
+    store.after_unlock(lambda: spawn(ticket))
     return "respawned"

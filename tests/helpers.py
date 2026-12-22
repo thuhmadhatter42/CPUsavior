@@ -155,6 +155,9 @@ def load_cli_module():
 SLOT_CAPS = frozenset(k for k, _ in load_cli_module().slots.caps_env(1))
 
 
+TEST_LONG = os.environ.get("CPU_GUARD_TEST_LONG") == "1"
+
+
 def without_slot(env):
     return dict((k, v) for k, v in env.items() if not (k.startswith("CPU_GUARD_") or k in SLOT_CAPS))
 

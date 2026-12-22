@@ -2,7 +2,7 @@ import os
 import re
 import time
 
-from cpuguard import errors, knobs, lanes, log, proctable, say
+from cpuguard import errors, knobs, lanes, log, proctable, say, store
 
 
 NICE = 10
@@ -199,6 +199,10 @@ def who_of(apid):
     return "agent pid %d session %s folder %s lane %s" % (apid, session, folder or "?", lanes.derive_lane(folder) if folder else "?")
 
 
+def log_with_owner(write, apid, before, after):
+    store.after_unlock(lambda: write(before + who_of(apid) + after))
+
+
 def hot_rows(rows, cls, mine, guarded, threshold, refused):
     by_pid = dict((r["pid"], r) for r in rows)
     hot = {}
@@ -258,7 +262,7 @@ def tick(rows, config, state, now, mine, logical, dry_run=False):
             would.append(entry)
             continue
         why = "%.2f cores for %ds, limit %.2f cores for %ds" % (hot[pid]["cpu"] / 100.0, now - streaks[key], cfg["cores"], cfg["after_s"])
-        who = who_of(owner.get(pid))
+        apid = owner.get(pid)
         again = read_identity(pid)
         if again != idents[pid]:
             log.info("meter: skipped pid %d (%s), it is no longer the process seen hot: was %s, now %s" % (pid, hot[pid]["name"], idents[pid], again))
@@ -270,11 +274,11 @@ def tick(rows, config, state, now, mine, logical, dry_run=False):
             streaks.pop(key)
             continue
         except OSError as e:
-            log.error("meter: could not lower pid %d (%s) of %s, hot %s: %s" % (pid, hot[pid]["name"], who, why, e))
+            log_with_owner(log.error, apid, "meter: could not lower pid %d (%s) of " % (pid, hot[pid]["name"]), ", hot %s: %s" % (why, e))
             refused.append(pid)
             streaks.pop(key)
             continue
-        log.info("meter: lowered pid %d (%s) to nice %d, spawned by %s, hot %s" % (pid, hot[pid]["name"], NICE, who, why))
+        log_with_owner(log.info, apid, "meter: lowered pid %d (%s) to nice %d, spawned by " % (pid, hot[pid]["name"], NICE), ", hot %s" % why)
         lowered.append(entry)
         streaks.pop(key)
     by_pid = dict((r["pid"], r) for r in rows)

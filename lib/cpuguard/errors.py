@@ -5,6 +5,10 @@ class GuardError(Exception):
     pass
 
 
+class Busy(GuardError):
+    pass
+
+
 class Corrupt(GuardError):
     pass
 

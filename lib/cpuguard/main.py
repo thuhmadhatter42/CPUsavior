@@ -1,7 +1,7 @@
 import argparse
 import sys
 
-from cpuguard import admission, cap, cleanup, errors, grants, history, home, jobserver, keeper, keeper_loop, knobs, lanes, log, machine, meter, offload, peers, procs, proctable, qualify, reload, remote, rules, say, savior, slotfiles, slots, status, store, sweep, tally, transport, tree, usage, wake
+from cpuguard import admission, cap, claim, cleanup, errors, grants, history, home, jobserver, keeper, keeper_loop, knobs, lanes, log, machine, meter, offload, peers, procs, proctable, qualify, reload, remote, rules, say, savior, slotfiles, slots, status, store, sweep, tally, transport, tree, usage, wake
 from cpuguard.cmd import adopt as cmd_adopt
 from cpuguard.cmd import enter as cmd_enter
 from cpuguard.cmd import keep as cmd_keep
