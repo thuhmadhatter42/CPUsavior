@@ -51,6 +51,9 @@ def run(args, tail):
         code = 128 + e.signum
         say.out("exit %d\n" % code)
         return code
+    except errors.HolderGone as e:
+        log.info("enter: %s" % e)
+        return 0
     except BaseException as e:
         log.error("enter failed, letting the job through ungated: %s: %s" % (type(e).__name__, e))
         return 0

@@ -190,6 +190,19 @@ class EnterLeave(GuardCase):
             self.assertRegex(env_ok.stdout.strip(), r"^-j4 --jobserver-auth=fifo:.+\.fifo 4 4$", shell)
             self.assertEqual(self.status()["running"], [], "%s: the EXIT trap should have released" % shell)
 
+    def test_a_waiter_whose_shell_was_killed_says_nothing_runs(self):
+        self.cli("enter", "--lane", "L", "--cores", "1", "--holder", str(self.holder().pid))
+        self.env["CPU_GUARD_FAKE_CPU"] = "90,5,5"
+        shell = self.holder()
+        w = self.popen_cli("enter", "--lane", "L", "--holder", str(shell.pid))
+        self.wait_until(lambda: self.status()["queue"])
+        shell.kill()
+        shell.wait()
+        out, err = w.communicate(timeout=30)
+        self.assertEqual((w.returncode, out), (0, ""), err)
+        self.assertIn("the holder of t-2 (pid %d) is gone; it left the line and nothing runs" % shell.pid, self.log_text())
+        self.assertNotIn("ungated", self.log_text())
+
     def test_enter_takes_the_cores_the_job_asks_for(self):
         r = self.cli("enter", "--lane", "L", "--cores", "2", "--holder", str(self.holder().pid))
         self.assertIn("CPU_GUARD_JOBS=2 MAKEFLAGS='-j2 --jobserver-auth=fifo:", r.stdout, r.stderr)

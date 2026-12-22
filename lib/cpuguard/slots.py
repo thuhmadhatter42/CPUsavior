@@ -3,7 +3,7 @@ import shlex
 import signal
 import time
 
-from cpuguard import admission, claim, errors, history, home, keeper, knobs, lanes, log, offload, reload, savior, say, slotfiles, store, sweep, usage, wake
+from cpuguard import admission, claim, errors, history, home, keeper, knobs, lanes, log, offload, proctable, reload, savior, say, slotfiles, store, sweep, usage, wake
 
 
 reap = sweep.reap
@@ -117,6 +117,8 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                     reap(state)
                     mine = [q for q in state["queue"] if q["ticket"] == ticket]
                     if not mine:
+                        if holder and not proctable.live_pids([holder]):
+                            raise errors.HolderGone("the holder of %s (pid %d) is gone; it left the line and nothing runs" % (ticket, holder))
                         raise errors.GuardError("ticket %s vanished from the line" % ticket)
                     now = time.time()
                     usage.measure(state, now)
