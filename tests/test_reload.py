@@ -70,6 +70,26 @@ class Reload(GuardCase):
         self.assertEqual((w.returncode, out.strip()), (0, "ran t-2 -- sh x"), err)
         self.assertEqual(self.status()["running"], [])
 
+    def test_an_update_that_swaps_code_while_the_app_is_gone_keeps_a_run_waiter_in_line(self):
+        flag = os.path.join(self.work, "app-flag")
+        open(flag, "w").close()
+        self.env.update(CPU_GUARD_APP="file:" + flag, CPU_GUARD_APP_GONE="60")
+        self.first_job()
+        w = self.spawn([PY, self.copy, "run", "--lane", "L", "--", "sh", "-c", "echo waiter-ran"],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+        self.wait_until(lambda: self.queued() == [("t-2", 1)])
+        os.remove(flag)
+        self.put(self.source() + "\n\n")
+        self.wait_until(lambda: "resumed t-2" in self.log_text())
+        time.sleep(2)
+        self.assertIsNone(w.poll())
+        self.assertEqual(self.queued(), [("t-2", 1)])
+        open(flag, "w").close()
+        self.cli("leave", "--ticket", "t-1")
+        out, err = w.communicate(timeout=30)
+        self.assertEqual((w.returncode, out.strip()), (0, "waiter-ran"), err)
+        self.assertIn("you're in", err)
+
     def test_code_that_changes_again_while_checked_is_not_run_until_it_settles(self):
         marker = self.copy + ".probed"
         main_py = os.path.join(self.tree, "lib", "cpuguard", "main.py")

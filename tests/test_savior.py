@@ -165,6 +165,7 @@ class WaiterLeaves(GuardCase):
         self.assertEqual(s["queue"], [])
         self.assertEqual([r["lane"] for r in s["running"]], ["A"])
         log = self.log_text()
+        self.assertIn("lane=B left the line and starts ungated: the CPU Savior app stayed gone", log)
         self.assertEqual(log.count("CPU Savior app is gone"), 1)
         self.assertNotIn("left line", log)
         self.assertIsNone(holder.poll())

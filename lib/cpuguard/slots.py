@@ -92,6 +92,7 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
         watch = wake.DirWatch(slotfiles.directory())
         while granted is None:
             if app.left():
+                log.info("%s lane=%s left the line and starts ungated: the CPU Savior app stayed gone" % (ticket, lane))
                 drop_ticket(ticket, note=False)
                 return None
             now_stamp = reload.code_stamp()

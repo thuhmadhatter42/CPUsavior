@@ -122,7 +122,7 @@ class Headroom(Env):
 class Gate(Env):
     def setUp(self):
         Env.setUp(self)
-        self.c = {"pool": 8, "reserve": 2, "lanes": {"A": {"cores": 2}, "B": {"cores": 2}}}
+        self.c = {"pool": 8, "reserve": 2, "mem_reserve_gb": 8.0, "lanes": {"A": {"cores": 2}, "B": {"cores": 2}}}
 
     def mem(self, free):
         return cg.admission.Mem(free, {}, 24.0)
@@ -228,6 +228,7 @@ class Cli(GuardCase):
         self.env["CPU_GUARD_FAKE_SYSCTL"] = FAKE_SYSCTL
         self.env["CPU_GUARD_FAKE_MEM_AVAIL"] = "20"
         self.cli("pool", "set", "8")
+        self.cli("pool", "set-mem-reserve", "8")
 
     def test_status_sends_the_ram_fields_and_validates(self):
         s = self.status()
@@ -268,7 +269,7 @@ class Cli(GuardCase):
         self.assertEqual(self.cli("pool", "set-mem-reserve", "4").returncode, 0)
         self.assertEqual(self.status()["mem_reserve_gb"], 4.0)
         self.assertEqual(self.cli("pool", "set-mem-reserve", "auto").returncode, 0)
-        self.assertEqual(self.status()["mem_reserve_gb"], 8.0)
+        self.assertEqual(self.status()["mem_reserve_gb"], 2.0)
         for bad in (["pool", "set-mem-reserve", "-1"], ["pool", "set-mem-reserve", "x"], ["lane", "set", "A", "--mem", "0"]):
             self.assertNotEqual(self.cli(*bad).returncode, 0, bad)
 

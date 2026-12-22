@@ -186,7 +186,7 @@ def run(args, tail):
         return execute_nested(args, tail, jobserver.parse_auth(os.environ["CPU_GUARD_JOBSERVER"]))
     linked = remote.LINK_MARK in os.environ
     try:
-        if not savior.present():
+        if not args.resume_ticket and not savior.present():
             return remote.refuse() if linked else execute_local(None, tail)
         assessment = assess_job(args, tail)
         granted = acquire_slot(args, tail, assessment)
