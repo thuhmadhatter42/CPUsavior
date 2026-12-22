@@ -63,8 +63,8 @@ def sample_job(entry, table, prev=None, now=None):
     hidden = hidden_times(unread)
     tops = [p for p in unread if table[p]["ppid"] not in unread]
     cores = None
-    if prev and hidden is not None and now > prev["t"] and set(prev.get("tops", ())) <= set(unread):
-        before = prev.get("hidden", {})
+    before = prev.get("hidden", {}) if prev else None
+    if before is not None and hidden is not None and now > prev["t"] and set(prev.get("tops", ())) <= set(unread):
         gain = cpu_ns - prev["cpu_ns"] + sum(ns - before.get(pid, 0) for pid, ns in hidden.items())
         if gain >= 0:
             cores = round(min(gain / 1e9 / (now - prev["t"]), float(os.cpu_count() or 1)), 2)

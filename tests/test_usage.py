@@ -3,6 +3,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 import helpers
 from helpers import GuardCase
@@ -126,6 +127,21 @@ class SampleJob(GuardCase):
         cg.usage.measure({"running": [run]}, time.time())
         self.assertGreater(run["cores_now"], 0.3)
         self.assertGreater(cg.proctable.ps_times([1])[1], 0)
+
+    def test_a_sample_after_a_failed_ps_time_reading_starts_a_new_baseline(self):
+        p = self.spawn(["/bin/sleep", "30"])
+        table = cg.proctable.table()
+        self.unreadable(p.pid)
+        real = cg.proctable.ps_times
+        self.addCleanup(setattr, cg.proctable, "ps_times", real)
+        cg.proctable.ps_times = mock.Mock(side_effect=OSError("no ps"))
+        failed = cg.usage.sample_job({"pids": [p.pid]}, table, now=1.0)
+        self.assertIsNone(failed["hidden"])
+        cg.proctable.ps_times = real
+        second = cg.usage.sample_job({"pids": [p.pid]}, table, prev=failed, now=2.0)
+        self.assertIsNone(second["cores_now"])
+        third = cg.usage.sample_job({"pids": [p.pid]}, table, prev=second, now=3.0)
+        self.assertEqual(third["cores_now"], 0.0)
 
     def test_no_figure_when_an_unreadable_process_ends(self):
         prev = {"cpu_ns": 0, "t": 1.0, "hidden": {"999999": 10 ** 9}, "tops": [999999]}
