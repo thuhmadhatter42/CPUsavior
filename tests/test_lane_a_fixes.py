@@ -223,7 +223,7 @@ class Cause(GuardCase):
         self.assertEqual(self.left("--rc", "137"), "killed")
 
     def test_a_killed_shell_records_killed_in_every_shell_and_frees_the_slot(self):
-        enter = "%s enter --holder $$ --lane A --cores 1" % os.path.join(ROOT, "bin", "cpu-guard")
+        enter = "%s enter --holder $$ --lane A --cores 1" % shlex.quote(os.path.join(ROOT, "bin", "cpu-guard"))
         for shell in ("/bin/sh", "/bin/bash", "/bin/zsh"):
             if not os.path.exists(shell):
                 continue
@@ -239,12 +239,13 @@ class Cause(GuardCase):
         counter = os.path.join(self.home, "leave-calls")
         wrapper = os.path.join(self.home, "slow-leave")
         with open(wrapper, "w") as f:
-            f.write('#!/bin/sh\necho call >> "%s"\nsleep 1\nexec "%s" "%s" "$@"\n' % (counter, helpers.PY, helpers.CLI))
+            f.write('#!/bin/sh\necho call >> %s\nsleep 1\nexec %s %s "$@"\n' % (shlex.quote(counter), shlex.quote(helpers.PY), shlex.quote(helpers.CLI)))
         os.chmod(wrapper, 0o755)
         for shell in ("/bin/sh", "/bin/bash", "/bin/zsh"):
             if os.path.exists(counter):
                 os.remove(counter)
-            enter = '%s %s enter --holder $$ --lane A --cores 1 | sed "s|%s|%s|g"' % (helpers.PY, helpers.CLI, helpers.CLI, wrapper)
+            enter = '%s %s enter --holder $$ --lane A --cores 1 | sed "s|%s|%s|g"' % (
+                shlex.quote(helpers.PY), shlex.quote(helpers.CLI), helpers.CLI, shlex.quote(wrapper))
             p = subprocess.Popen([shell, "-c", 'eval "$(%s)"; echo ready; read x; exit 3' % enter], env=self.env, stdin=subprocess.PIPE, preexec_fn=default_signals,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             self.procs.append(p)
@@ -263,7 +264,7 @@ class Cause(GuardCase):
             self.assertEqual(self.status()["running"], [], shell)
 
     def shell_in_line(self, shell, after):
-        enter = "%s enter --holder $$ --lane A --cores 1" % os.path.join(ROOT, "bin", "cpu-guard")
+        enter = "%s enter --holder $$ --lane A --cores 1" % shlex.quote(os.path.join(ROOT, "bin", "cpu-guard"))
         p = subprocess.Popen([shell, "-c", 'eval "$(%s)"; echo ready; read x; %s' % (enter, after)], env=self.env, stdin=subprocess.PIPE, preexec_fn=default_signals,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.procs.append(p)
@@ -331,7 +332,7 @@ class Cause(GuardCase):
             if not os.path.exists(shell):
                 continue
             h = self.holder()
-            enter = "%s enter --holder $$ --lane A --cores 1" % os.path.join(ROOT, "bin", "cpu-guard")
+            enter = "%s enter --holder $$ --lane A --cores 1" % shlex.quote(os.path.join(ROOT, "bin", "cpu-guard"))
             subprocess.run([shell, "-c", 'eval "$(%s)"; exit %d' % (enter, code)], env=self.env, capture_output=True, text=True, timeout=30, preexec_fn=default_signals)
             self.assertEqual(self.rows()[-1]["cause"], cause, shell)
 

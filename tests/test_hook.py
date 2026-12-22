@@ -730,5 +730,51 @@ class EndToEnd(DoorCase):
         self.assertIn("CPU Savior: you're in — t-2", err)
 
 
+HOOK_PY = os.path.join(ROOT, "hooks", "cpu-guard-door.py")
+PROBE = ("import atexit, json, runpy, sys\n"
+         "atexit.register(lambda: print(json.dumps(sorted(m for m in sys.modules if m.startswith('cpuguard')))))\n"
+         "sys.argv = [%r]\n"
+         "runpy.run_path(%r, run_name='__main__')\n")
+
+
+class AppCheckFirst(DoorCase):
+    def loaded(self, state, command="make -j8"):
+        self.env["CPU_GUARD_APP"] = state
+        data = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": SESSION, "cwd": self.work,
+                           "tool_input": {"command": command}})
+        r = subprocess.run([PY, "-c", PROBE % (HOOK_PY, HOOK_PY)], input=data, capture_output=True, text=True, env=self.env, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r, json.loads(r.stdout.strip().splitlines()[-1])
+
+    def test_without_the_app_the_full_cli_is_never_imported(self):
+        r, mods = self.loaded("absent")
+        self.assertIn("cpuguard.savior", mods)
+        self.assertNotIn("cpuguard.main", mods)
+        self.assertNotIn("cpuguard.cmd.run", mods)
+        self.assertEqual(r.stderr, "")
+
+    def test_with_the_app_the_gate_is_loaded_and_answers(self):
+        r, mods = self.loaded("running")
+        self.assertIn("cpuguard.main", mods)
+        self.assertIn('"permissionDecision": "deny"', r.stdout)
+
+    def test_a_failed_early_check_fails_open_with_a_logged_line(self):
+        tree = os.path.join(self.work, "tree")
+        shutil.copytree(os.path.join(ROOT, "lib"), os.path.join(tree, "lib"), ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(os.path.join(ROOT, "bin"), os.path.join(tree, "bin"))
+        shutil.copytree(os.path.join(ROOT, "hooks"), os.path.join(tree, "hooks"))
+        with open(os.path.join(tree, "lib", "cpuguard", "savior.py"), "a") as f:
+            f.write("\nimport a044_missing_module_for_the_test\n")
+        self.env["CPU_GUARD_APP"] = "running"
+        data = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": SESSION, "cwd": self.work,
+                           "tool_input": {"command": "make -j8"}})
+        r = subprocess.run([PY, os.path.join(tree, "hooks", "cpu-guard-door.py")], input=data, capture_output=True, text=True, env=self.env, timeout=60)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+        with open(os.path.join(self.home, "logs", "door-errors.log")) as f:
+            text = f.read()
+        self.assertIn("a044_missing_module_for_the_test", text)
+        self.assertIn("command passes ungated", text)
+
+
 if __name__ == "__main__":
     unittest.main()

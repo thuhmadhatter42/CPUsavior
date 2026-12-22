@@ -73,7 +73,7 @@ def refuse(message):
     sys.exit(1)
 
 
-def attach():
+def attach(lite=False):
     package_dir, release = locate()
     if release and not complete(package_dir):
         raise LookupError("no complete release in %s (named %s); nothing was imported" % (os.path.dirname(package_dir), release))
@@ -81,15 +81,24 @@ def attach():
     if not os.path.isfile(init):
         raise ImportError("the cpuguard package is not at %s (release %s)" % (package_dir, release or "repo layout"))
     spec = importlib.util.spec_from_file_location("cpuguard", init, submodule_search_locations=[package_dir])
-    package = importlib.util.module_from_spec(spec)
-    sys.modules["cpuguard"] = package
+    if getattr(sys.modules.get("cpuguard"), "__file__", None) != init:
+        package = importlib.util.module_from_spec(spec)
+        sys.modules["cpuguard"] = package
+        try:
+            spec.loader.exec_module(package)
+        except SyntaxError as e:
+            raise ImportError("syntax error in %s line %s: %s" % (e.filename or package_dir, e.lineno, e.msg))
     try:
-        spec.loader.exec_module(package)
-        from cpuguard import home, main
+        if lite:
+            from cpuguard import home, savior
+            target = savior
+        else:
+            from cpuguard import home, main
+            target = main
     except SyntaxError as e:
         raise ImportError("syntax error in %s line %s: %s" % (e.filename or package_dir, e.lineno, e.msg))
     home.set_entry(__file__, __version__, locate)
-    return main
+    return target
 
 
 if __name__ == "__main__":

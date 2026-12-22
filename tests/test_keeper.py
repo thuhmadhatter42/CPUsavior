@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import signal
 import subprocess
 import time
@@ -193,7 +194,7 @@ class Sampling(KeeperCase):
 class NeverASignal(KeeperCase):
     def test_no_job_ever_gets_a_signal_from_the_guard_or_its_keeper(self):
         marks = os.path.join(self.work, "marks")
-        script = self.write("job", '#!/bin/sh\ntrap \'echo "SIGNAL $1" >> "%s"\' TERM INT HUP USR1 USR2 STOP\nsleep 1.5\necho end >> "%s"\n' % (marks, marks), 0o755)
+        script = self.write("job", '#!/bin/sh\ntrap \'echo "SIGNAL $1" >> \'%s TERM INT HUP USR1 USR2 STOP\nsleep 1.5\necho end >> %s\n' % (shlex.quote(marks), shlex.quote(marks)), 0o755)
         r = self.cli("run", "--lane", "K", "--cores", "2", "--", script)
         self.assertEqual(r.returncode, 0, r.stderr)
         with open(marks) as f:

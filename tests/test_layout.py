@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import time
@@ -44,7 +45,7 @@ class Layout(GuardCase):
         os.makedirs(self.trash)
         fake = os.path.join(self.work, "fake-trash")
         with open(fake, "w") as f:
-            f.write('#!/bin/sh\nfor p in "$@"; do mv "$p" "%s/$(basename "$p").$$"; done\n' % self.trash)
+            f.write('#!/bin/sh\nfor p in "$@"; do mv "$p" %s/"$(basename "$p")".$$; done\n' % shlex.quote(self.trash))
         os.chmod(fake, 0o755)
         self.install_env = dict(self.env, CPU_GUARD_CLAUDE_DIR=self.claude, CPU_GUARD_TRASH=fake, HOME=self.work)
         self.env["CPU_GUARD_FAKE_CPU"] = "90,5,5"

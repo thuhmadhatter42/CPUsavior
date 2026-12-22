@@ -2,6 +2,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -13,7 +14,8 @@ proctable = cg.proctable
 knobs = cg.knobs
 errors = cg.errors
 
-APP_REL = os.path.join("CPU Savior.app", "Contents", "MacOS", "CPU Savior")
+STAND_IN = os.path.join("stand-in", "app-probe")
+STAND_IN_SUFFIX = "/" + STAND_IN
 ABSENT = {"CPU_GUARD_APP": "absent"}
 
 
@@ -27,20 +29,21 @@ class Detection(unittest.TestCase):
         self.assertFalse(savior.is_app_path("CPU Savior"))
         self.assertFalse(savior.is_app_path(None))
 
-    def test_a_process_running_from_the_app_path_is_seen_by_libproc(self):
-        d = os.path.realpath(tempfile.mkdtemp(prefix="savior-app-"))
+    def test_a_process_running_from_the_stand_in_path_is_seen_by_libproc(self):
+        d = os.path.realpath(tempfile.mkdtemp(prefix="savior-probe-"))
         self.addCleanup(shutil.rmtree, d, True)
-        exe = os.path.join(d, APP_REL)
+        exe = os.path.join(d, STAND_IN)
         os.makedirs(os.path.dirname(exe))
         shutil.copyfile("/bin/sleep", exe)
         os.chmod(exe, 0o755)
         subprocess.run(["codesign", "--force", "--sign", "-", exe], capture_output=True, check=True, timeout=60)
         p = subprocess.Popen([exe, "30"])
         self.addCleanup(lambda: (p.kill(), p.wait()))
-        self.assertIn(p.pid, proctable.all_pids())
-        self.assertEqual(proctable.exe_path(p.pid), exe)
-        self.assertTrue(savior.is_app_path(proctable.exe_path(p.pid)))
-        self.assertTrue(savior.scan())
+        with mock.patch.object(savior, "APP_SUFFIX", STAND_IN_SUFFIX):
+            self.assertIn(p.pid, proctable.all_pids())
+            self.assertEqual(proctable.exe_path(p.pid), exe)
+            self.assertTrue(savior.is_app_path(proctable.exe_path(p.pid)))
+            self.assertTrue(savior.scan())
 
     def test_the_knob_reads_running_absent_and_file(self):
         with mock.patch.dict(os.environ, {"CPU_GUARD_APP": ""}):
@@ -156,6 +159,102 @@ class BrokenKnob(GuardCase):
         self.assertEqual((r.returncode, r.stdout.strip()), (3, "ran"))
         self.assertIn("treating the app as absent", self.log_text())
         self.assertIn("CPU_GUARD_APP='maybe'", self.log_text())
+
+
+class FailedCheckLogsOnce(GuardCase):
+    def test_a_bad_knob_logs_one_line_per_change_across_many_jobs(self):
+        self.env["CPU_GUARD_APP"] = "maybe"
+        for _ in range(5):
+            r = self.cli("run", "--lane", "R", "--", "sh", "-c", "echo ran")
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, "ran"))
+        self.assertEqual(self.log_text().count("treating the app as absent"), 1)
+        self.env["CPU_GUARD_APP"] = "running"
+        self.assertEqual(self.cli("run", "--lane", "R", "--", "true").returncode, 0)
+        self.env["CPU_GUARD_APP"] = "maybe"
+        for _ in range(3):
+            self.assertEqual(self.cli("run", "--lane", "R", "--", "true").returncode, 0)
+        self.assertEqual(self.log_text().count("treating the app as absent"), 2)
+        self.assertEqual(self.log_text().count("CPU_GUARD_APP='maybe'"), 2)
+
+
+class ManyJobsAtOnce(GuardCase):
+    def run_ten(self):
+        procs = [self.popen_cli("run", "--lane", "R%d" % i, "--", "true") for i in range(10)]
+        for p in procs:
+            out, err = p.communicate(timeout=120)
+            self.assertEqual(p.returncode, 0, err)
+
+    def test_ten_jobs_at_the_change_log_one_gone_and_one_back(self):
+        flag = os.path.join(self.work, "app-flag")
+        open(flag, "w").close()
+        self.env["CPU_GUARD_APP"] = "file:" + flag
+        self.assertEqual(self.cli("run", "--lane", "R", "--", "true").returncode, 0)
+        os.remove(flag)
+        self.run_ten()
+        self.assertEqual(self.log_text().count("CPU Savior app is gone"), 1)
+        backs = self.log_text().count("CPU Savior app is back")
+        open(flag, "w").close()
+        self.run_ten()
+        log = self.log_text()
+        self.assertEqual(log.count("CPU Savior app is gone"), 1)
+        self.assertEqual(log.count("CPU Savior app is back") - backs, 1)
+
+
+class UnreadablePid(unittest.TestCase):
+    def setUp(self):
+        self.d = os.path.realpath(tempfile.mkdtemp(prefix="savior-gone-"))
+        self.addCleanup(shutil.rmtree, self.d, True)
+        patch = mock.patch.object(savior, "APP_SUFFIX", STAND_IN_SUFFIX)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def start(self, exe):
+        os.makedirs(os.path.dirname(exe), exist_ok=True)
+        shutil.copyfile("/bin/sleep", exe)
+        os.chmod(exe, 0o755)
+        subprocess.run(["codesign", "--force", "--sign", "-", exe], capture_output=True, check=True, timeout=60)
+        p = subprocess.Popen([exe, "30"])
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        return p
+
+    def deleted_process(self, name):
+        exe = os.path.join(self.d, name, "sleep")
+        p = self.start(exe)
+        time.sleep(0.5)
+        os.remove(exe)
+        time.sleep(0.2)
+        return p
+
+    def test_a_pid_whose_executable_was_deleted_is_skipped_and_the_scan_goes_on(self):
+        first = self.deleted_process("one")
+        app = self.start(os.path.join(self.d, STAND_IN))
+        last = self.deleted_process("two")
+        with self.assertRaises(errors.GuardError):
+            proctable.exe_path(first.pid)
+        with mock.patch.object(proctable, "all_pids", return_value=[first.pid, app.pid, last.pid]):
+            self.assertTrue(savior.scan())
+        with mock.patch.object(proctable, "all_pids", return_value=[first.pid, last.pid]):
+            self.assertFalse(savior.scan())
+        with mock.patch.object(proctable, "all_pids", return_value=[last.pid, app.pid]):
+            self.assertTrue(savior.scan())
+
+    def test_a_pid_whose_path_cannot_be_read_for_any_reason_is_skipped(self):
+        app = self.start(os.path.join(self.d, STAND_IN))
+        real = proctable.exe_path
+
+        def broken(pid):
+            if pid == 4242:
+                raise errors.GuardError("the path of pid 4242 could not be read: returned 0, Operation not permitted")
+            return real(pid)
+
+        with mock.patch.object(proctable, "all_pids", return_value=[4242, app.pid]), \
+                mock.patch.object(proctable, "exe_path", side_effect=broken):
+            self.assertTrue(savior.scan())
+
+    def test_a_process_list_that_cannot_be_read_is_a_failed_check(self):
+        with mock.patch.object(proctable, "all_pids", side_effect=errors.GuardError("the process list could not be read")):
+            with self.assertRaises(errors.GuardError):
+                savior.scan()
 
 
 if __name__ == "__main__":

@@ -15,9 +15,16 @@ def is_app_path(path):
     return path is not None and path.endswith(APP_SUFFIX)
 
 
+def path_or_none(pid):
+    try:
+        return proctable.exe_path(pid)
+    except errors.GuardError:
+        return None
+
+
 def scan():
     for pid in proctable.all_pids():
-        if is_app_path(proctable.exe_path(pid)):
+        if is_app_path(path_or_none(pid)):
             return True
     return False
 
@@ -36,40 +43,47 @@ def reading():
 def seen():
     try:
         with open(home.path_of(SEEN_FILE)) as f:
-            return json.load(f)["present"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
+            state = json.load(f)
+        return {"present": state["present"], "failed": state.get("failed")}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {"present": None, "failed": None}
 
 
-def record(value):
-    if seen() == value:
+def record(value, failure=None):
+    state = {"present": value, "failed": failure}
+    if seen() == state:
         return
     try:
         with store.locked(timeout=3.0):
-            if seen() == value:
+            prior = seen()
+            if prior == state:
                 return
-            store.atomic_write(home.path_of(SEEN_FILE), {"present": value, "since": say.now_iso()})
+            store.atomic_write(home.path_of(SEEN_FILE), dict(state, since=say.now_iso()))
     except Exception as e:
         log.error("could not record the CPU Savior app state: %s: %s" % (type(e).__name__, e))
         return
-    if value:
-        log.info("CPU Savior app is back: the door gates jobs again")
-    else:
-        log.info("CPU Savior app is gone: the door passes every job straight through")
+    if failure is not None and failure != prior["failed"]:
+        log.error(failure)
+    if prior["present"] != value:
+        if value:
+            log.info("CPU Savior app is back: the door gates jobs again")
+        else:
+            log.info("CPU Savior app is gone: the door passes every job straight through")
 
 
 def present():
     now = time.monotonic()
     if _CACHE and now - _CACHE["at"] < CACHE_S:
         return _CACHE["value"]
+    failure = None
     try:
         value = reading()
     except errors.GuardError as e:
-        log.error("CPU Savior app check failed, treating the app as absent: %s" % e)
+        failure = "CPU Savior app check failed, treating the app as absent: %s" % e
         value = False
     _CACHE.clear()
     _CACHE.update(at=now, value=value)
-    record(value)
+    record(value, failure)
     return value
 
 

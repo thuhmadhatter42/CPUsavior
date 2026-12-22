@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -34,7 +35,7 @@ class Install(GuardCase):
         os.makedirs(self.trash)
         fake = os.path.join(self.work, "fake-trash")
         with open(fake, "w") as f:
-            f.write('#!/bin/sh\nfor p in "$@"; do mv "$p" "%s/$(basename "$p").$$"; done\n' % self.trash)
+            f.write('#!/bin/sh\nfor p in "$@"; do mv "$p" %s/"$(basename "$p")".$$; done\n' % shlex.quote(self.trash))
         os.chmod(fake, 0o755)
         self.e = dict(self.env)
         self.e.update({"CPU_GUARD_CLAUDE_DIR": self.claude, "CPU_GUARD_TRASH": fake, "HOME": self.work})

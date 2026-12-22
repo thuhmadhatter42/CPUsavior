@@ -613,8 +613,12 @@ def cli_path():
     return None
 
 
-def cli_module():
-    if not _CLI:
+_ENTRY = []
+_SAVIOR = []
+
+
+def entry_module():
+    if not _ENTRY:
         path = cli_path()
         if path is None:
             raise RuntimeError("cpu-guard CLI not found beside the hook (looked for %s)" % ", ".join(CLI_LAYOUTS))
@@ -622,7 +626,19 @@ def cli_module():
         spec = importlib.util.spec_from_loader("cpu_guard_cli", loader)
         entry = importlib.util.module_from_spec(spec)
         loader.exec_module(entry)
-        _CLI.append(entry.attach())
+        _ENTRY.append(entry)
+    return _ENTRY[0]
+
+
+def savior_module():
+    if not _SAVIOR:
+        _SAVIOR.append(entry_module().attach(lite=True))
+    return _SAVIOR[0]
+
+
+def cli_module():
+    if not _CLI:
+        _CLI.append(entry_module().attach())
     return _CLI[0]
 
 
@@ -705,9 +721,9 @@ def run():
         return None
 
     try:
-        cli = cli_module()
-        if not cli.savior.present():
+        if not savior_module().present():
             return None
+        cli = cli_module()
 
         session_cwd = data.get("cwd") or os.getcwd()
         si, hit, env = hits[0]

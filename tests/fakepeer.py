@@ -1,4 +1,5 @@
 import os
+import shlex
 import subprocess
 
 import helpers
@@ -88,7 +89,8 @@ def build_peer(root, peer_env):
     guard_home = os.path.join(root, "peer-guard-home")
     exports = "".join("export %s=%s\n" % (k, v) for k, v in sorted(peer_env.items()))
     write_exec(os.path.join(rhome, ".claude", "scripts", "cpu-guard"),
-               "#!/bin/sh\nexport CPU_GUARD_HOME=%s\nexport CPU_GUARD_POLL=0.2\n%sexec %s %s \"$@\"\n" % (guard_home, exports, helpers.PY, helpers.CLI))
+               "#!/bin/sh\nexport CPU_GUARD_HOME=%s\nexport CPU_GUARD_POLL=0.2\n%sexec %s %s \"$@\"\n" % (
+                   shlex.quote(guard_home), exports, shlex.quote(helpers.PY), shlex.quote(helpers.CLI)))
     return {"CPU_GUARD_SSH": os.path.join(root, "fake-ssh"), "CPU_GUARD_RSYNC": os.path.join(root, "fake-rsync"), "FAKE_REMOTE_HOME": rhome}, rhome, guard_home
 
 

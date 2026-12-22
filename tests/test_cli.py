@@ -98,7 +98,7 @@ class Surface(GuardCase):
         probe = ("import json, os, sys; before = set(os.environ); sys.path.insert(0, %r); import helpers; "
                  "print(json.dumps([sorted(before), sorted(os.environ)]))" % os.path.join(ROOT, "tests"))
         script = 'out="$(%s %s enter --lane S --holder $$)" && printf "%%s\\n" "$out" | head -1 && eval "$out" && %s -c %s' % (
-            PY, CLI, PY, shlex.quote(probe))
+            shlex.quote(PY), shlex.quote(CLI), shlex.quote(PY), shlex.quote(probe))
         r = subprocess.run(["/bin/sh", "-c", script], env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         first, last = r.stdout.splitlines()[0], r.stdout.splitlines()[-1]
@@ -177,13 +177,14 @@ class EnterLeave(GuardCase):
         for shell in ("sh", "bash", "zsh"):
             if not shutil.which(shell):
                 continue
-            script = 'eval "$(%s %s enter --lane S)" && %s %s status --json && echo shell=$$' % (PY, CLI, PY, CLI)
+            script = 'eval "$(%s %s enter --lane S)" && %s %s status --json && echo shell=$$' % (
+                shlex.quote(PY), shlex.quote(CLI), shlex.quote(PY), shlex.quote(CLI))
             r = subprocess.run([shell, "-c", script], capture_output=True, text=True, env=self.env, timeout=60)
             self.assertEqual(r.returncode, 0, (shell, r.stderr))
             inner = json.loads(r.stdout.splitlines()[0])
             shell_pid = int(r.stdout.splitlines()[1].split("=")[1])
             self.assertEqual(inner["running"][0]["pids"], [shell_pid], "%s: holder should be the shell itself" % shell)
-            env_ok = subprocess.run([shell, "-c", 'eval "$(%s %s enter --lane S)" && echo "$MAKEFLAGS $CPU_GUARD_JOBS $JOBS"' % (PY, CLI)],
+            env_ok = subprocess.run([shell, "-c", 'eval "$(%s %s enter --lane S)" && echo "$MAKEFLAGS $CPU_GUARD_JOBS $JOBS"' % (shlex.quote(PY), shlex.quote(CLI))],
                                     capture_output=True, text=True, env=self.env, timeout=60)
             self.assertRegex(env_ok.stdout.strip(), r"^-j4 --jobserver-auth=fifo:\S+\.fifo 4 4$", shell)
             self.assertEqual(self.status()["running"], [], "%s: the EXIT trap should have released" % shell)
