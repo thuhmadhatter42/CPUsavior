@@ -620,6 +620,18 @@ class CopyBack(PeerCase):
         self.assertRegex(self.log_text(), r"ERROR remote: t-\d+: copy-back refused .*r\.txt")
         self.assertTrue(os.path.islink(os.path.join(self.kept(), "r.txt")))
 
+    def test_a_jobs_own_exit_75_runs_once_even_when_the_repo_holds_an_old_mark(self):
+        self.write_repo(".cpu-savior.refused", "app\n")
+        subprocess.run(["/usr/bin/git", "-C", self.repo, "add", "-A"], check=True)
+        ran = os.path.join(self.rhome, "ran")
+        fakepeer.write_exec(os.path.join(self.rhome, "fakebin", "cargo"), "#!/bin/sh\necho x >> '%s'\nexit 75\n" % ran)
+        self.hog()
+        r = self.cli("run", "--cores", "1", "--lane", "repo", "--", "cargo", "test", cwd=self.repo)
+        self.assertEqual(r.returncode, 75, r.stderr)
+        self.assertEqual(open(ran).read(), "x\n")
+        self.assertNotIn("running locally", self.log_text())
+        self.assertNotIn("ERROR", self.log_text())
+
     def test_a_failed_copy_back_keeps_the_jobs_own_exit_code(self):
         r = self.job_that("echo x > r.txt; exit 3\n", ["r.txt"], "touch \"$HOME/rsync-fails\"\n")
         self.assertEqual(r.returncode, 3, r.stderr)

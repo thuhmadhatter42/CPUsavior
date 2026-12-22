@@ -73,7 +73,7 @@ class Journey:
         self.not_started = False
         self.no_folder = None
         self.refused = None
-        self.refusal = home_path(self.tmp + "/" + REFUSED_FILE)
+        self.refusal = home_path("%s/%s.%s" % (self.tmp, REFUSED_FILE, transport.new_nonce()))
         self.remote_pid = None
         self.pidfile = home_path(self.tmp + "/" + PIDFILE)
         self.transfer_s = 0.0
@@ -144,8 +144,8 @@ class Journey:
     def why_refused(self, rc):
         if rc != REFUSED_RC:
             return None
-        answered, text = transport.ssh_capture(self.host, "cat %s" % self.refusal)
-        if answered != 0:
+        answered, text = transport.ssh_capture(self.host, "[ ! -e %s ] || cat %s" % (self.refusal, self.refusal))
+        if answered != 0 or not text.strip():
             return None
         return REFUSALS.get(text.strip(), REFUSALS["app"]) % self.name
 
