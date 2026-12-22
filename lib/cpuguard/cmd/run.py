@@ -5,7 +5,7 @@ import signal
 import subprocess
 import sys
 
-from cpuguard import errors, grants, home, jobserver, keeper, lanes, log, offload, remote, slots, store
+from cpuguard import errors, grants, home, jobserver, keeper, lanes, log, offload, remote, savior, slots, store
 from cpuguard.cmd import jobargs, leave
 
 
@@ -180,6 +180,8 @@ def run(args, tail):
     if os.environ.get("CPU_GUARD_HELD") == "1" and os.environ.get("CPU_GUARD_JOBSERVER"):
         return execute_nested(args, tail, jobserver.parse_auth(os.environ["CPU_GUARD_JOBSERVER"]))
     try:
+        if not savior.present():
+            return execute_local(None, tail)
         assessment = assess_job(args, tail)
         granted = acquire_slot(args, tail, assessment)
     except errors.Interrupted as e:

@@ -706,6 +706,8 @@ def run():
 
     try:
         cli = cli_module()
+        if not cli.savior.present():
+            return None
 
         session_cwd = data.get("cwd") or os.getcwd()
         si, hit, env = hits[0]

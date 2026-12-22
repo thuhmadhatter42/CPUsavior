@@ -67,6 +67,10 @@ class DoorCase(GuardCase):
 
 
 class Fixtures(DoorCase):
+    def test_no_app_passes_heavy_commands_silently(self):
+        for cmd in ("make", "swift build", "xcodebuild -scheme X build"):
+            self.passes(cmd, env={"CPU_GUARD_APP": "absent"})
+
     def test_pass_throughs(self):
         for cmd in ('xcodebuild -list', 'xcodebuild -version', 'xcodebuild -showBuildSettings -scheme X',
                     'echo "make sure"', "echo 'xcodebuild build'", 'git commit -m "run make"',

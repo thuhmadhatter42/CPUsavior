@@ -25,6 +25,8 @@ def run(args, tail):
         lane = lanes.resolve_lane(args.lane)
         holder = args.holder or (0 if args.resume_ticket else proctable.default_holder())
         granted = slots.acquire(lane, args.who or "", args.label or "", holder, args.cores, args.resume_ticket, args.mem, args.kind)
+        if granted is None:
+            return 0
         exports = "export CPU_GUARD_TICKET=%s " % granted["ticket"] + " ".join("%s=%s" % (k, shlex.quote(v)) for k, v in slots.caps_env(granted["cores"], keeper.fifo_of(granted)))
         prefix = ""
         if os.environ.get("CPU_GUARD_HOME"):

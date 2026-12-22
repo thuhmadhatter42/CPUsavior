@@ -3,7 +3,7 @@ import shlex
 import signal
 import time
 
-from cpuguard import admission, errors, history, home, keeper, knobs, lanes, log, machine, offload, reload, say, slotfiles, store, sweep, usage, wake
+from cpuguard import admission, errors, history, home, keeper, knobs, lanes, log, machine, offload, reload, savior, say, slotfiles, store, sweep, usage, wake
 
 
 reap = sweep.reap
@@ -30,6 +30,10 @@ def running_entry(ticket, seq, lane, who, label, cores, pids, waited, adopted=Fa
 
 def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, kind=None, assessment=None):
     label = lanes.clean_label(label)
+    if not savior.present():
+        if resume:
+            drop_ticket(resume, note=False)
+        return None
     poll = float(os.environ.get("CPU_GUARD_POLL", "2"))
     t0 = time.time()
     me = os.getpid()
@@ -71,6 +75,9 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
     watch = wake.DirWatch(slotfiles.directory())
     try:
         while granted is None:
+            if not savior.present():
+                drop_ticket(ticket, note=False)
+                return None
             now_stamp = reload.code_stamp()
             if now_stamp != stamp:
                 if now_stamp == seen and reload.reexec(ticket, now_stamp):
@@ -145,7 +152,7 @@ def patch_remote(ticket, **fields):
         store.atomic_write(home.path_of("state.json"), state)
 
 
-def drop_ticket(ticket, cause="exited"):
+def drop_ticket(ticket, cause="exited", note=True):
     try:
         with store.locked(timeout=3.0):
             state = store.load_state()
@@ -163,7 +170,8 @@ def drop_ticket(ticket, cause="exited"):
                 if not r.get("adopted") and not r.get("remote"):
                     history.record(r, time.time(), cause, machine.host_name())
             for q in was_waiting:
-                log.info("left line %s lane=%s (never ran)" % (ticket, q["lane"]))
+                if note:
+                    log.info("left line %s lane=%s (never ran)" % (ticket, q["lane"]))
             return True
     except Exception as e:
         log.error("release %s failed: %s" % (ticket, e))

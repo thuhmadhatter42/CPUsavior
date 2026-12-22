@@ -39,6 +39,20 @@ def env_number(name, default):
         raise errors.GuardError("%s=%r is not a number" % (name, raw))
 
 
+APP_MODES = ("running", "absent")
+
+
+def app_mode():
+    raw = os.environ.get("CPU_GUARD_APP", "").strip()
+    if raw == "":
+        return "detect", None
+    if raw in APP_MODES:
+        return raw, None
+    if raw.startswith("file:") and len(raw) > len("file:"):
+        return "file", raw[len("file:"):]
+    raise errors.GuardError("CPU_GUARD_APP=%r is not running, absent or file:<path>" % raw)
+
+
 def offload_after_s():
     return env_number("CPU_GUARD_OFFLOAD_AFTER", OFFLOAD_AFTER_S)
 

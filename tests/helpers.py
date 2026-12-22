@@ -118,6 +118,7 @@ def without_slot(env):
 
 for _k in set(os.environ) - set(without_slot(os.environ)):
     del os.environ[_k]
+os.environ["CPU_GUARD_APP"] = "running"
 
 
 def validate(inst, schema, path="$"):
@@ -160,6 +161,7 @@ class GuardCase(unittest.TestCase):
         self.env = without_slot(os.environ)
         self.env["CPU_GUARD_HOME"] = self.home
         self.env["CPU_GUARD_POLL"] = self.poll
+        self.env["CPU_GUARD_APP"] = "running"
         self.env["CPU_GUARD_FAKE_LOAD"] = "0"
         self.env["CPU_GUARD_FAKE_CPU"] = "0,0,100"
         self.env["CPU_GUARD_FAKE_MEMORY"] = "1"

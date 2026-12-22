@@ -15,7 +15,7 @@ LIBPROC = "/usr/lib/libproc.dylib"
 PROC_PIDT_SHORTBSDINFO, SHORTBSDINFO_WORDS, SZOMB = 13, 16, 5
 RUSAGE_INFO_V2, RUSAGE_WORDS = 2, 64
 RU_USER_TIME, RU_SYSTEM_TIME, RU_FOOTPRINT = 2, 3, 9
-PID_MAX = 99999
+PROC_PIDPATHINFO_MAXSIZE = 4096
 PROC_PIDTBSDINFO, BSDINFO_SIZE = 3, 136
 BSDINFO_COMM, BSDINFO_COMM_LEN, BSDINFO_START = 48, 16, 120
 _LIBPROC = []
@@ -33,6 +33,8 @@ def libproc():
         lib.proc_listallpids.restype = ctypes.c_int
         lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
         lib.proc_pid_rusage.restype = ctypes.c_int
+        lib.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+        lib.proc_pidpath.restype = ctypes.c_int
         _LIBPROC.append(lib)
     return _LIBPROC[0]
 
@@ -54,18 +56,37 @@ def live_pids(pids):
     return alive
 
 
+def all_pids():
+    lib = libproc()
+    capacity = 4096
+    while True:
+        pids = (ctypes.c_int * capacity)()
+        ctypes.set_errno(0)
+        n = lib.proc_listallpids(pids, ctypes.sizeof(pids))
+        if n <= 0:
+            raise errors.GuardError("the process list could not be read: returned %d, %s" % (n, os.strerror(ctypes.get_errno())))
+        if n < capacity:
+            return [pid for pid in pids[:n] if pid > 0]
+        capacity *= 2
+
+
+def exe_path(pid):
+    lib = libproc()
+    buf = ctypes.create_string_buffer(PROC_PIDPATHINFO_MAXSIZE)
+    ctypes.set_errno(0)
+    n = lib.proc_pidpath(pid, buf, PROC_PIDPATHINFO_MAXSIZE)
+    if n > 0:
+        return buf.value.decode("utf-8", "replace")
+    err = ctypes.get_errno()
+    if err in (errno.ESRCH, errno.EPERM):
+        return None
+    raise errors.GuardError("the path of pid %d could not be read: returned %d, %s" % (pid, n, os.strerror(err)))
+
+
 def table():
     lib = libproc()
-    capacity = PID_MAX + 4096
-    pids = (ctypes.c_int * capacity)()
-    ctypes.set_errno(0)
-    n = lib.proc_listallpids(pids, ctypes.sizeof(pids))
-    if n <= 0:
-        raise errors.GuardError("the process list could not be read: returned %d, %s" % (n, os.strerror(ctypes.get_errno())))
     rows = {}
-    for pid in pids[:n]:
-        if pid <= 0:
-            continue
+    for pid in all_pids():
         buf = (ctypes.c_uint32 * SHORTBSDINFO_WORDS)()
         got = lib.proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, buf, ctypes.sizeof(buf))
         if got == ctypes.sizeof(buf) and buf[3] != SZOMB:
