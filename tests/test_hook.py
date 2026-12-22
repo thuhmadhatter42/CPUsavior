@@ -32,7 +32,7 @@ def cutoffs(log):
 
 
 def capped(n):
-    granted = "${CPU_GUARD_JOBS:-%d}" % n
+    granted = "${CPU_GUARD_JOBS:-%d}" % min(n, 4)
     return '"$((%s<%d?%s:%d))"' % (granted, n, granted, n)
 
 
@@ -403,6 +403,25 @@ class Fixtures(DoorCase):
                           ("make && mkdir -p $(dirname a/b)", "make && mkdir -p $(dirname a/b)")):
             line, _ = self.gated(cmd)
             self.assertTrue(line.endswith("; esac && " + want), (cmd, line))
+
+    def test_with_nothing_from_enter_a_count_is_the_smaller_of_typed_and_the_lane(self):
+        self.write("show", '#!/bin/sh\necho "$*"\n', 0o755)
+        for tool in ("make", "ninja", "ctest", "go"):
+            os.symlink("show", os.path.join(self.work, tool))
+        env = dict(self.env)
+        env.pop("CPU_GUARD_JOBS", None)
+        env["PATH"] = self.work + os.pathsep + env["PATH"]
+        for cmd, want in (("make -j64", "-j4"), ("make -j2", "-j2"), ("ninja -j0", "-j4"), ("ctest -j0", "-j4"),
+                          ("make --jobs", "--jobs 4"), ("echo a | xargs -P 64 -n 1 make", "a"),
+                          ("go build -p 64", "build -p 4")):
+            line, _ = self.gated(cmd)
+            tail = line.split("; esac && ", 1)[1]
+            self.assertNotIn(":-64", tail, cmd)
+            for shell in ("sh", "bash", "zsh"):
+                if not shutil.which(shell):
+                    continue
+                r = subprocess.run([shell, "-c", tail], capture_output=True, text=True, env=env, cwd=self.work, timeout=60)
+                self.assertEqual((r.returncode, r.stdout.strip()), (0, want), (cmd, shell, r.stderr))
 
     def test_env_i_is_handed_the_caps_like_sudo(self):
         line, _ = self.gated("env -i sh -c 'make -j64'")
@@ -1012,10 +1031,10 @@ echo
 
 
 class RewrittenLineKeepsItsOwnLimit(DoorCase):
-    CASES = (("make -j8", "make|-j8"), ("make -j", "make|-j|3"), ("make -j 5 all", "make|-j|5|all"), ("ninja", "ninja|-j|3"),
+    CASES = (("make -j8", "make|-j3"), ("make -j", "make|-j|3"), ("make -j 5 all", "make|-j|3|all"), ("ninja", "ninja|-j|3"),
              ("swift build", "swift|build|-j|3"), ("xcodebuild -scheme X", "xcodebuild|-jobs|3|-scheme|X"),
-             ("cargo build -j 7", "cargo|build|-j|7"), ("cargo build --jobs=6", "cargo|build|--jobs=6"),
-             ("make -j$(sysctl -n hw.ncpu)", "make|-j3"), ("sudo make -j8", "make|-j8"), ("sudo ninja", "ninja|-j3"),
+             ("cargo build -j 7", "cargo|build|-j|3"), ("cargo build --jobs=6", "cargo|build|--jobs=3"),
+             ("make -j$(sysctl -n hw.ncpu)", "make|-j3"), ("sudo make -j8", "make|-j3"), ("sudo ninja", "ninja|-j3"),
              ("echo a a a a | xargs -n 1 -P4 make -j4", "make|-j1|a\nmake|-j1|a\nmake|-j1|a\nmake|-j1|a"),
              ("echo a | xargs -P0 make", "make|a"), ("echo a | xargs -P0 make -j8", "make|-j1|a"))
 

@@ -135,7 +135,7 @@ class DoorRules(test_hook.DoorCase):
     def test_built_ins_still_win_and_still_cap(self):
         self.add("--comm", "ffmpeg")
         line, _ = self.gated("make -j32 all")
-        self.assertIn('-j"$((${CPU_GUARD_JOBS:-32}<32?${CPU_GUARD_JOBS:-32}:32))"', line)
+        self.assertIn('-j"$((${CPU_GUARD_JOBS:-4}<32?${CPU_GUARD_JOBS:-4}:32))"', line)
 
     def test_corrupt_rule_entries_are_skipped_logged_and_the_good_ones_still_gate(self):
         self.write_config(json.dumps({"version": 1, "pool": None, "lanes": {}, "rules": [

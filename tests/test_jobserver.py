@@ -492,7 +492,7 @@ class TheDoorEdits(DoorCase):
         line, _ = self.gated("ninja all", path=self.fake_ninja("1.13.0"))
         self.assertTrue(line.endswith("ninja all"), line)
         line, _ = self.gated("ninja -j8 all", path=self.fake_ninja("1.13.0"))
-        self.assertTrue(line.endswith('ninja -j"$((${CPU_GUARD_JOBS:-8}<8?${CPU_GUARD_JOBS:-8}:8))" all'), line)
+        self.assertTrue(line.endswith('ninja -j"$((${CPU_GUARD_JOBS:-4}<8?${CPU_GUARD_JOBS:-4}:8))" all'), line)
         line, _ = self.gated("swift test")
         self.assertTrue(line.endswith('swift test -j "${CPU_GUARD_JOBS:-4}"'), line)
         line, _ = self.gated("xcodebuild -scheme X")

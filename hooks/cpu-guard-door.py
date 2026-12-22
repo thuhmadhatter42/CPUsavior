@@ -689,7 +689,11 @@ def jobs_text(written, lane_cores):
     if not (written and written.isdigit() and int(written)):
         return '"${CPU_GUARD_JOBS:-%s}"' % lane_cores
     n = int(written)
-    return written if n == 1 else at_most("${CPU_GUARD_JOBS:-%d}" % n, n)
+    return written if n == 1 else at_most(granted_or(n, lane_cores), n)
+
+
+def granted_or(n, lane_cores):
+    return "${CPU_GUARD_JOBS:-%d}" % min(n, int(lane_cores))
 
 
 def at_most(granted, n):
@@ -820,7 +824,7 @@ def fan_out(seg, wraps, lane_cores):
     if n == 0:
         procs, each = jobs_text(None, lane_cores), "1"
     else:
-        granted = "${CPU_GUARD_JOBS:-%d}" % n
+        granted = granted_or(n, lane_cores)
         fewer = "%s<%d?%s:%d" % (granted, n, granted, n)
         procs, each = '"$((%s))"' % fewer, '"$((%s/(%s)))"' % (granted, fewer)
     return each, [(start, stop, prefix + procs)], utility
