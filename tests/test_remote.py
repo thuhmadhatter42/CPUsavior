@@ -132,7 +132,7 @@ class RouteAndRun(PeerCase):
         self.assertFalse(os.path.exists(os.path.join(self.repo, "out", "report.txt")))
 
     def test_a_return_path_outside_the_repo_is_refused(self):
-        for bad in ("/etc/passwd", "../x", "a b"):
+        for bad in ("/etc/passwd", "../x", "a b", ".*", ".?", "out/.*", "out/.[.]/x"):
             r = self.job("--return", bad)
             self.assertEqual(r.returncode, 2, bad)
 
@@ -256,13 +256,13 @@ class CleanupQueue(helpers.GuardCase):
         real = cg.cleanup.trash_folder
 
         def trash_while_a_job_queues(host, peer, tmp):
+            with cg.store.locked(timeout=0, name=cg.cleanup.LOCK):
+                pass
             cg.cleanup.add("sofia", "Downloads/b temp/y", 0)
             return True
         cg.cleanup.trash_folder = trash_while_a_job_queues
         self.addCleanup(setattr, cg.cleanup, "trash_folder", real)
-        started = time.time()
         self.assertEqual(cg.cleanup.retry("sofia", "h"), 1)
-        self.assertLess(time.time() - started, 5)
         self.assertEqual([i["tmp"] for i in cg.cleanup.read("sofia")], ["Downloads/b temp/y"])
 
     def test_an_item_over_24_hours_is_shown_in_status_and_warned_once(self):
@@ -392,7 +392,7 @@ class UnreadableRecord(helpers.GuardCase):
             f.write("{broken")
         granted = {"ticket": "t-1", "remote": {"peer": "sofia", "cores": 1}}
         with self.assertRaises(cg.remote.NotStarted):
-            cg.remote.execute(granted, ["make", "check"], {"job": None}, "repo", "x", [])
+            cg.remote.execute(granted, ["make", "check"], {"job": None}, "repo", "x")
         self.assertIn("skipped", self.log_text())
 
 
@@ -685,7 +685,7 @@ class KilledDriver(PeerCase):
         self.assertEqual(self.queue(), [])
 
     def test_a_driver_killed_while_the_job_owes_results_keeps_the_folder(self):
-        fakepeer.write_exec(os.path.join(self.rhome, "fakebin", "cargo"), "#!/bin/sh\necho r > r.txt\ntouch \"$HOME/job-running\"\nwhile [ ! -e \"$HOME/job-stop\" ]; do sleep 0.2; done\n")
+        fakepeer.write_exec(os.path.join(self.rhome, "fakebin", "cargo"), "#!/bin/sh\necho r > r.txt\ntouch \"$HOME/job-running\"\ni=0\nwhile [ ! -e \"$HOME/job-stop\" ] && [ $i -lt 300 ]; do sleep 0.2; i=$((i+1)); done\n")
         self.hog()
         p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--return", "r.txt", "--", "cargo", "test", cwd=self.repo)
         self.wait_until(lambda: os.path.exists(os.path.join(self.rhome, "job-running")))
@@ -723,6 +723,67 @@ class HungPeer(PeerCase):
         self.assertNotIn(self.rhome, r.stdout)
         self.assertLess(time.time() - started, 18)
         self.assertIn("no answer within 1s", self.log_text())
+
+
+class Returns(PeerCase):
+    def lane_returns(self):
+        with open(os.path.join(self.home, "config.json")) as f:
+            return json.load(f)["lanes"]["repo"].get("offload_return")
+
+    def test_the_lane_return_list_has_a_setter_that_refuses_bad_values(self):
+        self.ok("lane", "set", "repo", "--return", "out/*.log", "--return", "out/report.txt")
+        self.assertEqual(self.lane_returns(), ["out/*.log", "out/report.txt"])
+        for bad in ("../x", ".*", "a b"):
+            self.assertEqual(self.cli("lane", "set", "repo", "--return", bad).returncode, 2, bad)
+        self.assertEqual(self.lane_returns(), ["out/*.log", "out/report.txt"])
+        self.ok("lane", "set", "repo", "--no-return")
+        self.assertEqual(self.lane_returns(), [])
+
+    def test_a_bad_hand_edited_return_is_logged_and_the_job_runs_here(self):
+        self.ok("lane", "set", "repo", "--cores", "1")
+        path = os.path.join(self.home, "config.json")
+        with open(path) as f:
+            config = json.load(f)
+        config["lanes"]["repo"]["offload_return"] = ["../x"]
+        with open(path, "w") as f:
+            json.dump(config, f)
+        self.hog(4)
+        r = self.job()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn(self.rhome, r.stdout)
+        self.assertIn("hello from", r.stdout)
+        self.assertIn("bad offload_return", self.log_text())
+
+
+class Rsync(PeerCase):
+    def fake(self, folder, takes_s):
+        path = os.path.join(self.work, folder, "rsync")
+        fakepeer.write_exec(path, "#!/bin/sh\n%s\n" % ("exit 0" if takes_s else 'case " $* " in *" -s "*) echo "invalid option -- s" >&2; exit 1;; esac'))
+        return path
+
+    def test_an_rsync_without_s_here_is_passed_over_and_alone_keeps_the_job_here(self):
+        bad, good = self.fake("old", False), self.fake("new", True)
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        os.environ.pop("CPU_GUARD_RSYNC", None)
+        os.environ["PATH"] = os.path.dirname(bad)
+        self.addCleanup(setattr, cg.transport, "RSYNC_PLACES", cg.transport.RSYNC_PLACES)
+        cg.transport.RSYNC_PLACES = (good,)
+        self.assertEqual(cg.transport.rsync_bin(), good)
+        self.env["CPU_GUARD_RSYNC"] = bad
+        self.hog(4)
+        r = self.job()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn(self.rhome, r.stdout)
+        os.environ["CPU_GUARD_RSYNC"] = bad
+        self.assertIn("keeps names with spaces", cg.qualify.job_reason({}, "repo", ["make", "check"], self.repo)[1])
+
+    def test_the_peer_probe_names_only_an_rsync_that_takes_s(self):
+        bad, good = self.fake("old", False), self.fake("new", True)
+        line = [l for l in cg.peers.PROBE.splitlines() if l.startswith("echo @rsync")][0]
+        line = line.replace("/usr/local/bin/rsync /opt/homebrew/bin/rsync /usr/bin/rsync", "%s %s" % (shlex.quote(bad), shlex.quote(good)))
+        out = subprocess.run(["/bin/sh", "-c", line], capture_output=True, text=True).stdout
+        self.assertEqual(out.splitlines(), ["@rsync", good])
 
 
 class KeepsItsPlace(PeerCase):
@@ -1042,10 +1103,9 @@ class AbandonedStream(StreamCase):
 
     def test_bytes_held_back_as_a_possible_marker_are_flushed_when_the_wait_ends(self):
         event = threading.Event()
-        out = Recorder()
-        threading.Timer(1.5, event.set).start()
-        self.assertIsNone(self.stream("printf 'x__CPU_SAV'; sleep 4", out, event))
-        self.assertEqual(out.text(), b"x__CPU_SAV")
+        out = Recorder(b"y", event)
+        self.assertIsNone(self.stream("printf 'y\\nx__CPU_SAV'; sleep 4", out, event))
+        self.assertEqual(out.text(), b"y\nx__CPU_SAV")
 
     def test_the_abandoned_ssh_is_reaped_without_a_signal(self):
         event = threading.Event()

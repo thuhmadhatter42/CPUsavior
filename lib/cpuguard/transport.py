@@ -22,11 +22,26 @@ def ssh_bin():
     return os.environ.get("CPU_GUARD_SSH") or "/usr/bin/ssh"
 
 
+_KEEPS_NAMES = {}
+RSYNC_PLACES = ("/opt/homebrew/bin/rsync", "/usr/local/bin/rsync", "/usr/bin/rsync")
+
+
+def keeps_names(path):
+    if path not in _KEEPS_NAMES:
+        try:
+            _KEEPS_NAMES[path] = subprocess.run([path, "-s", "--version"], capture_output=True, timeout=10).returncode == 0
+        except (OSError, subprocess.TimeoutExpired) as e:
+            log.error("transport: could not ask %s about -s: %s: %s" % (path, type(e).__name__, e))
+            _KEEPS_NAMES[path] = False
+    return _KEEPS_NAMES[path]
+
+
 def rsync_bin():
-    found = os.environ.get("CPU_GUARD_RSYNC") or shutil.which("rsync")
-    if not found:
-        raise errors.GuardError("rsync is not on PATH and CPU_GUARD_RSYNC is not set")
-    return found
+    named = os.environ.get("CPU_GUARD_RSYNC")
+    for path in [named] if named else [shutil.which("rsync")] + list(RSYNC_PLACES):
+        if path and os.path.exists(path) and keeps_names(path):
+            return path
+    raise errors.GuardError("no rsync on this Mac keeps names with spaces (-s)")
 
 
 def ssh_command_line():

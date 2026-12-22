@@ -13,7 +13,7 @@ echo @ram; sysctl -n hw.memsize
 echo @pagesize; sysctl -n hw.pagesize
 echo @vm; vm_stat
 echo @disk; mkdir -p "$HOME/Downloads"; df -k "$HOME/Downloads" | tail -1
-echo @rsync; for p in /usr/local/bin/rsync /opt/homebrew/bin/rsync /usr/bin/rsync; do [ -x "$p" ] && { echo "$p"; break; }; done
+echo @rsync; for p in /usr/local/bin/rsync /opt/homebrew/bin/rsync /usr/bin/rsync; do [ -x "$p" ] && "$p" -s --version >/dev/null 2>&1 && { echo "$p"; break; }; done
 echo @trash; command -v trash || for p in /usr/local/bin/trash /opt/homebrew/bin/trash /usr/bin/trash; do [ -x "$p" ] && { echo "$p"; break; }; done
 echo @guard; [ -x "$HOME/.claude/scripts/cpu-guard" ] && echo "$HOME/.claude/scripts/cpu-guard"
 echo @perl; [ -x /usr/bin/perl ] && echo /usr/bin/perl
@@ -119,7 +119,7 @@ def parse(name, host, text):
     if not peer["trash"]:
         peer["unusable"] = "no trash command on %s (jobs never rm)" % host
     elif not peer["rsync"]:
-        peer["unusable"] = "no rsync on %s" % host
+        peer["unusable"] = "no rsync on %s keeps names with spaces (-s)" % host
     elif not peer["perl"]:
         peer["unusable"] = "no /usr/bin/perl on %s (the remote runner needs it)" % host
     return peer, None

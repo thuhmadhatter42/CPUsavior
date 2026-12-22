@@ -4,7 +4,7 @@ import signal
 import subprocess
 import sys
 
-from cpuguard import errors, home, lanes, log, offload, remote, slots, store
+from cpuguard import errors, home, lanes, log, offload, qualify, remote, slots, store
 from cpuguard.cmd import jobargs
 
 
@@ -43,7 +43,7 @@ def rewrite_argv(argv, jobs):
 def assess_job(args, argv):
     if os.environ.get("CPU_GUARD_HELD") == "1":
         return None
-    remote.check_returns(args.returns)
+    qualify.check_returns(args.returns)
     try:
         return offload.assess(store.load_config(), lanes.resolve_lane(args.lane), argv, os.getcwd(), jobargs.sofia_flag(args), args.returns)
     except Exception as e:
@@ -117,7 +117,7 @@ def execute_local(granted, argv):
 
 def execute_remote(granted, args, argv, assessment):
     try:
-        return remote.execute(granted, argv, assessment, lanes.resolve_lane(args.lane), args.label or " ".join(argv), args.returns)
+        return remote.execute(granted, argv, assessment, lanes.resolve_lane(args.lane), args.label or " ".join(argv))
     except remote.NotStarted as e:
         sys.stderr.write("CPU Savior: %s; waiting for a slot on this Mac instead.\n" % e)
         log.error("run: %s; running locally" % e)

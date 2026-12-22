@@ -1,9 +1,10 @@
 import collections
+import fnmatch
 import os
 import re
 import shlex
 
-from cpuguard import knobs, tree
+from cpuguard import errors, knobs, transport, tree
 
 
 Job = collections.namedtuple("Job", "kind tool root rel names bytes needs_swift")
@@ -24,6 +25,20 @@ SYSTEM_BINS = ("/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/")
 TOOLS_VERSION = re.compile(r"swift-tools-version:?\s*([0-9]+(?:\.[0-9]+){0,2})")
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 MODE_RANK = {"off": 0, "tests": 1, "all": 2}
+GLOB = re.compile(r"^[A-Za-z0-9._/*?\[\]+@%=,:-]+$")
+
+
+def reaches_up(part):
+    return part.startswith(".") and part != "." and fnmatch.fnmatchcase("..", part)
+
+
+def check_returns(paths):
+    if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+        raise errors.GuardError("offload_return %r: a list of paths" % (paths,))
+    for p in paths:
+        if not GLOB.match(p) or p.startswith("/") or any(reaches_up(part) for part in p.split("/")):
+            raise errors.GuardError("--return %r: a relative path or glob inside the repo, no spaces" % p)
+    return list(paths)
 
 
 def command_tokens(argv):
@@ -181,6 +196,10 @@ def job_reason(config, lane, argv, cwd, link_offer="all"):
     far = leaving_path(tokens, root, here)
     if far:
         return None, "the command names %s, which leaves the repo; Sofia would not have it" % far
+    try:
+        transport.rsync_bin()
+    except errors.GuardError as e:
+        return None, str(e)
     names = tree.files(root)
     inner = tree.nested(root, names)
     if inner:

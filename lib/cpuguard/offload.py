@@ -1,4 +1,4 @@
-from cpuguard import admission, cap, knobs, lanes, log, peers, qualify, store
+from cpuguard import admission, cap, errors, knobs, lanes, log, peers, qualify, store
 
 
 def enabled_links(config):
@@ -45,13 +45,18 @@ def assess(config, lane, argv, cwd, flag, returns):
     job, why = qualify.job_reason(config, lane, argv, cwd, links[0][1].get("offer", "all"))
     if why:
         return stay(why, flag)
+    try:
+        patterns = qualify.check_returns(list(returns)) + qualify.check_returns(lanes.lane_option(config, lane, "offload_return"))
+    except errors.GuardError as e:
+        log.error("offload: lane %s: bad offload_return, the job stays here: %s" % (lane, e))
+        return stay("lane %s: bad offload_return (%s)" % (lane, e), flag)
     note = "eligible"
     for name, link in links:
         cached = peers.read_safe(name)
         reason = qualify.peer_reason(job, cached) if cached else None
         if reason:
             note = reason
-    return {"route": "auto", "offload": note, "job": job, "flag": flag, "returns": list(returns)}
+    return {"route": "auto", "offload": note, "job": job, "flag": flag, "returns": patterns}
 
 
 def door_wants_run(lane, command, cwd):

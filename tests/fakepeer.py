@@ -69,6 +69,8 @@ FAKE_RSYNC = r'''#!/usr/bin/env python3
 import os, shutil, sys, time
 args = sys.argv[1:]
 home = os.environ["FAKE_REMOTE_HOME"]
+if "--version" in args:
+    sys.exit(0)
 if os.path.exists(os.path.join(home, "rsync-slow")):
     time.sleep(3)
 if os.path.exists(os.path.join(home, "rsync-fails")):

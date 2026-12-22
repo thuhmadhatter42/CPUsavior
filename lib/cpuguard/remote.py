@@ -11,7 +11,6 @@ import time
 from cpuguard import cleanup, copyback, errors, home, knobs, lanes, log, peers, say, slots, store, transport
 
 
-GLOB = re.compile(r"^[A-Za-z0-9._/*?\[\]+@%=,:-]+$")
 PEER_PATH = "PATH=/usr/local/bin:/opt/homebrew/bin:$PATH"
 PIDFILE = ".cpu-savior.pid"
 PID_WRAPPER = 'echo $$ > "$1"; LC_ALL=C /bin/ps -o lstart= -p $$ >> "$1"; shift; exec "$@"'
@@ -20,13 +19,6 @@ COPY_FAILED = 74
 
 class NotStarted(errors.GuardError):
     pass
-
-
-def check_returns(paths):
-    for p in paths:
-        if not GLOB.match(p) or p.startswith("/") or ".." in p.split("/"):
-            raise errors.GuardError("--return %r: a relative path or glob inside the repo, no spaces" % p)
-    return list(paths)
 
 
 def folder_name(lane):
@@ -236,10 +228,10 @@ class Journey:
             log.error("remote: could not queue the cleanup of %s on %s: %s: %s" % (self.tmp, self.name, type(e).__name__, e))
 
 
-def execute(granted, argv, assessment, lane, label, returns):
+def execute(granted, argv, assessment, lane, label):
     config = store.load_config()
     journey = Journey(granted, lane, label, assessment, config["links"][granted["remote"]["peer"]])
-    patterns = check_returns(list(returns) + lanes.lane_option(config, lane, "offload_return"))
+    patterns = assessment["returns"]
     old = {}
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         old[s] = signal.signal(s, journey.on_signal)
