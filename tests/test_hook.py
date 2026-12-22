@@ -227,6 +227,20 @@ class Fixtures(DoorCase):
                     "sh build-app.sh --help --version", "pnpm run build --help", "yarn build -h &>log"):
             self.passes(cmd)
 
+    def test_shell_flags_before_a_build_script_still_gate_it(self):
+        for cmd in ("bash -x build.sh release", "bash -eu -o pipefail build.sh", "bash -euo pipefail build.sh", "zsh -f build.sh",
+                    "bash --norc build.sh", "env X=1 bash -x build.sh", "bash -O extglob build.sh", "bash +o posix build.sh",
+                    "bash --rcfile my.rc build.sh", "bash --init-file my.rc ./build-app.sh", "dash -e build.sh", "ksh -x build.sh",
+                    "bash -- build.sh", "bash -x /x/build.sh release -h"):
+            line, _ = self.gated(cmd)
+            self.assertTrue(line.endswith(cmd), line)
+
+    def test_shell_calls_that_run_no_build_script_pass(self):
+        for cmd in ("bash -n build.sh", "bash -xn build.sh", "bash -o noexec build.sh", "bash -s build.sh", "bash -x deploy.sh",
+                    "bash --rcfile build.sh other.sh", "bash -o pipefail test.sh", "bash -c 'echo build.sh'", "bash -x",
+                    "bash -eu -o pipefail build.sh --help"):
+            self.passes(cmd)
+
     def test_capital_v_is_not_a_help_flag(self):
         for cmd in ("./build.sh -V", "make -V", "make -V CC"):
             self.gated(cmd)

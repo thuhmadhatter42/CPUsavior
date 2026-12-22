@@ -450,6 +450,26 @@ def shell_c_text(name, args):
     return args[k] if has_c and k < len(args) else None
 
 
+SHELL_VALUE_FLAGS = ("--rcfile", "--init-file")
+
+
+def shell_script(args):
+    k = 0
+    while k < len(args) and args[k][:1] in ("-", "+"):
+        a = args[k]
+        if a == "--":
+            k += 1
+            break
+        if a.startswith("--"):
+            k += 2 if a in SHELL_VALUE_FLAGS else 1
+            continue
+        valued = a.count("o") + a.count("O")
+        if a[0] == "-" and ("c" in a or "s" in a or "n" in a or (valued and "noexec" in args[k + 1:k + 1 + valued])):
+            return None
+        k += 1 + valued
+    return k if k < len(args) else None
+
+
 INFO_FLAGS = ("--help", "-h", "--version")
 PASS_THROUGH = ("--", "-args")
 
@@ -493,10 +513,8 @@ def stops_at_flag(name, args, cwd):
 
 def program_args(name, args):
     if name in SHELLS:
-        k = 0
-        while k < len(args) and args[k].startswith("-"):
-            k += 1
-        return args[k + 1:]
+        k = shell_script(args)
+        return [] if k is None else args[k + 1:]
     if PYTHON.match(name):
         k, inline = _arg_start(name, args)
         return args if inline else args[k + 1:]
@@ -548,8 +566,10 @@ def _classify_builtin(seg, i, cwd=""):
         return None if any(a in TSC_LIGHT for a in own_flags(rest)) else _builtin("tsc", i, i)
     if PYTHON.match(name) and args and os.path.basename(args[0]) == "waf":
         return _builtin("waf", i + 1, i + 1) if not any(a in LIGHT["waf"] for a in own_flags(args[1:])) else None
-    if name in ("sh", "bash", "zsh") and args and not args[0].startswith("-") and fnmatch.fnmatch(os.path.basename(args[0]), "build*.sh"):
-        return _builtin("script", i + 1, i + 1)
+    if name in SHELLS:
+        k = shell_script(args)
+        if k is not None and fnmatch.fnmatch(os.path.basename(args[k]), "build*.sh"):
+            return _builtin("script", i + 1 + k, i + 1 + k)
     if name in ("make", "gmake"):
         return None if any(a in LIGHT["make"] for a in own_flags(args)) else _builtin("make", i, i)
     if name in ("ninja", "waf", "xcodebuild", "ctest"):

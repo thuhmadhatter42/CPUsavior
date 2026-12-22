@@ -18,7 +18,7 @@ command segment (so `cd x && make` counts, `echo "make sure"` and `git commit -m
 `make` `gmake` `ninja` `waf` (also `python3 waf`) `xcodebuild` (not `-list`, `-version`, `-showsdks`,
 `-showBuildSettings`) `xcrun xcodebuild` `swift build|test` `cargo build|test|run|bench|install`
 `cmake --build` `ctest` `go build|test` `npm|pnpm|yarn|bun run build` `pnpm|yarn build`
-`build*.sh` scripts (incl. J Tools `build-slot.sh`).
+`build*.sh` scripts (incl. J Tools `build-slot.sh`), also behind `sh|bash|zsh|dash|ksh` flags (`bash -x build.sh`; `-n` only checks syntax and passes).
 
 Headless-browser jobs (incident 2026-12-08 20:37: 10 agents ran `render.py` in parallel, ~80 Chrome
 processes, load 366), after an optional `timeout [opts] DURATION` / `gtimeout` prefix:
