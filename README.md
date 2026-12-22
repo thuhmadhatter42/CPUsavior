@@ -18,7 +18,7 @@ command segment (so `cd x && make` counts, `echo "make sure"` and `git commit -m
 `make` `gmake` `ninja` `waf` (also `python3 waf`) `xcodebuild` (not `-list`, `-version`, `-showsdks`,
 `-showBuildSettings`) `xcrun xcodebuild` `swift build|test` `cargo build|test|run|bench|install`
 `cmake --build` `ctest` `go build|test` `npm|pnpm|yarn|bun run build` `pnpm|yarn build`
-`build*.sh` scripts (incl. J Tools `build-slot.sh`).
+`build*.sh` scripts (incl. J Tools `build-slot.sh`), also behind `sh|bash|zsh|dash|ksh` flags (`bash -x build.sh`; `-n` only checks syntax and passes).
 
 Headless-browser jobs (incident 2026-12-08 20:37: 10 agents ran `render.py` in parallel, ~80 Chrome
 processes, load 366), after an optional `timeout [opts] DURATION` / `gtimeout` prefix:
@@ -28,25 +28,41 @@ or `npx|pnpm exec playwright` with `test|screenshot|pdf|open|codegen|cr|ff|wk` (
 `install`, `--help`), `node` on a script path containing `puppeteer` or `playwright`. A `render.py`
 outside real-search, `echo render.py`, `grep playwright file` pass. No -j edits for these.
 
-A heavy command inside `sh|bash|zsh|dash|ksh -c "..."` (any flags: `-lc`, `-o pipefail -c`) is gated by its
-own kind with no -j edits: the string stays as typed, so the env caps (`MAKEFLAGS`, ...) apply but an explicit
-`-jN` inside the quotes stays. `bash -c "echo make"` passes.
+A heavy command inside `sh|bash|zsh|dash|ksh -c "..."` (any flags: `-lc`, `-o pipefail -c`, nested) is gated by
+its own kind, and its text gets the same rewrites as a plain command, inside its own quotes; `env -i` and `sudo` are
+handed the caps. `bash -c "echo make"` passes. A text that cannot be requoted (unquoted, `$'...'` with escapes, one
+job count split over two quotes) stays as typed: gated, env caps apply, and `cpu-guard.log` says it is not capped.
+
+Job counts: every spelling is held to the grant (`-j`, `-jN`, `-kj N`, `--jobs`, `--parallel`, `-jobs`, `go -p`).
+A number at or below the grant runs as typed; if `enter` prints
+nothing, the smaller of it and the lane's cores; 0 or none, the lane's cores. A ninja that joins the FIFO gets
+`-j` only when there is no jobserver. Not covered: `MAKEFLAGS=...` typed on the command, and custom rules.
 
 Plus **custom rules** (`cpu-guard rule add`, below): any command that matches one is gated as kind `custom`
 by the same segment logic (first command word, after `nice`, `time`, `cd x &&`, pipes), with no -j edits.
 
-Not gated: `ssh` / `ssh-rc` (the work runs on the other Mac), anything inside quotes or heredoc
+Caps that survive the wrapper:
+
+- `xargs -P N`: N is lowered to the granted cores, each child gets `max(1, granted // N)` jobs (flag rewritten,
+  caps re-set with `env`), and `-P 0` becomes the granted cores with one job each. Gated as typed, uncapped and
+  logged: a `-P` that is not a plain number (`$N`, `$(nproc)`) and `xargs` inside `xargs`.
+- `sudo` strips the environment, so the caps go through as `sudo VAR=value ...`, and `cmake --build`, `cargo`,
+  `ninja` and `waf` also get `-jN` in the command. `sudo` accepts `VAR=value` when the matched sudoers rule is
+  `ALL` or has `SETENV` (a macOS admin account); under a narrower rule `sudo` refuses the command.
+- An explicit `-jN` inside `sh -c "..."` stays as typed, also under `xargs` or `sudo`.
+
+Not gated: `command -v|-V make` and `sudo -l make` (they only look the tool up), `ssh` / `ssh-rc` (the work runs on the other Mac), anything inside quotes or heredoc
 text, commands that already carry `cpu-guard enter` / `cpu-guard run`.
 
 The hook does not rewrite the command (a rewrite needs an auto-approve, which is a permission
 bypass). It denies it and hands the agent the exact command to send instead:
 
 ```
-eval "$(~/.claude/scripts/cpu-guard enter --holder $$ --lane Jtools --cores 4 --who 54a32719 --label 'waf build')" && ./waf build -j"$CPU_GUARD_JOBS"
+__cg=$(~/.claude/scripts/cpu-guard enter --holder $$ --lane Jtools --cores 4 --mem 8 --kind waf --who 54a32719 --label 'waf build'); __cgrc=$?; if [ "$__cgrc" -ge 128 ]; then (exit "$__cgrc"); else eval "$__cg"; fi && ./waf build -j"${CPU_GUARD_JOBS:-4}"
 ```
 
-`enter` waits in line, then prints `export` lines and an `EXIT` trap that gives the slot back when
-the agent's shell ends. The deny text also says where the job would stand (`CPU Savior: you'll be #2 in line
+`enter` waits in line, then prints `export` lines and traps that give the slot back when
+the agent's shell ends: `EXIT` leaves with the shell's exit status, `TERM`, `INT` and `HUP` leave with 143, 130 and 129; every handler disarms all four first, so `leave` runs once. The deny text also says where the job would stand (`CPU Savior: you'll be #2 in line
 for 4 cores (1 job ahead: t-1096 thekitchen); 1.6 free now; 3 running.`); when anyone is ahead or the cores are not
 free the agent is told to use `run_in_background: true`. To ask for another size the agent changes `--cores N`. The
 door takes one CPU reading (0.25 s) for this; a reading that fails leaves the line unread, logged to door-errors.log,
@@ -131,9 +147,9 @@ must not retry.
   t-1097 thekitchen); 1.6 free now. t-1098, lane Artemis. You're in line; don't retry.` again whenever the place or
   the reason changes, and `CPU Savior: you're in — t-1098, lane Artemis, 4 cores, waited 3m10s.` The door's deny
   text says the same in the future tense (`you'll be #3 ...`).
-- **New code reaches waiting jobs (0.1.9)**: a waiting `enter` / `run` checks its own script file (mtime, size) every
-  poll. When it has changed and stayed the same for one more poll, and the new file answers `--supports-resume` with
-  `resume 1` (so a rollback to code without resume, or a file that does not run, never gets the ticket), the waiter logs
+- **New code reaches waiting jobs (0.1.9)**: a waiting `enter` / `run` checks the code stamp every poll: the entry file
+  and every `.py` of the installed package (the release `current` names, or `lib/cpuguard`), by mtime and size. When it has changed and stayed the same for one more poll, and the new file answers `--supports-resume run|enter --option ...` (the waiter's own subcommand and option names) with
+  `resume 1` (so a rollback to code without resume or without one of those options, or a file that does not run, never gets the ticket), the waiter logs
   `code changed: waiter t-N pid P re-execs the new code, same ticket` and `exec`s it with a hidden
   `--resume-ticket t-N`: same pid, same ticket, same place in line (`resumed t-N ...` in the log). A new file
   that fails the check is logged once and never run; the waiter keeps its running code. If the file changes again between the check and the switch, the waiter skips that switch and checks
@@ -151,44 +167,95 @@ must not retry.
 - Parallelism is held to the lane's cores: env (`MAKEFLAGS`, `JOBS`, `CMAKE_BUILD_PARALLEL_LEVEL`,
   `CARGO_BUILD_JOBS`, `CPU_GUARD_JOBS`), explicit `-jN` / `--jobs N` rewritten, and
   `xcodebuild -jobs`, `swift build|test -j`, `ninja -j` added where the tool ignores the env. Tools
-  with no knob (npm build, test runners) still count the lane's cores.
+  with no knob (npm build, test runners) still count the lane's cores. Every rewritten flag carries its
+  own fallback (`"${CPU_GUARD_JOBS:-N}"`: the smaller of the typed number and the lane's cores, else the lane's cores, else 4), so a
+  line whose `enter` prints nothing still runs with a limit.
+
+### Results from a linked Mac
+
+A failed or interrupted copy-back, a lost link with results declared, or a run killed here before the copy-back keeps the folder on
+the linked Mac: one line says where it is and how to fetch it, `status` lists it, and it is never trashed for you. Exit code 74 when
+the job itself passed but its results did not come back. Once the folder is gone there, the next `link refresh` forgets it. A result that is a link out of the job's folder on that Mac is not fetched: the folder is kept and the
+log line and the fetch line name it.
+
+A linked Mac whose CPU Savior app is closed takes no jobs: `status`, `link check` and the waiting job's line say
+`CPU Savior is not open on <name>` (`needs a newer CPU Savior on <name>` when its guard does not report the app), and the job
+runs or waits here. A job already on its way there is not run there and is run here, once. A job already running there goes on to the end.
 
 ## Session map and signal path
 
-Signal path: Bash call -> door `analyze` (tokenize -> `classify`, `shell_c_text` for `sh -c`) -> deny with
-`enter` -> `acquire` (queue -> each poll: one `cpu_reading`, `gate_memory` only when the memory gate is on -> under the lock
-`smooth_idle` -> `free_cores` -> `pick_head` / `blocked_by` (ceiling, free, load, memory) -> `paced` -> admit, `running_entry`;
-else `line_place` -> `place_text` to stderr) ->
-exports + trap -> build -> `leave` / `reap` (`live_pids`). By hand: `adopt` -> `running_entry` (adopted).
-Views: `status` -> `snapshot` (`cpu_reading`, `memory_reading`, `reap`, `smooth_idle`, `free_cores`, `wait_reasons`; after the
-lock `job_cores_used` reads `ps` once for each running job's real use) -> JSON / text.
+`bin/cpu-guard` is the entry: it finds the `cpuguard` package (installed: the release named by `~/.claude/scripts/cpu-guard-lib/current`;
+repo and app kit: `../lib/cpuguard`), registers itself and its `__version__` with `home.set_entry`, and calls `main.main`. Every module
+below is `lib/cpuguard/<file>`; modules call each other as `module.fn()`, never `from module import fn`, so a test patches one place.
+
+Signal path: Bash call -> door `analyze` (tokenize -> `classify`, `shell_c_text` for `sh -c`) -> deny with `enter` (the door reads the
+line through `admission.preview`) -> `cmd/enter` or `cmd/run` -> `slots.acquire` (queue -> each poll: one `machine.cpu_reading`,
+`knobs.gate_memory` only when the memory gate is on -> under the lock `admission.decide` = `view` (`smooth_idle`, `free_cores`, `ceiling`,
+`booked`) -> `line_head` / `blocked_by` (ceiling, free, load, memory) -> `paced` -> admit, `running_entry`; else `line_place` ->
+`say.place_text` to stderr) -> `keeper.launch` (`keeper.spawn` double fork; the keeper takes `slots/T.lock`, `jobserver.create` makes `slots/T.fifo`, writes its `keeper` into the entry) -> exports + trap (`cmd/run`: `execute_local`, `keeper.record_pid`) -> build (nested `cmd/run` `execute_nested` -> `jobserver.borrow`; the door and `rewrite_argv` read `grants.grant_flags`) -> the keeper's `wake` kqueue sees every pid exit -> `slots.drop_ticket` (`keeper.finish`: audit the FIFO, remove the slot files) -> every waiter's `wake.DirWatch` on `slots/` wakes; `leave` / `reap` (`keeper.settle` probes the lock, `proctable.live_pids` for entries without a keeper).
+Linked Mac (lane C): `cmd/run` -> `offload.assess` (switches, `qualify.job_reason`) -> `slots.acquire` queues with `route`/`offload`; once this Mac
+has not admitted the job for 15 s, `offload.candidates` (`peers.refresh`, `qualify.peer_reason`) outside the lock, then `offload.route`
+(`admission.peer_blocked_by` = the peer's own gates through `blocked_by`, `cap.blocked_by` = the hard cap) -> a running entry with `host` and
+`remote` -> `remote.execute` (`cleanup.add` with this run's pid -> `copyback.snapshot` -> `transport.push` -> `transport.ssh_stream` -> `transport.pull` into
+`returns/` -> `copyback.merge` -> `cleanup.clean`; the sentinel is the only exit
+code believed) -> `slots.drop_ticket`. `link refresh` -> `peers.refresh` + `cleanup.retry`.
+The relay that runs a job on the peer ignores every catchable signal; only an outside SIGKILL can stop it, and then the job sees a closed pipe like any killed reader.
+By hand: `cmd/adopt` -> `slots.running_entry` (adopted). Views: `cmd/status` -> `status.snapshot` (`STATUS_PARTS` over one `inputs`:
+`machine.cpu_reading`, `memory_reading`, `slots.reap`, `smooth_idle`, `free_cores`, `wait_reasons`; `usage.job_cores_used` reads `ps` once
+for each running job's real use) -> JSON / `status.render`. `status`, `procs`, `store` and the schemas in `docs/` are frozen first
+for later lanes: fields not sent yet are `x-pending` in the schemas and optional in `store`.
 
 | group | file | block | one job |
 |---|---|---|---|
-| config | bin/cpu-guard | `_check_config`, `load_config` (`RETIRED_CONFIG`) | check config.json; drop retired keys once, logged |
-| pool | bin/cpu-guard | `calculated_pool`, `auto_pool`, `pool_size` | cores the guard hands out (calculated - reserve, or set) |
-| gate | bin/cpu-guard | `load_gate_mode`, `busy_limit` | the optional load gate: off / auto / set, the busy % it waits under |
-| gate | bin/cpu-guard | `memory_gate_mode`, `memory_holds`, `gate_memory` | the memory gate: off / warn / critical, whether a pressure level holds the head |
-| meter | bin/cpu-guard | `libsystem`, `cpu_ticks`, `cpu_reading`, `cpu_busy` | the one CPU reading (host_statistics, 0.25 s window); the one libSystem handle |
-| meter | bin/cpu-guard | `memory_reading` | the one memory reading (`kern.memorystatus_vm_pressure_level` via `sysctlbyname`): level and name |
-| cores | bin/cpu-guard | `smooth_idle`, `idle_cores`, `busy_cores`, `ramping`, `free_cores`, `ceiling`, `booked`, `paced` | the real-use numbers admission reads: smoothed idle, starting charge, J's reserve, ceiling, one admit per tick |
-| admission | bin/cpu-guard | `blocked_by`, `line_head`, `pick_head`, `n_cores`, `wait_text`, `wait_reasons`, `line_place`, `place_text` | who goes in next, why the rest wait, and where a job stands (the one message) |
-| liveness | bin/cpu-guard | `libproc`, `live_pids`, `reap` | which recorded pids are alive (libproc, in-process; zombie = dead); drop dead holders |
-| lanes | bin/cpu-guard | `ensure_lane`, `lane_cfg`, `lane_need`, `job_need` | a lane's settings; create it with defaults; a job's size (asked, else the lane's) |
-| slots | bin/cpu-guard | `acquire`, `running_entry`, `drop_ticket`, `tell` | wait in line, admit, release; stderr that cannot end the wait |
-| reload | bin/cpu-guard | `code_stamp`, `reexec`, `resume_argv` (`_ARGV`, `--resume-ticket`) | a waiter moves onto newly installed code with its ticket and place |
-| admin | bin/cpu-guard | `cmd_lane`, `cmd_pool`, `cmd_adopt` | lane set (records changes to a running lane), pool / reserve / load gate / memory gate, adopt |
-| view | bin/cpu-guard | `snapshot`, `job_cores_used`, `cmd_status` | status JSON (cpu, reserve, real use per job and for the Mac) and text |
-| door | hooks/cpu-guard-door.py | `classify`, `shell_c_text`, `build_edits`, `line_now` | gate heavy commands (also inside `sh -c`); the deny text |
+| entry | bin/cpu-guard | `locate`, `attach`, `__version__` | find the package (release pointer or repo layout), load it, hand it the entry path and version |
+| errors | errors.py | `GuardError`, `Corrupt`, `Interrupted` | the three ways the guard stops |
+| paths | home.py | `guard_home`, `path_of`, `set_entry`, `entry_path`, `version`, `locate` | the data folder; where the entry is and which package it loaded |
+| log | log.py | `get_log`, `info`, `error`, `failing`, `log_paths` | the house log (houselog beside the package), or stderr with the cause; a failure that repeats is one line per 5 min |
+| files | store.py | `locked`, `atomic_write`, `default_config`, `default_state`, `_check_config`, `_check_state`, `load_config`, `load_state`, `after_unlock` | lock (slow work is put off until it is free), atomic write, check, self-heal; every 0.1.10 field is checked when present and defaulted when absent |
+| machine | machine.py | `sysctl_int`, `logical_cpus`, `ram_gb`, `cpu_ticks`, `cpu_reading`, `cpu_busy`, `memory_reading`, `mem_avail_gb`, `vm_pages`, `load_avg`, `host_name` | the one CPU reading (host_statistics, 0.25 s window), the one pressure reading, the one available-RAM reading (host_statistics64: free + inactive + purgeable pages), the one libSystem handle |
+| knobs | knobs.py | `pool_size`, `auto_pool`, `busy_limit`, `memory_holds`, `gate_memory`, `start_fraction`, `ceiling_factor`, `mem_reserve_gb`, `backfill_mode` | pool, reserve, load gate, memory gate, start fraction, ceiling, RAM kept for J, backfill mode: the settings admission reads |
+| lanes | lanes.py | `lane_cfg`, `ensure_lane`, `lane_need`, `lane_option`, `derive_lane`, `resolve_lane`, `clean_label` | a lane's settings and optional fields; the lane of a folder; a job's size from its lane |
+| admission | admission.py | `need`, `mem_need`, `charge`, `headroom`, `view`, `View`, `decide`, `settle`, `preview`, `blocked_by`, `line_head`, `wait_reasons`, `mem_needs`, `line_place`, `shadow`, `fits_beside`, `holds_head`, `backfill_pick`, `beside_notes`, `head_eta`, `first_fit_after`, `smooth_idle`, `smooth_mem`, `free_cores`, `ceiling`, `booked`, `paced` | who goes in next (the head, a job passed over a stalled head, or a backfill that cannot delay the head), why the rest wait, where a job stands |
+| history | history.py | `record`, `load`, `estimates`, `learned_mem`, `trim` | one line per finished job in `history.jsonl`; what a lane and kind usually take in time and RAM |
+| words | say.py | `n_cores`, `n_gb`, `wait_text`, `place_text`, `admit_text`, `fmt_dur`, `now_iso`, `put`, `tell`, `out`, `Relay` | every sentence people read: the one message, durations, the one writer to stdout and stderr, a closed one cannot end the wait |
+| processes | proctable.py | `libproc`, `live_pids`, `all_pids`, `exe_path`, `procargs`, `exec_path`, `env_session`, `uid_of`, `table`, `rusage`, `default_holder`, `parse_ps`, `read_ps`, `read_cwds`, `read_uids`, `read_sessions`, `cpu_times`, `held_tree`, `is_agent_row`, `is_runtime_row` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers, uids, Claude session files and the session id a process inherited, exact CPU time per pid (`proc_pid_rusage`) |
+| meter | meter.py | `read_rows`, `measure`, `classify`, `owners`, `tally`, `top_of`, `is_protected`, `tick`, `report`, `set_nice` | every process's CPU, named by who started it (in line, agent, Claude itself, J's apps, system, other); the one place that lowers a priority (nice 10, never a signal) |
+| use | usage.py | `job_cores_used`, `sample_job`, `measure` | the cores each running job really uses; its RAM footprint now and at peak |
+| reload | reload.py | `code_stamp`, `module_files`, `reexec`, `resume_argv`, `remember_argv` | a waiter moves onto newly installed code (entry, release pointer or any module file) with its ticket and place |
+| slots | slots.py | `acquire`, `running_entry`, `drop_ticket`, `patch_remote`, `reap`, `caps_env` (with the jobserver exports), `install_signal_raiser` | wait in line, admit or route, release, clear dead holders |
+| keeper | keeper.py | `launch`, `spawn`, `holds`, `settle`, `finish`, `sweep`, `record_pid`, `read_pids` | spawn a job's keeper, probe its lock, audit the FIFO at release, remove the slot files |
+| keeper process | keeper_loop.py | `serve`, `event_loop`, `poll_loop`, `sample` | the detached process: holds the lock, makes the FIFO (a respawned keeper reuses the job's FIFO untouched; a FIFO lost while the job lives is made fresh with a WARNING), wakes on its pids' exit (kqueue) or polls, samples the job's memory, releases the ticket |
+| line proof | claim.py | `waiting`, `withdraw`, `abandoned`, `give_up`, `given_up`, `tickets`, `forget` | the files under `line/`, written without the store lock: a locked `T.wait` proves a waiter still waits, `T.gone` marks a ticket whose release found the lock busy |
+| sweep | sweep.py | `reap`, `take`, `report` | the one clean-up of dead, abandoned and given-up holders and waiters; asks each keeper's lock first, respawns a lost keeper, clears orphan slot files (a leaf module, `slots.reap` re-exports it) |
+| jobserver | jobserver.py | `create`, `drain`, `borrow`, `parse_auth` | the job's FIFO of slot bytes and the nested client that borrows from it under one gather lock |
+| wake | wake.py | `available`, `unavailable_why`, `proc_exit`, `vnode`, `DirWatch` | the kqueue pieces; waiters sleep on `slots/` and wake on any change |
+| slot files | slotfiles.py | `directory`, `ensure`, `path`, `tickets_on_disk`, `remove` | the one owner of `slots/T.lock .fifo .pids .gather` names |
+| counters | tally.py | `today`, `bump` | per-day counters in state (`keepers_lost`, `slot_leaks`) |
+| grants | grants.py | `grant_flags`, `version_of`, `locate` | how the grant reaches make, ninja, swift, xcodebuild, cargo, cmake: one table for the door and for `run` |
+| view | status.py | `snapshot`, `STATUS_PARTS`, `RUNNING_FIELDS`, `QUEUE_FIELDS`, `render` | status JSON (cpu, reserve, real use per job and for the Mac) and text |
+| agents | procs.py | `build_procs`, `collect_procs`, `classify_proc` | every process linked to the agent that started it (schema 2: session, outside cores, hot since, lowered; classes; system and J's apps tops) |
+| rules | rules.py | `load_door`, `config_rules`, `door_path` | the door's classifier, loaded once; the custom rules |
+| link | copyback.py | `snapshot`, `merge` | what was sent; lay the results into the repo without overwriting anything changed here (else `<name>.from-<peer>`) |
+| link | peers.py | `refresh`, `read`, `parse`, `trash_megabytes` | read a linked Mac (probe + its `status --json`) into `peers/<name>.json`, single flight, 15 s TTL |
+| link | qualify.py | `job_reason`, `peer_reason`, `classify` | which jobs may go (tests by default; never Xcode, signing, arm64), and whether this peer can take this one |
+| link | cap.py | `cap_cores`, `cap_ram_gb`, `unseen`, `blocked_by`, `sent_cores` | the hard cap: never above `cap_pct` (75 at most) of the peer's cores or RAM, counting its own work and our jobs it has not shown yet |
+| link | offload.py | `wanted`, `assess`, `candidates`, `route`, `door_wants_run` | the switches (global, default, lane, job) and the route decision |
+| link | remote.py | `execute`, `Journey`, `check_returns` | copy in, run on the peer, copy back declared results, clean, with phases and times in status |
+| link | cleanup.py | `clean`, `retry`, `pending`, `add` | trash the remote temp folder and verify; a failed one is queued and retried by `link refresh` |
+| link | transport.py | `ssh_capture`, `ssh_stream`, `push`, `pull`, `interrupt` | the one place ssh and rsync run (env `CPU_GUARD_SSH`, `CPU_GUARD_RSYNC` for tests); the exit-code sentinel |
+| link | tree.py | `root_of`, `files`, `size_bytes` | the git tree a job copies |
+| commands | cmd/*.py | `add`, `run` in `enter`, `leave`, `run`, `status`, `lane`, `pool`, `adopt`, `procs`, `rule`, `keep` (hidden), `link`, `meter` | one command each: its parser and its run; `cmd/jobargs`, `cmd/argtypes` hold the shared flags and types |
+| routing | main.py | `COMMANDS`, `build_parser`, `main` | args -> command; imports every module so one process never mixes two versions |
+| door | hooks/cpu-guard-door.py | `classify`, `shell_c_text`, `build_edits`, `gated_command`, `size_flags` | gate heavy commands (also inside `sh -c`); the deny text and the gated command it hands back |
 
 ## CLI
 
 ```
-cpu-guard enter [--lane L] [--cores N] [--who S] [--label T] [--holder PID]   wait, then print exports + trap
-cpu-guard leave [--ticket T]                                      give the slot back
-cpu-guard run [--lane L] [--cores N] -- CMD ...                   wait, run, give back, pass the exit code on
+cpu-guard enter [--lane L] [--cores N] [--mem GB] [--kind K] [--who S] [--label T] [--holder PID]   wait, then print exports + trap
+cpu-guard leave [--ticket T] [--rc N]                             give the slot back (N = the job's exit status, recorded as the cause)
+cpu-guard run [--lane L] [--cores N] [--mem GB] [--kind K] -- CMD ...                   wait, run, give back, pass the exit code on
 cpu-guard status [--json]                                         pool, lanes, running, line, log paths
-cpu-guard lane set L [--cores N] [--priority high|normal|low] [--door open|closed]
+cpu-guard lane set L [--cores N] [--mem GB|auto] [--priority high|normal|low] [--door open|closed]
 cpu-guard lane rm L
 cpu-guard pool set N|auto                                         cores the guard hands out (auto = calculated - reserve)
 cpu-guard pool auto                                               back to calculated - reserve
@@ -197,8 +264,19 @@ cpu-guard pool set-load off|N|auto                                CPU busy % the
 cpu-guard pool set-memory off|warn|critical                       memory pressure the head waits under while a job runs (default warn)
 cpu-guard pool set-ceiling F                                      most cores running jobs book together, F x pool, 1.0-3.0 (default 2.0)
 cpu-guard pool set-start-fraction F                               share of a job's cores that must be free to start, 0.5-1.0 (default 0.5)
+cpu-guard pool set-mem-reserve GB|auto                            RAM jobs never plan into (default auto = a quarter of the Mac's RAM)
+cpu-guard pool set-backfill off|safe|easy                         let small jobs start beside a waiting head (default safe)
+cpu-guard run --sofia yes|no|auto [--return PATH] -- CMD ...      per job: may it run on Sofia (auto = lane, then default); copy these results back
+cpu-guard enter --sofia yes|no|auto ...                           the same switch on enter: it only sets the note in the line (a shell's commands run here); CPU_GUARD_SOFIA=yes|no|auto sets it for enter, run and the door
+cpu-guard lane set L [--sofia auto|yes|no] [--offload off|tests|all] [--return PATH ... | --no-return]
+cpu-guard link add NAME --host H | rm NAME | ls | check NAME | refresh [NAME]     linked Macs
+cpu-guard link sofia on|off                                       the global switch
+cpu-guard link set-default on|off                                 do eligible jobs go to Sofia unless told no (default on)
+cpu-guard link set-cap N                                          hard cap, 1-75 percent of her cores and RAM, her own work counted (default 75)
 cpu-guard adopt PID --lane L [--label T]                          count a running process against the pool
 cpu-guard procs [--json]                                          every process linked to the agent that started it
+cpu-guard meter tick [--json] [--dry-run]                         sample the Mac, name the users, lower hot agent processes
+cpu-guard meter set [--renice on|off] [--cores X] [--after S]     the renice knob (default on, 0.8 cores, 60 s)
 cpu-guard rule add --comm NAME | --match GLOB [--label T]         gate one more command
 cpu-guard rule ls [--json]  |  rule rm ID
 cpu-guard --help | --version
@@ -208,7 +286,10 @@ cpu-guard --help | --version
 
 `cpu-guard procs [--json]` is one read-only snapshot (it moves, pauses and stops nothing; it writes
 nothing; no sudo). Every process is attributed to the nearest `claude` process above it (one agent =
-one Claude Code session; the Chrome native host is not a session). Per agent: folder (its cwd, one
+one Claude Code session; the Chrome native host is not a session). A process with none above it (nohup, setsid,
+tmux) goes to the live agent whose `CLAUDE_CODE_SESSION_ID` it inherited; macOS hides the
+environment of Apple's own binaries, so an orphan made only of those stays unattributed. That session-id match is for display only: such a process is never
+reniced. Per agent: folder (its cwd, one
 `lsof` call), lane (same derivation as the door), CPU % summed, memory, process count, `gated_cpu`
 (inside an admitted job: the job's recorded pids and everything below them) and `ungated_cpu`, and `top`:
 its biggest process groups outside the line, each with `kind` / `gate_rule` from the door's own classifier
@@ -217,6 +298,26 @@ biggest processes that belong to no agent. Schema: `docs/procs-schema.json` (sam
 It takes about 0.2 s. On any failure it still exits 0 and prints `{"error": "..."}` and logs the cause, so a
 poller never crashes. The app suggests gating a runaway group with `rule add --comm <name>` (never a `kind`
 `agent-runtime` group: Claude Code itself); nothing is gated until J says so.
+
+### meter: who uses the whole Mac, and the renice pass
+
+`meter tick` is the one actor (the app calls it every 10 s; with no app nothing is lowered). It samples every
+process twice 0.5 s apart: J's own by exact CPU-time deltas (`proc_pid_rusage`), other users' (root,
+`_spotlight`) by `ps` %cpu, flagged `approx` (libproc refuses them without sudo). Classes, first match:
+`in_line` (inside an admitted job), `agent_runtime` (Claude Code and its MCP servers), `agents_outside` (a `claude`
+process is an ancestor; attributed by `procs` to that session id and folder), `j_apps` (J's uid, inside a `.app`
+or a shell J started), `system` (another uid, or under `/System`, `/usr/libexec`, `/usr/sbin`, `/Library/Apple`),
+`other`. `procs --json` schema 2 sends them as `classes` (cores, summing to the logical CPUs; scaled down when approximate
+readings overshoot, `idle` never negative), plus `system_top`, `j_apps_top`, and per agent `session`, `outside_cores`,
+`hot_since`, `reniced`; `status --json` sends `renice` and `reniced_today`.
+
+Renice: on by default. A process of class `agents_outside`, J's uid, at or above `cores` (0.8) on every tick for `after`
+seconds (60) gets `setpriority(2, pid, 10)`, once. Never a signal, never `taskpolicy`, never background QoS, never sudo.
+Protected whatever the class: anything with no `claude` ancestor, a job inside the door, the guard's own waiters and
+`cpu-guard` processes, Pro Tools, Avid, `coreaudiod`, `WindowServer`, `Finder`, `Dock`, or a child of one. A pid that
+exits is skipped; EPERM is logged once and never retried. A priority cannot be raised back without root, so every renice
+is logged and listed. `--dry-run` reads and reports `would_lower`, writes and lowers nothing. State: `state.meter`
+(`streaks` since-times, `reniced`, `refused`, `at`, `day`, `count`); a gap over 35 s between ticks restarts every streak.
 
 ### rule: gate more than the built-in list
 
@@ -229,7 +330,10 @@ once every 5 minutes): custom rules are off, the built-in list still gates (the 
 it cannot read). The CLI treats a `rules` that is not a list as a corrupt file (below); a malformed entry
 is skipped by `rule ls` and never answers for `rule add`.
 
-- `status --json` is frozen in `docs/status-schema.json` (sample: `docs/status-sample.json`).
+- `status --json` is frozen in `docs/status-schema.json` (sample: `docs/status-sample.json`). The 0.1.10 fields (RAM, backfill, keepers,
+  linked Macs, renice) are in the same schema marked `x-pending` (optional, not sent yet; the lane that sends one deletes its marker);
+  their sample is `docs/status-sample-next.json`. `procs --json` schema 2 is `docs/procs-schema.json` (pending fields marked the same way,
+  sample `docs/procs-sample-2.json`). The app builds against these files.
   The menu-bar app reads it and `procs --json` and runs only `lane set`, `pool set`, `pool auto` and `rule add`.
 - Nested call with `CPU_GUARD_HELD=1` goes straight through (no second slot).
 - `enter` fails open: any internal error prints nothing to stdout, logs it, exits 0, and the job runs
@@ -244,7 +348,7 @@ is skipped by `rule ls` and never answers for `rule add`.
 - A waiting `enter` whose stderr closes (the agent's pipe went away) stays in line and logs `stderr closed`
   once. Before, it died with BrokenPipeError, failed open and let the build run ungated (8 times on
   2026-12-09, `enter failed: BrokenPipeError` in the log).
-- Waiters poll every 2 s (env `CPU_GUARD_POLL` for tests) and use no CPU between polls.
+- Waiters wake the moment `slots/` changes (a keeper admits or releases) and otherwise poll every 2 s (env `CPU_GUARD_POLL` for tests) for the CPU smoothing; between wakes they use no CPU.
 
 ## Data and logs
 
@@ -283,10 +387,14 @@ sh uninstall.sh    # removes the entry, Trashes the files, keeps ~/.cpu-guard (-
 ~/.claude/scripts/sync-claude-setup.sh   # carries it to account #2 and Sofia
 ```
 
-Installed layout: `~/.claude/scripts/cpu-guard`, `~/.claude/scripts/cpu-guard-lib/houselog.py`,
-`~/.claude/hooks/cpu-guard-door` (sh launcher) + `cpu-guard-door.py`. Edit in this repo, never the
-installed copies. The pieces find each other by layout, no env override: the CLI loads the door from
-`../hooks/cpu-guard-door.py` and `houselog.py` from `cpu-guard-lib/` (installed) or `../lib/` (repo, app kit);
+Installed layout: `~/.claude/scripts/cpu-guard` (the entry), `~/.claude/scripts/cpu-guard-lib/houselog.py`,
+`~/.claude/scripts/cpu-guard-lib/cpuguard-<VERSION>-<hash>/` (the package, one folder per release),
+`~/.claude/scripts/cpu-guard-lib/current` (one line naming the release in use), `~/.claude/hooks/cpu-guard-door` (sh launcher) + `cpu-guard-door.py`.
+`install.sh` copies the package into a new release folder, swaps `current` with a temp file and a rename, replaces the entry last,
+keeps the previous release and Trashes older ones. `current` is a plain file, not a symlink, because `sync-claude-setup.sh` copies with
+`rsync -ric`, which skips symlinks. Edit in this repo, never the installed copies. The pieces find each other by layout, no env override:
+the entry loads the package from the release `current` names (installed) or `../lib/cpuguard` (repo, app kit); the CLI loads the door from
+`../hooks/cpu-guard-door.py` and `houselog.py` from the folder that holds the package (`cpu-guard-lib/` installed, `../lib/` repo and app kit);
 the door loads the CLI from `../scripts/cpu-guard` (installed) or `../bin/cpu-guard` (repo, app kit).
 `uninstall.sh` needs `python3` like `install.sh`; without it, it changes nothing. Env for tests: `CPU_GUARD_CLAUDE_DIR`, `CPU_GUARD_SETTINGS`, `CPU_GUARD_HOME`,
 `CPU_GUARD_TRASH`.
@@ -295,12 +403,13 @@ the door loads the CLI from `../scripts/cpu-guard` (installed) or `../bin/cpu-gu
 
 ```
 app/build-app.sh          # CPU Savior.app, universal, smoke-tested (output on /Volumes/MBP 2026/10-dev/CPUsavior-build)
-app/build-pkg.sh          # that, then an UNSIGNED "CPU Savior-<version>.pkg" for goatdapps.com (installs into /Applications)
+app/build-pkg.sh          # that, then a signed "CPU Savior-<version>.pkg" for goatdapps.com (installs into /Applications)
+app/scripts/notarize.sh   # Apple notarizes it; the ticket is stapled and Gatekeeper must accept it
 ```
 
 - `build-pkg.sh` packages nothing from an app that fails the house-kit gate: `app/scripts/release.sh --check-only
-  --app-path <app>` (the kit's Release module, copied as is; `app/scripts/release.conf` is this app's). Signing,
-  notarizing and the DMG in that script are never run for this app.
+  --app-path <app>` (the kit's Release module, copied as is; `app/scripts/release.conf` is this app's). The signing,
+  notarizing and DMG steps of that script are never run for this app; it has its own, below.
 
 - The app carries this repo's CLI, lib, hook, `install.sh`, `uninstall.sh` and `VERSION` in `Contents/Resources/claude-connect/`
   (copied by `build-app.sh`; one source). A friend who installs only the .pkg gets a **Connect to Claude Code** card in the popover
@@ -309,30 +418,37 @@ app/build-pkg.sh          # that, then an UNSIGNED "CPU Savior-<version>.pkg" fo
 - One `VERSION` file drives the app, the kit and the CLI: `build-app.sh` stamps it into the CLI's `__version__`
   (`app/scripts/version.sh cli`). The card shows when the installed `cpu-guard --version` is older than the bundled `VERSION`
   (compared as dotted numbers) or missing.
-- Not signed, not notarized (J, 2026-12-08). Store text and the "Open Anyway" steps: `docs/store-listing.md`.
+- Signed and notarized from 0.1.10 on (J, 2026-12-22); 0.1.9 and older are not. `build-app.sh` signs every Mach-O inside out
+  with Developer ID Application (hardened runtime, secure timestamp; the app needs no entitlements), `build-pkg.sh` signs the
+  package with Developer ID Installer, `notarize.sh` submits and staples it. Identities and the notary keychain profile live
+  in `app/scripts/release.conf`; the checks in `app/scripts/signing.sh`. `--no-smoke` builds without launching the app, names
+  the package `-NOSMOKE` and stamps the app as untested. The app also carries its commit and whether the tree was dirty;
+  `publish.sh` refuses untested, dirty or another commit. Debug symbols go to `$CPU_GUARD_BUILD/dsym/`, not into the app. Store text: `docs/store-listing.md`.
 
 **Updates (Sparkle 2, from GitHub Releases).** The app's *Check for Updates…* and its daily silent check read
 `https://github.com/thuhmadhatter42/CPUsavior/releases/latest/download/appcast.xml`. Each release `cpu-guard-<version>` carries
 two assets: `appcast.xml` (one item) and `CPU-Savior-<version>.pkg` (byte-identical to the store's `CPU Savior-<version>.pkg`;
 the name has no space because GitHub renames spaces, and the enclosure URL must be the URL GitHub serves). The feed, Sparkle
 account (`cpusavior`) and public key are in `app/scripts/release.conf`; `build-app.sh` writes them into Info.plist.
-The EdDSA private key lives in the login keychain only. Sparkle's EdDSA signature is the trust; the app stays unsigned.
+The EdDSA private key lives in the login keychain only. Sparkle's EdDSA signature is the trust for updates, made over the stapled package.
 
 ```
 git tag cpu-guard-<version> && git push origin main cpu-guard-<version>    # the version is committed and tagged first
 app/build-pkg.sh                       # from THAT commit: the app's build number is the commit count
+app/scripts/notarize.sh                # before publishing
 app/scripts/publish.sh --dry-run       # checks + signs + writes the appcast, no GitHub write
 app/scripts/publish.sh                 # draft release -> checks names/sizes/digests -> latest -> both URLs must answer 200
 ```
 
-- `publish.sh` refuses: a dirty tree; HEAD not at the tag, or the tag not on origin; a pkg that is another version, was built from
+- `publish.sh` refuses: a pkg that is unsigned, not stapled or not accepted as Notarized Developer ID; a dirty tree; HEAD not at the tag, or the tag not on origin; a pkg that is another version, was built from
   another commit, or whose app lacks this feed/key; a keychain key that is not the one the app embeds; a missing What's New
   section; a release that already exists with anything but this exact pkg. Every step and failure is logged to
-  `$CPU_GUARD_BUILD/logs/publish-<version>.log`. Tests: `tests/test_publish_sh.py` (stand-ins for gh, curl and the keychain tools).
+  `$CPU_GUARD_BUILD/logs/publish-<version>.log`. Tests: `tests/test_publish_sh.py` (stand-ins for gh, curl, Apple's checking tools and the keychain tools).
 - Sparkle's `generate_appcast` does not do `.pkg` ("does not support package-based (.pkg) updates"); `publish.sh` signs with
   `sign_update` and writes the item. An update asks for the Mac's admin password (Sparkle runs `installer -pkg` as root).
-- A copy installed by this .pkg updates; a copy dragged into a folder (its Autoupdate helper owned by a user, not root) is
-  refused by Sparkle for package updates (`Autoupdate/SUInstaller.m`). Install from the .pkg.
+- A copy installed by this .pkg updates. The update from 0.1.9 (ad hoc signed) is run by 0.1.9's own helper, which Sparkle
+  refuses for package updates unless it is owned by root inside the app (`Autoupdate/SUInstaller.m`): a copy dragged into a
+  folder is not. Install from the .pkg.
 
 ## The app's session map
 
@@ -388,3 +504,24 @@ from its own stderr file.
 The app's own tests: `cd app && swift test` (or `app/build-app.sh --test`); they run the real `install.sh` / `uninstall.sh` against a temp folder.
 
 Python 3.9+, stdlib only. Version: `VERSION`; tag `cpu-guard-<version>`.
+
+
+## RAM per job, backfill, the stalled head, the wrapper (0.1.10, lane A)
+
+- **RAM** is charged at the door like cores. A job's need, first that applies: `--mem GB` (asked), `lane set L --mem GB` (lane), what past runs of
+  the lane and kind peaked at (learned: p90 of `mem_peak` x 1.2, three finished runs), 2 GB a core (default). Capped at total minus the reserve.
+  `usage.measure` writes `mem_now` and `mem_peak` (summed `phys_footprint` of the job's tree) from every waiter pass and every `status`.
+  RAM free for jobs = smoothed available RAM - `mem_reserve_gb` (auto: a quarter of RAM) - what each running job may still grow to.
+  A head that does not fit waits as `ram`; with nothing running the head always goes in. Memory is in GB everywhere.
+- **Backfill** (`pool set-backfill`, default `safe`): while the head waits on ceiling, cores or RAM, a later job starts only when the head would still
+  fit at the moment the running jobs could free it (rule b, no estimate needed). `easy` also starts a job whose lane and kind have at least five
+  past runs and should end before that moment (rule a). `off` is the strict line. Each pass checks whether backfilled jobs are what holds the head;
+  if so it records `backfill_delay`, logs once, and starts no more backfill until the head is in. A rule-a job that outlives its estimate while the
+  head waits strikes its lane and kind: rule b only for the next 10 runs. Load and memory-pressure holds block everyone, as before.
+- **A stalled head**: a head that is ready but has not taken its slot within 10 s (a waiter from before an install, running the old rule) is passed
+  over; the next ready job may go until the head takes it. Logged once as `passed over`.
+- **The wrapper** the door hands back is `__cg=$(cpu-guard enter ...); __cgrc=$?; if [ "$__cgrc" -ge 128 ]; then (exit "$__cgrc"); else eval "$__cg"; fi && CMD`.
+  The old `eval "$(...)" && CMD` ran the command when the waiter was killed (SIGKILL leaves the substitution empty and `eval ""` returns 0).
+  Now the exit code of `enter` is read first: 128 or more means the waiter was killed or interrupted, so the command does not run and the code is
+  passed on. Any other code (a Python traceback is 1, a missing CLI is 127) and an empty answer let the command through, so a broken or missing
+  guard never blocks work. `enter` itself still fails open on its own errors by exiting 0. Tested in `sh`, `bash` and `zsh` (`tests/test_wrapper.py`).

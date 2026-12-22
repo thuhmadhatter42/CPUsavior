@@ -1,16 +1,4 @@
 #!/bin/bash
-# smoke-test-dmg.sh <dmg> <AppName>
-# Simulates a user downloading the DMG in a browser and checks the app would really work.
-# Generalised from Jlipper (scripts/lib/smoke-test-dmg.sh).
-#   1. copy the DMG to a temp dir and stamp com.apple.quarantine on it (as Safari/Chrome do)
-#   2. Gatekeeper-assess the quarantined DMG, mount it, check the app and the Applications link are on it
-#   3. copy the app out (as a drag to /Applications), stamp quarantine on the copy
-#   4. spctl + codesign --deep --strict + stapler on the copy
-#   5. SMOKE_LAUNCH=1: launch the quarantined copy through LaunchServices with `--smoke-test <file>`, once per
-#      CPU this Mac can run, and require the app to write OK into that file. The app's side of this is a
-#      windowless self-check (sample/Sources/HouseSample/Smoke.swift is the pattern).
-# Always unmounts and deletes its temp dir. Exit non-zero on any failure. Log: appended to $LOG_FILE if the
-# caller set it, else <repo>/scripts/logs/smoke-test.log.
 set -eE -o pipefail
 SCRIPT_LABEL="smoke-test"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -65,7 +53,6 @@ done
 
 if [ "${SMOKE_LAUNCH:-0}" = "1" ]; then
   step "smoke 5: launch the app via LaunchServices (--smoke-test)"
-  # Every CPU the app claims that this Mac can run (x86_64 through Rosetta on Apple silicon).
   HOST="$(uname -m)"; ARCHS=""
   for A in ${SMOKE_ARCHS_WANTED:-$HOST}; do
     if [ "$A" = "$HOST" ]; then ARCHS="$ARCHS $A"

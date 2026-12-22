@@ -1,9 +1,8 @@
 import SwiftUI
 import XCTest
-@testable import CPUGuard   // CHANGE: the app's module name
+@testable import CPUGuard
 
 final class TipsTests: XCTestCase {
-    /// THE test that holds the app to Board Talk: every tip in the app's table passes every rule.
     func testEveryTipInTheAppsTableIsBoardTalk() {
         XCTAssertEqual(HouseTips.problems(HouseTips.all), [], "see BOARD-TALK.md")
         XCTAssertFalse(HouseTips.all.isEmpty, "the table lists the app's tips")

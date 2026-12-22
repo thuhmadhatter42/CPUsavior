@@ -1,9 +1,7 @@
 import XCTest
 @testable import CPUGuard
 
-/// The app's own tests: the status contract decodes, each control turns into the right CLI command,
-/// and a real round trip through the fake CLI (Tests/fake-cpu-guard) records exactly that command.
-final class GuardTests: XCTestCase {
+final class GuardTests: DecodingTestCase {
     static var fakeDir: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("fake-cpu-guard")
@@ -11,11 +9,10 @@ final class GuardTests: XCTestCase {
 
     func sample() throws -> Data { try Data(contentsOf: Self.fakeDir.appendingPathComponent("status-sample.json")) }
 
-    /// The plan's own example: a status as a CLI before 0.1.3 sends it (none of the optional keys).
     static let planExample = #"{"version":"0.1.0","host":"js-macbook-pro","pool":8,"cores_in_use":4,"load":[5.1,6.0,7.2],"lanes":[{"name":"Jtools","cores":4,"priority":"normal","door":"open","running":1,"waiting":2}],"running":[{"ticket":"t-17","lane":"Jtools","who":"54a32719","label":"waf build","cores":4,"pids":[12345],"since":"2026-12-08T15:01:02-08:00"}],"queue":[{"ticket":"t-18","lane":"Jtools","who":"54a32719","label":"waf build","position":1,"blocked_by":"cores","since":"2026-12-08T15:01:10-08:00"}]}"#
 
     func testSampleDecodes() throws {
-        let s = try GuardStatus.decode(sample())
+        let s = try Decoded.status(sample())
         XCTAssertEqual(s.pool, 8)
         XCTAssertEqual(s.poolMode, "set")
         XCTAssertEqual(s.poolCalculated, 10)
@@ -52,7 +49,7 @@ final class GuardTests: XCTestCase {
     }
 
     func testThePlansOwnExampleDecodes() throws {
-        let s = try GuardStatus.decode(Data(Self.planExample.utf8))
+        let s = try Decoded.status(Data(Self.planExample.utf8))
         XCTAssertNil(s.coresBusy)
         XCTAssertEqual(s.inUseText(pool: 8), "4/8")
         XCTAssertEqual(s.litCores(pool: 8), 4)
@@ -63,11 +60,9 @@ final class GuardTests: XCTestCase {
         XCTAssertEqual(s.running.first?.cores, 4)
     }
 
-    /// Keys a newer CLI adds are ignored; a required key that is missing is a decode failure, never a made-up
-    /// default (a lane with no cores used to read as 4 cores).
     func testAddedKeysAreIgnoredAndMissingRequiredOnesAreAnError() throws {
         let good = #"{"version":"0.1.0","host":"h","pool":6,"cores_in_use":0,"load":[1,1,1],"extra":{"x":1},"lanes":[{"name":"a","cores":2,"priority":"normal","door":"open","running":0,"waiting":0,"new":true}],"running":[],"queue":[]}"#
-        let s = try GuardStatus.decode(Data(good.utf8))
+        let s = try Decoded.status(Data(good.utf8))
         XCTAssertEqual(s.pool, 6)
         XCTAssertEqual(s.lanes.first?.cores, 2)
         XCTAssertNil(s.poolMode, "an older CLI's status reads without the 0.1.3 keys")
@@ -75,19 +70,18 @@ final class GuardTests: XCTestCase {
         for drop in [#""cores":2,"#, #""host":"h","#, #","running":[]"#, #""cores_in_use":0,"#] {
             let bad = good.replacingOccurrences(of: drop, with: "")
             XCTAssertNotEqual(bad, good, drop)
-            XCTAssertThrowsError(try GuardStatus.decode(Data(bad.utf8)), "without \(drop)")
+            XCTAssertThrowsError(try Decoded.status(Data(bad.utf8)), "without \(drop)")
         }
     }
 
-    /// The CLI's own frozen sample (docs/status-sample.json) reads.
     func testTheEnginesSampleDecodes() throws {
-        let s = try GuardStatus.decode(Data(contentsOf: SchemaTests.docs.appendingPathComponent("status-sample.json")))
+        let s = try Decoded.status(Data(contentsOf: SchemaTests.docs.appendingPathComponent("status-sample.json")))
         XCTAssertFalse(s.lanes.isEmpty)
     }
 
     func testSomethingElseIsADecodeError() {
-        XCTAssertThrowsError(try GuardStatus.decode(Data(#"{"hello":1}"#.utf8)))
-        XCTAssertThrowsError(try GuardStatus.decode(Data("cpu-guard: waiting".utf8)))
+        XCTAssertThrowsError(try Decoded.status(Data(#"{"hello":1}"#.utf8)))
+        XCTAssertThrowsError(try Decoded.status(Data("cpu-guard: waiting".utf8)))
     }
 
     func testEachControlIsTheRightCommand() {
@@ -116,13 +110,11 @@ final class GuardTests: XCTestCase {
         XCTAssertEqual(GuardCLI.resolvedPath(env: ["CPU_GUARD_CLI": "/tmp/y"], defaults: d), "/tmp/y")
     }
 
-    // MARK: round trip through the fake CLI
-
     private func withFake(_ body: (GuardCLI, URL) throws -> Void) rethrows {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fake-cpu-guard-\(UUID().uuidString)")
         setenv("FAKE_CPU_GUARD_DIR", dir.path, 1)
         defer { unsetenv("FAKE_CPU_GUARD_DIR"); unsetenv("FAKE_CPU_GUARD_FAIL"); try? FileManager.default.removeItem(at: dir) }
-        try body(GuardCLI(path: Self.fakeDir.appendingPathComponent("cpu-guard").path), dir)
+        try body(Decoded.cli(path: Self.fakeDir.appendingPathComponent("cpu-guard").path), dir)
     }
 
     func testFakeRoundTripRecordsTheLaneSetCommand() throws {
@@ -140,9 +132,8 @@ final class GuardTests: XCTestCase {
         }
     }
 
-    /// A lane's cores: its own, else the engine's default_cores for a lane with no job yet, else not known (never 4).
     func testLaneCoresComeFromTheLaneOrTheEnginesDefault() throws {
-        var s = try GuardStatus.decode(sample())
+        var s = try Decoded.status(sample())
         s.defaultCores = 6
         XCTAssertEqual(s.cores(forLane: "cpu-guard"), 2)
         XCTAssertEqual(s.cores(forLane: "a-new-lane"), 6)
@@ -154,7 +145,6 @@ final class GuardTests: XCTestCase {
     func testAFailingCLIIsAnErrorWithItsStderr() throws {
         try withFake { cli, _ in
             setenv("FAKE_CPU_GUARD_FAIL", "1", 1)
-            // status exits 1 when it cannot read the machine (sysctl, 0.1.4): an error with its words, never a status
             guard case let .failure(.exit(_, src, serr)) = cli.status() else { return XCTFail("status should fail") }
             XCTAssertEqual(src, 1)
             XCTAssertTrue(serr.contains("told to fail"))
@@ -167,7 +157,33 @@ final class GuardTests: XCTestCase {
     }
 
     func testAMissingCLIIsNotFound() {
-        let r = GuardCLI(path: "/nonexistent/cpu-guard").status()
+        let r = Decoded.cli(path: "/nonexistent/cpu-guard").status()
         guard case .failure(.notFound) = r else { return XCTFail("expected notFound, got \(r)") }
+    }
+
+    func testGuardedUseCountsBookedCoresForJobsWithoutAReading() throws {
+        var s = try Decoded.status(sample())
+        XCTAssertGreaterThan(s.running.count, 0)
+        s.running = [s.running[0], s.running[0], s.running[0]]
+        s.running[0].coresUsed = 1.5; s.running[0].cores = 4
+        s.running[1].coresUsed = nil; s.running[1].cores = 3
+        s.running[2].coresUsed = 0.5; s.running[2].cores = 2
+        XCTAssertEqual(try XCTUnwrap(s.guardedUse), 1.5 + 3 + 0.5, accuracy: 1e-9)
+        XCTAssertEqual(s.inUseText(pool: 8), "5.0/8")
+    }
+
+    func testSpokenUseReadsOfCores() throws {
+        let s = try Decoded.status(sample())
+        XCTAssertEqual(s.spokenUse(pool: 8), "2.4 of 8 cores")
+    }
+
+    func testLabelTurnsRedPastThePoolOnly() {
+        typealias T = LabelTone
+        XCTAssertEqual(T.pick(hot: false, failing: false, use: 8.1, pool: 8, running: true), .alarm)
+        XCTAssertEqual(T.pick(hot: false, failing: false, use: 8.0, pool: 8, running: true), .running)
+        XCTAssertEqual(T.pick(hot: false, failing: false, use: 7.9, pool: 8, running: false), .idle)
+        XCTAssertEqual(T.pick(hot: true, failing: false, use: 1, pool: 8, running: true), .alarm)
+        XCTAssertEqual(T.pick(hot: false, failing: true, use: nil, pool: 0, running: false), .warn)
+        XCTAssertEqual(T.pick(hot: false, failing: true, use: 9, pool: 8, running: false), .alarm)
     }
 }

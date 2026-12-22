@@ -1,6 +1,6 @@
 import SwiftUI
 import XCTest
-@testable import CPUGuard   // CHANGE: the app's module name
+@testable import CPUGuard
 
 @MainActor
 final class HelpMenuTests: XCTestCase {
@@ -18,7 +18,6 @@ final class HelpMenuTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
-    /// A fresh folder per bundle: Bundle caches what a folder held the first time it looked.
     private func bundle(_ files: [String], version: String? = nil) throws -> Bundle {
         let d = dir.appendingPathComponent("\(UUID().uuidString).bundle")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
@@ -36,7 +35,6 @@ final class HelpMenuTests: XCTestCase {
         XCTAssertEqual(opened, ["Manual.html", "WhatsNew.html"])
     }
 
-    /// A page that is not in the bundle opens nothing and says so (it is logged as an error).
     func testAMissingPageIsReportedNotSilent() throws {
         let b = try bundle(["Manual.pdf"])
         var opened = 0
@@ -77,7 +75,6 @@ final class HelpMenuTests: XCTestCase {
         render(DoctorSheet(center: c))
     }
 
-    /// Lay the view out in an off-screen hosting view (no window): its body really runs.
     private func render<V: View>(_ view: V) {
         let host = NSHostingView(rootView: view.accentRoot())
         host.frame = NSRect(x: 0, y: 0, width: 600, height: 600)

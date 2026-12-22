@@ -1,21 +1,7 @@
 import Foundation
 import SwiftUI
 
-// CONNECT TO CLAUDE CODE. A friend who installs the .pkg has the app but no `cpu-guard` command and no door hook.
-// The app carries both inside Contents/Resources/claude-connect/ (copied by the build from the repo's own files:
-// bin/, lib/, hooks/, install.sh, uninstall.sh, VERSION: one source). One click runs that folder's install.sh
-// for the current user: it backs settings.json up, is idempotent and never needs sudo. "Disconnect" runs uninstall.sh
-// (everything goes to the Trash, never rm; ~/.cpu-guard is kept).
-//
-// Nothing here runs by itself: the state is only READ (file exists? `cpu-guard --version`), and the two scripts run
-// only from a click (the card, or the menu items). Every run is logged: command, exit code, stdout, stderr.
-//
-// Where Claude Code lives: env CPU_GUARD_CLAUDE_DIR (the same variable install.sh reads, so tests and screenshots
-// can point both at a temp folder), else ~/.claude.
-
-/// Dotted version numbers ("0.1.10" > "0.1.2"). Compared as numbers, a missing part counts as 0.
 enum DottedVersion {
-    /// The first N.N(.N...) in `text` ("cpu-guard 0.1.2 (fake)" -> [0, 1, 2]); nil when there is none.
     static func parse(_ text: String) -> [Int]? {
         guard let r = text.range(of: #"\d+(\.\d+)*"#, options: .regularExpression) else { return nil }
         let parts = text[r].split(separator: ".").compactMap { Int($0) }
@@ -30,7 +16,6 @@ enum DottedVersion {
         return .orderedSame
     }
 
-    /// nil when either side has no number in it.
     static func compare(_ a: String, _ b: String) -> ComparisonResult? {
         guard let x = parse(a), let y = parse(b) else { return nil }
         return compare(x, y)
@@ -38,12 +23,11 @@ enum DottedVersion {
 }
 
 enum ConnectState: Equatable {
-    case claudeMissing                                   // no Claude Code folder: nothing to connect to
-    case notConnected                                    // Claude Code is there, the cpu-guard command is not
-    case older(installed: String?, bundled: String)      // installed one is older than this app's (nil = it would not say)
-    case current(String)                                 // installed >= bundled: nothing to do
+    case claudeMissing
+    case notConnected
+    case older(installed: String?, bundled: String)
+    case current(String)
 
-    /// The popover shows the Connect card for these.
     var needsCard: Bool {
         switch self {
         case .current: return false
@@ -55,7 +39,6 @@ enum ConnectState: Equatable {
 
 struct ConnectPaths: Equatable {
     var claudeDir: URL
-    /// The bundled kit (Resources/claude-connect). nil = this build has none.
     var kit: URL?
 
     static func current(env: [String: String] = ProcessInfo.processInfo.environment, bundle: Bundle = .main) -> ConnectPaths {
@@ -69,7 +52,6 @@ struct ConnectPaths: Equatable {
     var installScript: URL? { kit?.appendingPathComponent("install.sh") }
     var uninstallScript: URL? { kit?.appendingPathComponent("uninstall.sh") }
 
-    /// The version of the bundled kit (its VERSION file), nil when the kit or file is missing.
     var bundledVersion: String? {
         guard let kit, let s = try? String(contentsOf: kit.appendingPathComponent("VERSION"), encoding: .utf8) else { return nil }
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -78,7 +60,6 @@ struct ConnectPaths: Equatable {
 }
 
 enum ConnectProbe {
-    /// `cpu-guard --version` of the installed command. nil: it would not run or printed no number (logged, with why).
     static func installedVersion(of cli: URL, env: [String: String] = ProcessInfo.processInfo.environment,
                                  log: AppLog = .shared) -> String? {
         let cmd = Runner.shown(cli.path, ["--version"])
@@ -96,7 +77,6 @@ enum ConnectProbe {
         }
     }
 
-    /// The card's three states (plus "Claude Code is not here"). `installed` is injected so a test can run without a process.
     static func state(paths: ConnectPaths, installed: (URL) -> String? = { installedVersion(of: $0) }) -> ConnectState {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: paths.claudeDir.path, isDirectory: &isDir), isDir.boolValue else { return .claudeMissing }
@@ -119,14 +99,11 @@ enum ConnectAction: String {
 struct ConnectOutcome: Equatable {
     var action: ConnectAction
     var ok: Bool
-    /// One plain sentence for the card.
     var message: String
-    /// What the script printed (stdout then stderr), for the log and the details line.
     var detail: String
 }
 
 enum ConnectRunner {
-    /// Runs the bundled script for the current user. Blocking: call it off the main thread. Logs command, exit code, stdout, stderr.
     static func run(_ action: ConnectAction, paths: ConnectPaths, env: [String: String] = ProcessInfo.processInfo.environment,
                     log: AppLog = .shared, timeout: TimeInterval = 90) -> ConnectOutcome {
         let script = action == .connect ? paths.installScript : paths.uninstallScript
@@ -158,24 +135,21 @@ enum ConnectRunner {
     }
 }
 
-/// What the popover and the menus read. Reads the state at launch, whenever the popover opens, and after a click.
 @MainActor
 final class ConnectModel: ObservableObject {
     static let shared = ConnectModel()
 
-    @Published private(set) var state: ConnectState = .current("")   // quiet until the first read
+    @Published private(set) var state: ConnectState = .current("")
     @Published private(set) var outcome: ConnectOutcome?
     @Published private(set) var busy = false
     private var started = false
     let paths: () -> ConnectPaths
 
-    /// `state` lets a test or a screenshot start in a given state; `paths` is where Claude Code and the kit are.
     init(state: ConnectState = .current(""), paths: @escaping () -> ConnectPaths = { ConnectPaths.current() }) {
         self.state = state
         self.paths = paths
     }
 
-    /// Off the main thread: `--version` is a process.
     func refresh() {
         let p = paths()
         DispatchQueue.global().async {
@@ -210,8 +184,6 @@ final class ConnectModel: ObservableObject {
 
     func dismissOutcome() { outcome = nil }
 }
-
-// MARK: - the card
 
 struct ConnectCard: View {
     @ObservedObject var model: ConnectModel

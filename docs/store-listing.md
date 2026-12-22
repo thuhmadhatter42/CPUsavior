@@ -7,7 +7,8 @@ status: draft, not published
 # CPU Savior on goatdapps.com — listing
 
 Prepared 2026-12-08 for J's go. **Nothing is uploaded.** Format follows `goat-sync/active-ideas/goatd-apps/jollector-listing.md`.
-Decisions (J, 2026-12-08 20:23-20:32): shown name "CPU Savior", NOT signed or notarized, goes on goatdapps.com for friends.
+Decisions (J, 2026-12-08 20:23-20:32): shown name "CPU Savior", goes on goatdapps.com for friends.
+J, 2026-12-22: signed with Developer ID and notarized by Apple, from 0.1.10 on (0.1.9 and older are not).
 
 ## Listing fields (the `goatd.mjs app create` fields, same as the admin form)
 
@@ -23,9 +24,9 @@ Decisions (J, 2026-12-08 20:23-20:32): shown name "CPU Savior", NOT signed or no
 | made_by | J |
 | install_command | (blank — Mac apps use the download button) |
 | status | **draft** until J says live |
-| version number | 0.1.3 |
+| version number | 0.1.10 |
 | version notes | First public release. Menu-bar window onto the CPU door; see which Claude session is using your CPU; one-click Connect to Claude Code. |
-| file | `CPU Savior-0.1.3.pkg` (unsigned, built by `app/build-pkg.sh`; lives in `/Volumes/MBP 2026/10-dev/CPUsavior-build/`) |
+| file | `CPU Savior-0.1.10.pkg` (signed and notarized: `app/build-pkg.sh`, then `app/scripts/notarize.sh`; lives in `/Volumes/MBP 2026/10-dev/CPUsavior-build/`) |
 | icon | "Six of Eight" (J's pick 2026-12-08 21:26), built into the app; upload `design/icon/final/cpusavior-mac.png` (1024) |
 | screenshots | The popover with a few lanes, and the Connect card. Made from the fake CLI (`app/Tests/fake-cpu-guard`) so no real project names show. |
 
@@ -66,25 +67,19 @@ node ~/.goatd/goatd.mjs app create --name "CPU Savior" --slug cpu-savior --type 
   --description "<description above>" \
   --works-on "macOS 12 or newer, Intel and Apple silicon. Needs Claude Code, and Python 3 (macOS offers to install it the first time it is needed)." \
   --permissions "<permissions above>" --made-by "J"
-node ~/.goatd/goatd.mjs app release cpu-savior --file "/Volumes/MBP 2026/10-dev/CPUsavior-build/CPU Savior-0.1.3.pkg" --version 0.1.3 \
+node ~/.goatd/goatd.mjs app release cpu-savior --file "/Volumes/MBP 2026/10-dev/CPUsavior-build/CPU Savior-0.1.10.pkg" --version 0.1.10 \
   --notes "First public release. Menu-bar window onto the CPU door; see which Claude session is using your CPU; one-click Connect to Claude Code." --draft
 # only on J's yes:
 node ~/.goatd/goatd.mjs app update cpu-savior --status live
 ```
 
-## The "Open Anyway" steps (paste into the store page, under Download)
+## Install steps (paste into the store page, under Download)
 
-**CPU Savior is not signed with an Apple certificate, so your Mac will warn you the first time. It is safe to open if you got it from this page. Here is how:**
+**From version 0.1.10, CPU Savior is signed with an Apple Developer ID and notarized by Apple.**
 
-1. Download `CPU Savior-0.1.3.pkg` and double-click it.
-2. Your Mac says it "can't be opened" or "Apple could not verify" it. Click **Done** (or **OK**). Do not click Move to Trash.
-3. Open **System Settings** (the Apple menu, top left) and click **Privacy & Security** in the list on the left.
-4. Scroll down to the **Security** section. You will see a line saying "CPU Savior-0.1.3.pkg was blocked". Click **Open Anyway**.
-5. Type your Mac password (or use Touch ID) and click **Open Anyway** once more.
-6. The installer opens. Click **Continue**, then **Install**, and type your password when it asks. It puts "CPU Savior" in your Applications folder.
-7. Open **CPU Savior** from Applications. If the Mac blocks the app too, repeat steps 3 to 5 (the line will name "CPU Savior" this time).
-8. A small number such as 4/8 appears in your menu bar, at the top right. Click it. If you use Claude Code, click **Connect to Claude Code** on the card.
-
-On macOS 12 (Monterey) there is no Open Anyway line to look for at first: hold **Control**, click the .pkg, choose **Open**, then **Open** again in the box that appears.
+1. Download `CPU Savior-0.1.10.pkg` and double-click it.
+2. The installer opens. Click **Continue**, then **Install**, and type your password when it asks. It puts "CPU Savior" in your Applications folder.
+3. Open **CPU Savior** from Applications.
+4. A small number such as 4/8 appears in your menu bar, at the top right. Click it. If you use Claude Code, click **Connect to Claude Code** on the card.
 
 To remove it later: click the menu-bar icon, then the three dots, choose **Disconnect from Claude Code**, then **Uninstall CPU Savior…**.

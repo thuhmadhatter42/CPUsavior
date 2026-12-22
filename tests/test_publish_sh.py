@@ -1,6 +1,3 @@
-"""app/scripts/publish.sh against a throwaway git repo + origin, a REAL .pkg (pkgbuild), and stand-ins for the
-network and the keychain: gh, curl, sign_update, generate_keys. Nothing real is touched: no GitHub, no keychain,
-no ~/.claude. Every stand-in appends its arguments to a call log and answers from env vars / a state file."""
 import hashlib
 import json
 import os
@@ -104,6 +101,29 @@ echo "generate_keys $*" >> "$CALL_LOG"
 echo "${STUB_KEY:-$REAL_PUBKEY}"
 '''
 
+PKGUTIL_STUB = r'''#!/bin/bash
+if [ "$1" = --check-signature ]; then
+  echo "pkgutil $*" >> "$CALL_LOG"
+  [ -n "${STUB_UNSIGNED:-}" ] && { echo "Status: no signature"; exit 1; }
+  printf 'Package "x":\n   Certificate Chain:\n    1. %s\n' "${STUB_SIGNER:-Developer ID Installer: J Shriver (9WTFGV63S2)}"; exit 0
+fi
+exec /usr/sbin/pkgutil "$@"
+'''
+
+XCRUN_STUB = r'''#!/bin/bash
+echo "xcrun $*" >> "$CALL_LOG"
+[ "$1 $2" = "stapler validate" ] || { echo "unexpected xcrun $*" >&2; exit 99; }
+[ -z "${STUB_SWAP_FROM:-}" ] || cp "$STUB_SWAP_FROM" "$STUB_PKG"
+exit "${STUB_VALIDATE_RC:-0}"
+'''
+
+SPCTL_STUB = r'''#!/bin/bash
+echo "spctl $*" >> "$CALL_LOG"
+echo "${@: -1}: ${STUB_VERDICT:-accepted}" >&2
+echo "source=${STUB_SOURCE:-Notarized Developer ID}" >&2
+exit "${STUB_SPCTL_RC:-0}"
+'''
+
 WHATSNEW = """<!doctype html><body><h1>What's New</h1>
 <h2>9.8.7</h2>
 <ul><li>Check for Updates works.</li></ul>
@@ -114,7 +134,7 @@ WHATSNEW = """<!doctype html><body><h1>What's New</h1>
 
 
 def sh(*cmd, cwd=None, env=None):
-    r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+    r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, "%s: %s%s" % (cmd, r.stdout, r.stderr)
     return r.stdout.strip()
 
@@ -129,7 +149,8 @@ class PublishShTest(unittest.TestCase):
             os.makedirs(d)
         os.makedirs(os.path.join(self.repo, "app", "scripts"))
         shutil.copy(os.path.join(SCRIPTS, "publish.sh"), os.path.join(self.repo, "app", "scripts", "publish.sh"))
-        shutil.copy(os.path.join(SCRIPTS, "release.conf"), os.path.join(self.repo, "app", "scripts", "release.conf"))
+        for n in ("release.conf", "signing.sh"):
+            shutil.copy(os.path.join(SCRIPTS, n), os.path.join(self.repo, "app", "scripts", n))
         with open(os.path.join(self.repo, "VERSION"), "w") as f:
             f.write(V + "\n")
         self.git_env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
@@ -140,11 +161,11 @@ class PublishShTest(unittest.TestCase):
         self.git("commit", "-q", "-m", "release")
         self.git("tag", TAG)
         self.git("push", "-q", "origin", "main", TAG)
-        # stand-ins
         self.bin = os.path.join(self.stubs, "bin")
         self.sparkle = os.path.join(self.stubs, "sparkle")
         os.makedirs(self.bin); os.makedirs(self.sparkle)
         for d, name, body in ((self.bin, "gh", GH_STUB), (self.bin, "curl", CURL_STUB),
+                              (self.bin, "pkgutil", PKGUTIL_STUB), (self.bin, "xcrun", XCRUN_STUB), (self.bin, "spctl", SPCTL_STUB),
                               (self.sparkle, "sign_update", SIGN_STUB), (self.sparkle, "generate_keys", KEYS_STUB)):
             p = os.path.join(d, name)
             with open(p, "w") as f:
@@ -157,7 +178,8 @@ class PublishShTest(unittest.TestCase):
     def git(self, *args):
         return sh("git", "-C", self.repo, *args, env=self.git_env)
 
-    def build_pkg(self, version=V, build=None, feed=FEED, key=PUBKEY, whatsnew=WHATSNEW, ownership="recommended", name=None):
+    def build_pkg(self, version=V, build=None, feed=FEED, key=PUBKEY, whatsnew=WHATSNEW, ownership="recommended", name=None, commit=None, dirty=False, tested=True, note=""):
+        commit = commit if commit is not None else self.git("rev-parse", "HEAD")
         build = build if build is not None else self.git("rev-list", "--count", "HEAD")
         root = os.path.join(self.tmp, "pkgroot-%s" % (name or version))
         shutil.rmtree(root, True)
@@ -170,7 +192,8 @@ class PublishShTest(unittest.TestCase):
         with open(os.path.join(app, "Resources", "WhatsNew.html"), "w") as f:
             f.write(whatsnew)
         info = {"CFBundleShortVersionString": version, "CFBundleVersion": str(build), "LSMinimumSystemVersion": "12.0",
-                "SUFeedURL": feed, "SUPublicEDKey": key, "SUEnableAutomaticChecks": True, "SUScheduledCheckInterval": 86400}
+                "SUFeedURL": feed, "SUPublicEDKey": key, "SUEnableAutomaticChecks": True, "SUScheduledCheckInterval": 86400,
+                "CPUCommit": commit, "CPUDirty": dirty, "CPUSmokeTested": tested, "CPUNote": note}
         with open(os.path.join(app, "Info.plist"), "wb") as f:
             plistlib.dump(info, f)
         pkg = os.path.join(self.out, "CPU Savior-%s.pkg" % V)
@@ -196,7 +219,6 @@ class PublishShTest(unittest.TestCase):
     def writes(self, calls):
         return [c for c in calls if c.startswith(("gh release create", "gh release edit"))]
 
-    # ---- the good paths
     def test_a_dry_run_good(self):
         r, out, calls = self.run_publish("--dry-run")
         self.assertEqual(r.returncode, 0, out)
@@ -233,7 +255,7 @@ class PublishShTest(unittest.TestCase):
         w = self.writes(calls)
         self.assertEqual(len(w), 2, w)
         self.assertTrue(w[0].startswith("gh release create %s -R %s --draft --verify-tag" % (TAG, REPO_SLUG)), w[0])
-        self.assertIn("/%s " % ASSET, w[0] + " ")       # a space-free asset name
+        self.assertIn("/%s " % ASSET, w[0] + " ")
         self.assertIn("appcast.xml", w[0])
         self.assertNotIn("CPU Savior-", w[0].replace("CPU Savior %s" % V, ""))
         self.assertTrue(w[1].startswith("gh release edit %s -R %s --draft=false --latest" % (TAG, REPO_SLUG)), w[1])
@@ -248,11 +270,9 @@ class PublishShTest(unittest.TestCase):
 
     def test_a_same_release_only_final_check(self):
         r, out, calls = self.run_publish(STUB_RELEASE_STATE="same")
-        # the same pkg is already public; the feed stand-in has no appcast then, so the final check is what answers
         self.assertEqual(self.writes(calls), [], out)
         self.assertIn("only the final check runs", out)
 
-    # ---- phase 1 refusals: nothing public
     def refuses(self, expect, *args, **env):
         r, out, calls = self.run_publish(*args, **env)
         self.assertNotEqual(r.returncode, 0, out)
@@ -261,6 +281,55 @@ class PublishShTest(unittest.TestCase):
         self.assertIn("Public steps completed: none", out)
         self.assertEqual(self.writes(calls), [], "a refusal publishes nothing")
         return out
+
+    def test_b_unsigned_pkg(self):
+        self.refuses("is not signed", STUB_UNSIGNED="1")
+
+    def test_b_pkg_signed_by_somebody_else(self):
+        self.refuses("is not signed by", STUB_SIGNER="Developer ID Installer: Somebody (AAAAAAAAAA)")
+
+    def test_b_pkg_not_stapled(self):
+        self.refuses("no stapled notarization ticket", STUB_VALIDATE_RC="65")
+
+    def test_b_pkg_not_accepted(self):
+        self.refuses("does not accept", STUB_SPCTL_RC="3", STUB_VERDICT="rejected")
+
+    def test_b_pkg_accepted_but_not_notarized(self):
+        self.refuses("does not call", STUB_SOURCE="Developer ID")
+
+    def test_b_a_trial_under_the_release_name(self):
+        self.build_pkg(tested=False)
+        self.refuses("did not go through the smoke test")
+
+    def test_b_pkg_built_from_a_dirty_tree(self):
+        self.build_pkg(dirty=True)
+        self.refuses("uncommitted changes")
+
+    def test_b_pkg_same_count_other_commit(self):
+        self.build_pkg(commit="0" * 40)
+        self.refuses("is stamped with commit")
+
+    def test_b_the_checked_bytes_are_the_published_bytes(self):
+        good = open(self.pkg, "rb").read()
+        swapped = os.path.join(self.tmp, "swapped.pkg")
+        shutil.copy(self.build_pkg(note="swapped in after the checks"), swapped)
+        with open(self.pkg, "wb") as f:
+            f.write(good)
+        r, out, calls = self.run_publish("--dry-run", STUB_SWAP_FROM=swapped)
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(open(self.pkg, "rb").read(), open(swapped, "rb").read(), "the original changed during the run")
+        staged = os.path.join(self.out, "publish-%s" % V, ASSET)
+        self.assertEqual(open(staged, "rb").read(), good)
+        for c in calls:
+            if c.startswith(("pkgutil", "xcrun stapler", "spctl", "sign_update")):
+                self.assertIn(staged, c)
+
+    def test_b_checks_come_before_sparkles_signature(self):
+        r, out, calls = self.run_publish("--dry-run")
+        self.assertEqual(r.returncode, 0, out)
+        first = next(i for i, c in enumerate(calls) if c.startswith("sign_update"))
+        for tool in ("pkgutil", "xcrun stapler validate", "spctl"):
+            self.assertLess(next(i for i, c in enumerate(calls) if c.startswith(tool)), first, tool)
 
     def test_b_dirty_tree(self):
         with open(os.path.join(self.repo, "stray.txt"), "w") as f:
@@ -328,7 +397,6 @@ class PublishShTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, out)
         self.assertIn("is version '9.8.6'", out)
 
-    # ---- after the write: what is left public is named
     def final_fails(self, expect, steps, **env):
         r, out, calls = self.run_publish(**env)
         self.assertNotEqual(r.returncode, 0, out)

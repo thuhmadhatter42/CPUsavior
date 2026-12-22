@@ -1,8 +1,4 @@
 #!/bin/sh
-# CPU Savior uninstall. Removes the hook entry from settings.json (backup into archive/ first) and
-# moves the installed files to the Trash. Keeps ~/.cpu-guard (config, state, logs) unless --all.
-# Env (tests): CPU_GUARD_CLAUDE_DIR, CPU_GUARD_SETTINGS, CPU_GUARD_HOME, CPU_GUARD_TRASH (trash command).
-# Usage: sh uninstall.sh [--all] [--help] [--version]
 set -eu
 REPO=$(cd "$(dirname "$0")" && pwd)
 VERSION=$(cat "$REPO/VERSION")
@@ -21,8 +17,6 @@ SETTINGS=${CPU_GUARD_SETTINGS:-$CLAUDE_DIR/settings.json}
 GUARD_HOME=${CPU_GUARD_HOME:-$HOME/.cpu-guard}
 STAMP=$(date +%Y%m%d-%H%M%S)
 PY=$(command -v python3 || true)
-# The hook entry comes out of settings.json with python3, as install.sh put it in. Without it, stop before any change:
-# trashing the files but leaving the entry would point every Bash call at a hook that is gone.
 [ -n "$PY" ] || { echo "uninstall: python3 not found; nothing changed" >&2; exit 1; }
 TRASH=${CPU_GUARD_TRASH:-}
 if [ -z "$TRASH" ]; then
@@ -30,7 +24,6 @@ if [ -z "$TRASH" ]; then
     if [ -x "$t" ]; then TRASH=$t; break; fi
   done
 fi
-# No trash command (macOS before 14 has none): move into ~/.Trash under a name that cannot collide. Never rm.
 move_to_trash() {
   mkdir -p "$HOME/.Trash" || return 1
   for p in "$@"; do

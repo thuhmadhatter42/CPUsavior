@@ -1,12 +1,9 @@
 import SwiftUI
 
-/// The Quick Keys window: every shortcut by group; click a chip and press the new keys.
-/// Shown as a sheet by `quickKeysSheet()`; opened by the ⇧⌃K menu item (`QuickKeysCommands`).
 struct QuickKeysView: View {
     @ObservedObject var keys: QuickKeys
     @Environment(\.accent) private var theme
 
-    /// `keys: nil` = the app's one table.
     @MainActor init(keys: QuickKeys? = nil) { self.keys = keys ?? .shared }
 
     var body: some View {
@@ -105,8 +102,6 @@ private struct QuickKeyRowView: View {
     }
 }
 
-/// A menu item (or any button) whose shortcut is its Quick Keys row: rebinding the row rebinds the item.
-/// Use it for EVERY rebindable command instead of a literal `.keyboardShortcut("e", modifiers: ...)`.
 struct QuickKeyButton: View {
     @ObservedObject private var keys: QuickKeys
     let id: String
@@ -118,8 +113,6 @@ struct QuickKeyButton: View {
     }
 
     var body: some View {
-        // While a chip listens the key monitor swallows every key press, so no menu item fires.
-        // (Two branches, not `.keyboardShortcut(optional)`: that overload needs macOS 12.3.)
         if let shortcut = keys.shortcut(for: id) {
             Button(title, action: action).keyboardShortcut(shortcut)
         } else {
@@ -128,7 +121,6 @@ struct QuickKeyButton: View {
     }
 }
 
-/// The app-menu item: "Quick Keys" ⇧⌃K, right after Settings.
 struct QuickKeysCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .appSettings) {
@@ -138,7 +130,6 @@ struct QuickKeysCommands: Commands {
 }
 
 extension View {
-    /// Put this on the main window's root view: the Quick Keys window is its sheet.
     @MainActor func quickKeysSheet(_ keys: QuickKeys? = nil) -> some View { modifier(QuickKeysSheet(keys: keys ?? .shared)) }
 }
 

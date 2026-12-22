@@ -1,6 +1,6 @@
 import SwiftUI
 import XCTest
-@testable import CPUGuard   // CHANGE: the app's module name
+@testable import CPUGuard
 
 @MainActor
 final class ReportTests: XCTestCase {
@@ -54,7 +54,6 @@ final class ReportTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: f.appendingPathComponent("NOT SAVED - read me.txt").path))
     }
 
-    /// A log that cannot be copied is never silent: the folder itself says what is missing.
     func testAMissingLogIsNamedInTheFolder() throws {
         let gone = dir.appendingPathComponent("gone.log")
         let (folder, problems) = HouseReport.writeFolder(body: "hello", logs: [gone], parent: dir)
@@ -74,7 +73,6 @@ final class ReportTests: XCTestCase {
         XCTAssertEqual(problems.count, 1)
     }
 
-    /// Send goes through the seam with the subject, the body and the logs; nothing real is opened.
     func testSendHandsEverythingToTheSeam() {
         var got: (String, String, [URL], Bool)?
         HouseReport.deliver = { s, b, l, d in got = (s, b, l, d); return .composed(logs: l.count) }
@@ -106,7 +104,6 @@ final class ReportTests: XCTestCase {
         XCTAssertFalse(center.showing)
     }
 
-    /// Lay the view out in an off-screen hosting view (no window): its body really runs.
     private func render<V: View>(_ view: V) {
         let host = NSHostingView(rootView: view.accentRoot())
         host.frame = NSRect(x: 0, y: 0, width: 600, height: 600)

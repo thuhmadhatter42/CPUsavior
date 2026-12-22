@@ -1,37 +1,28 @@
 #!/usr/bin/env python3
-"""CPU Savior icon, final polish of concept rich-1 ("Six of Eight").
-Pure Python, no deps. Run: python3 build-final.py
-Writes next to itself: cpusavior-mac.svg, layers/*.svg.
-Every write is wrapped: failures are appended to ../logs/polish.log and the script exits non-zero.
-All geometry comes from the numbers in the CONFIG block."""
 import os, sys, math, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOG = os.path.join(HERE, "..", "logs", "polish.log")
 
-# ---------------------------------------------------------------- CONFIG
-C = 512                      # canvas centre (1024 viewBox)
-BODY = (100, 100, 824)       # macOS body x, y, size
-BODY_R, SMOOTH = 185, 0.6    # corner radius, continuous-corner smoothing
+C = 512
+BODY = (100, 100, 824)
+BODY_R, SMOOTH = 185, 0.6
 AMBER = "#ffb020"
-BASE = "#1e1e1e"             # house base colour (Accent/Glow/HouseConfig, scout 06)
-FIELD = ("#2b2b2b", BASE, "#111111")   # neutral graphite, midpoint = house base
-# chip
-PKG = 580                    # package square
-IHS = 480                    # heat spreader square
+BASE = "#1e1e1e"
+FIELD = ("#2b2b2b", BASE, "#111111")
+PKG = 580
+IHS = 480
 PKG_R, IHS_R = 46, 30
-# pins: 8 per side, concept geometry (34 wide, gap 33.4)
 PIN_N, PIN_W, PIN_GAP = 8, 34, 33.43
-PIN_OUT = 182                # outer end (margin to body = 82 on all four sides)
-PIN_LEN = 62                 # runs under the package
+PIN_OUT = 182
+PIN_LEN = 62
 PIN_R = 9
-# die + cores (4x2, 6 lit)
-DIE_W, DIE_H, DIE_PAD, DIE_R = 440, 320, 22, 18   # concept die window
-CORE_GAP, CORE_R = 14, 12     # concept chunky cores 88.5 x 131
+DIE_W, DIE_H, DIE_PAD, DIE_R = 440, 320, 22, 18
+CORE_GAP, CORE_R = 14, 12
 LIT = [(0,0,"hot"),(1,0,"mid"),(2,0,"hot"),(3,0,"warm"),(0,1,"mid"),(1,1,"warm")]
 IDLE = [(2,1),(3,1)]
-GLOW_SIGMA, GLOW_OP = 16, 0.5    # baked core glow (concept: sigma 16, 0.64)
-POOL_OP = 0.05                   # big amber pool (concept 0.07)
+GLOW_SIGMA, GLOW_OP = 16, 0.5
+POOL_OP = 0.05
 
 def f(v): return ("%.2f" % v).rstrip("0").rstrip(".")
 
@@ -43,7 +34,6 @@ def log(msg):
     except Exception:
         sys.stderr.write("cannot write log: %s\n" % msg)
 
-# ---------------------------------------------------------------- squircle (Figma-style corner smoothing)
 def squircle(x, y, s, r, sm):
     p = (1 + sm) * r
     p = min(p, s / 2)
@@ -57,7 +47,6 @@ def squircle(x, y, s, r, sm):
     d = c * math.tan(math.radians(beta))
     b = (p - arc_len - c - d) / 3
     a = 2 * b
-    # top-right corner as relative vectors, then rotate 90 deg clockwise for each next corner
     segs = [("c", [(a, 0), (a + b, 0), (a + b + c, d)]),
             ("a", (arc_len, arc_len)),
             ("c", [(d, c), (d, b + c), (d, a + b + c)])]
@@ -74,7 +63,6 @@ def squircle(x, y, s, r, sm):
             else:
                 rx, ry = rot(data, k)
                 out.append("a %s %s 0 0 1 %s %s" % (f(r), f(r), f(rx), f(ry)))
-        # straight edge to the next corner start
         if k == 0: out.append("L %s %s" % (f(x + s), f(y + s - p)))
         if k == 1: out.append("L %s %s" % (f(x + p), f(y + s)))
         if k == 2: out.append("L %s %s" % (f(x), f(y + p)))
@@ -82,7 +70,6 @@ def squircle(x, y, s, r, sm):
     return " ".join(out)
 
 def rounded_tri(pts, r):
-    """polygon with every corner rounded by quadratic fillets of length r"""
     n = len(pts); d = []
     for i in range(n):
         p0, p1, p2 = pts[i - 1], pts[i], pts[(i + 1) % n]
@@ -96,7 +83,6 @@ def rounded_tri(pts, r):
 def rect(x, y, w, h, r, extra=""):
     return '<rect x="%s" y="%s" width="%s" height="%s" rx="%s" %s/>' % (f(x), f(y), f(w), f(h), f(r), extra)
 
-# ---------------------------------------------------------------- geometry
 bx, by, bs = BODY
 BODY_PATH = squircle(bx, by, bs, BODY_R, SMOOTH)
 RIM_PATH = squircle(bx + 1, by + 1, bs - 2, BODY_R - 1, SMOOTH)
@@ -107,10 +93,10 @@ pins = []
 for i in range(PIN_N):
     t = pin0 + i * (PIN_W + PIN_GAP)
     far = 1024 - PIN_OUT - PIN_LEN
-    pins.append(rect(t, PIN_OUT, PIN_W, PIN_LEN, PIN_R, 'fill="url(#pinTop)"'))      # top
-    pins.append(rect(t, far, PIN_W, PIN_LEN, PIN_R, 'fill="url(#pinBot)"'))          # bottom
-    pins.append(rect(PIN_OUT, t, PIN_LEN, PIN_W, PIN_R, 'fill="url(#pinLeft)"'))     # left
-    pins.append(rect(far, t, PIN_LEN, PIN_W, PIN_R, 'fill="url(#pinRight)"'))        # right
+    pins.append(rect(t, PIN_OUT, PIN_W, PIN_LEN, PIN_R, 'fill="url(#pinTop)"'))
+    pins.append(rect(t, far, PIN_W, PIN_LEN, PIN_R, 'fill="url(#pinBot)"'))
+    pins.append(rect(PIN_OUT, t, PIN_LEN, PIN_W, PIN_R, 'fill="url(#pinLeft)"'))
+    pins.append(rect(far, t, PIN_LEN, PIN_W, PIN_R, 'fill="url(#pinRight)"'))
 
 pk = C - PKG / 2.0
 ih = C - IHS / 2.0
@@ -131,10 +117,9 @@ for col, row in IDLE:
     x, y = core_xy(col, row)
     idle.append(rect(x + 1.5, y + 1.5, cw - 3, ch - 3, CORE_R - 1.5, 'fill="#1f1f23" stroke="#4a3a18" stroke-width="3"'))
 
-m = pk + 22   # pin-1 marker, inside the package corner
+m = pk + 22
 MARK = rounded_tri([(m, m), (m + 34, m), (m, m + 34)], 8)
 
-# ---------------------------------------------------------------- shared defs
 DEFS = f'''<defs>
 <clipPath id="squircle-clip"><path d="{BODY_PATH}"/></clipPath>
 <filter id="shadowAmbient" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse"><feGaussianBlur stdDeviation="22"/></filter>
@@ -190,7 +175,6 @@ MAIN = (
 
 OUTPUTS = {
     "cpusavior-mac.svg": svg(MAIN, "CPU Savior app icon (macOS, 1024)"),
-    # Icon Composer hand-off: flat layers, no enclosure mask, no baked shadow or rim
     "layers/layer-1-field.svg": svg(G_FIELD, "CPU Savior layer 1: field"),
     "layers/layer-2-chip.svg": svg("\n".join([G_PINS, G_PKG, G_MARK, G_IHS, G_DIE, G_IDLE]), "CPU Savior layer 2: chip"),
     "layers/layer-3-cores.svg": svg(G_GLOW + "\n" + G_LIT, "CPU Savior layer 3: lit cores"),

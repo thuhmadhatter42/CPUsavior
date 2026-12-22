@@ -1,18 +1,15 @@
 import XCTest
-@testable import CPUGuard   // CHANGE: the app's module name
+@testable import CPUGuard
 
 final class UpdaterTests: XCTestCase {
-    /// Under tests (not a bundled .app with a feed) there is no updater: nothing phones home, nothing crashes.
     func testNoUpdaterOutsideABundledAppWithAFeed() {
         XCTAssertFalse(AppUpdater.isUpdatable(bundle: Bundle(for: UpdaterTests.self)))
         let u = AppUpdater(bundle: Bundle(for: UpdaterTests.self))
         XCTAssertFalse(u.canCheck)
-        u.checkInBackgroundAtLaunch()        // a no-op, logged
-        u.checkForUpdates()                  // a no-op, logged
+        u.checkInBackgroundAtLaunch()
+        u.checkForUpdates()
     }
 
-    /// The shipped app must carry the four Sparkle keys. Runs against the built app when APP_INFO_PLIST points at it
-    /// (the release script sets it); skipped in a plain unit-test run.
     func testTheBuiltAppCarriesTheSparkleKeys() throws {
         guard let path = ProcessInfo.processInfo.environment["APP_INFO_PLIST"], !path.isEmpty else {
             throw XCTSkip("set APP_INFO_PLIST=<App>.app/Contents/Info.plist to check the built app")

@@ -1,10 +1,7 @@
 import XCTest
 @testable import CPUGuard
 
-/// The fake CLI's samples and the engine's own samples against the frozen schemas (docs/*-schema.json): every
-/// required key present, every enum value allowed. The fake is what every other test reads, so it may not drift from
-/// the contract the real CLI keeps.
-final class SchemaTests: XCTestCase {
+final class SchemaTests: DecodingTestCase {
     static var docs: URL {
         GuardTests.fakeDir.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("docs")
@@ -12,7 +9,6 @@ final class SchemaTests: XCTestCase {
 
     private func json(_ url: URL) throws -> Any { try JSONSerialization.jsonObject(with: Data(contentsOf: url), options: [.fragmentsAllowed]) }
 
-    /// The schema subset these documents use: object required + properties, array items, enum.
     private func problems(_ value: Any, _ schema: [String: Any], _ path: String = "$") -> [String] {
         var out: [String] = []
         if let allowed = schema["enum"] as? [Any] {
@@ -34,8 +30,6 @@ final class SchemaTests: XCTestCase {
         return out
     }
 
-    /// The full shape: every key a document sends is documented, and every documented key is sent (what the engine's
-    /// own test holds its status output to). For the samples, which stand in for what today's CLI prints.
     private func shapeProblems(_ value: Any, _ schema: [String: Any], _ path: String = "$") -> [String] {
         var out: [String] = []
         if let obj = value as? [String: Any], let props = schema["properties"] as? [String: [String: Any]] {
@@ -86,12 +80,11 @@ final class SchemaTests: XCTestCase {
         XCTAssertEqual(shapeProblems(doc, schema), ["$: made_up is not in the schema", "$: default_cores is not sent"])
     }
 
-    /// What the fake answers after a rule is added still keeps the contract (gate_rule custom:r-<n>, kind custom).
     func testTheFakesProcsAnswerKeepsTheContract() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fake-cpu-guard-\(UUID().uuidString)")
         setenv("FAKE_CPU_GUARD_DIR", dir.path, 1)
         defer { unsetenv("FAKE_CPU_GUARD_DIR"); try? FileManager.default.removeItem(at: dir) }
-        let cli = GuardCLI(path: GuardTests.fakeDir.appendingPathComponent("cpu-guard").path)
+        let cli = Decoded.cli(path: GuardTests.fakeDir.appendingPathComponent("cpu-guard").path)
         guard case .success = cli.run(.ruleAdd(comm: "Google Chrome", label: "t")) else { return XCTFail("rule add") }
         guard case let .success(r) = cli.run(.procs) else { return XCTFail("procs") }
         let schema = try XCTUnwrap(try json(Self.docs.appendingPathComponent("procs-schema.json")) as? [String: Any])

@@ -1,11 +1,7 @@
 #!/bin/sh
-# CPU Savior door: PreToolUse Bash hook. Heavy commands get a deny that hands the agent the gated
-# command to send instead. Never blocks on its own failure: python3 or cpu-guard-door.py missing = exit 0,
-# but never silently: the reason goes to the house log (door-errors.log), at most once every 5 minutes.
-# Spec: PLAN-cpu-guard.md section 2. Logic: cpu-guard-door.py beside this file.
 case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac
 
-fail_open() {  # $1 = why. Logs it in houselog's line format, then lets the command through.
+fail_open() {
     d=${CPU_GUARD_HOME:-$HOME/.cpu-guard}/logs
     stamp=$d/.launcher-warned
     if [ -z "$(find "$stamp" -mmin -5 2>/dev/null)" ] && mkdir -p "$d" 2>/dev/null; then

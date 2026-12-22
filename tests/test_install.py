@@ -1,6 +1,6 @@
-"""install.sh / uninstall.sh against a throwaway copy of settings.json. Never the live ~/.claude."""
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -35,13 +35,13 @@ class Install(GuardCase):
         os.makedirs(self.trash)
         fake = os.path.join(self.work, "fake-trash")
         with open(fake, "w") as f:
-            f.write('#!/bin/sh\nfor p in "$@"; do mv "$p" "%s/$(basename "$p").$$"; done\n' % self.trash)
+            f.write('#!/bin/sh\nfor p in "$@"; do mv "$p" %s/"$(basename "$p")".$$; done\n' % shlex.quote(self.trash))
         os.chmod(fake, 0o755)
         self.e = dict(self.env)
         self.e.update({"CPU_GUARD_CLAUDE_DIR": self.claude, "CPU_GUARD_TRASH": fake, "HOME": self.work})
 
     def sh(self, script, *args):
-        return subprocess.run(["sh", os.path.join(ROOT, script)] + list(args), capture_output=True, text=True, env=self.e)
+        return subprocess.run(["sh", os.path.join(ROOT, script)] + list(args), capture_output=True, text=True, env=self.e, timeout=60)
 
     def settings_json(self):
         with open(self.settings) as f:
@@ -63,7 +63,6 @@ class Install(GuardCase):
         for k in ("permissions", "env", "Stop"):
             self.assertIn(k, json.dumps(d))
         self.assertEqual(d["env"]["X"], "café")
-        # files in place and runnable
         for rel, mode in (("scripts/cpu-guard", 0o755), ("hooks/cpu-guard-door", 0o755), ("hooks/cpu-guard-door.py", 0o644),
                           ("scripts/cpu-guard-lib/houselog.py", 0o644)):
             p = os.path.join(self.claude, rel)
@@ -73,7 +72,6 @@ class Install(GuardCase):
         self.assertEqual(len(backups), 1)
         with open(os.path.join(self.claude, "archive", backups[0])) as f:
             self.assertEqual(json.load(f), SETTINGS)
-        # run it twice: no second entry, no second backup
         r2 = self.sh("install.sh")
         self.assertEqual(r2.returncode, 0, r2.stderr)
         self.assertIn("already registered", r2.stdout)
@@ -83,13 +81,13 @@ class Install(GuardCase):
     def test_installed_copy_works_from_the_installed_layout(self):
         self.sh("install.sh")
         cli = os.path.join(self.claude, "scripts", "cpu-guard")
-        r = subprocess.run([PY, cli, "--version"], capture_output=True, text=True, env=self.e)
+        r = subprocess.run([PY, cli, "--version"], capture_output=True, text=True, env=self.e, timeout=60)
         self.assertEqual(r.stdout.strip(), VERSION)
-        r = subprocess.run([PY, cli, "pool", "set", "8"], capture_output=True, text=True, env=self.e)
+        r = subprocess.run([PY, cli, "pool", "set", "8"], capture_output=True, text=True, env=self.e, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.isfile(os.path.join(self.home, "logs", "cpu-guard.log")), "the house log module is found beside the CLI")
         data = {"tool_name": "Bash", "session_id": "abcdef12", "cwd": self.work, "tool_input": {"command": "make -j8"}}
-        r = subprocess.run(["/bin/sh", os.path.join(self.claude, "hooks", "cpu-guard-door")], input=json.dumps(data), capture_output=True, text=True, env=self.e)
+        r = subprocess.run(["/bin/sh", os.path.join(self.claude, "hooks", "cpu-guard-door")], input=json.dumps(data), capture_output=True, text=True, env=self.e, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         out = json.loads(r.stdout)["hookSpecificOutput"]
         self.assertEqual(out["permissionDecision"], "deny")
@@ -111,7 +109,7 @@ class Install(GuardCase):
 
     def test_uninstall_removes_the_entry_trashes_the_files_and_keeps_the_data(self):
         self.sh("install.sh")
-        subprocess.run([PY, os.path.join(self.claude, "scripts", "cpu-guard"), "pool", "set", "5"], env=self.e, capture_output=True)
+        subprocess.run([PY, os.path.join(self.claude, "scripts", "cpu-guard"), "pool", "set", "5"], env=self.e, capture_output=True, timeout=60)
         r = self.sh("uninstall.sh")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.settings_json(), SETTINGS, "settings.json is back to what it was")
@@ -120,12 +118,10 @@ class Install(GuardCase):
         self.assertEqual(len(os.listdir(self.trash)), 4, os.listdir(self.trash))
         self.assertTrue(os.path.isdir(self.home), "data is kept without --all")
         self.assertIn("kept", r.stdout)
-        r = self.sh("uninstall.sh")  # nothing left to do: still clean
+        r = self.sh("uninstall.sh")
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_uninstall_without_python_changes_nothing(self):
-        # before: the settings edit was skipped in silence and the files were trashed anyway, leaving a hook entry
-        # that points every Bash call at a file in the Trash
         self.sh("install.sh")
         before = self.settings_json()
         tools = os.path.join(self.work, "tools")
@@ -133,7 +129,7 @@ class Install(GuardCase):
         for t in ("cat", "date", "dirname", "basename", "mkdir", "mv"):
             os.symlink(shutil.which(t), os.path.join(tools, t))
         self.e["PATH"] = tools
-        r = subprocess.run(["/bin/sh", os.path.join(ROOT, "uninstall.sh")], capture_output=True, text=True, env=self.e)
+        r = subprocess.run(["/bin/sh", os.path.join(ROOT, "uninstall.sh")], capture_output=True, text=True, env=self.e, timeout=60)
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("python3 not found", r.stderr)
         self.assertEqual(self.settings_json(), before)
@@ -181,7 +177,7 @@ class Install(GuardCase):
 
     def test_uninstall_without_a_trash_command_moves_into_the_users_trash(self):
         self.sh("install.sh")
-        self.e["CPU_GUARD_TRASH"] = "move_to_trash"  # the script's own fallback, named explicitly (this Mac has /usr/bin/trash)
+        self.e["CPU_GUARD_TRASH"] = "move_to_trash"
         r = self.sh("uninstall.sh")
         self.assertEqual(r.returncode, 0, r.stderr)
         mine = os.path.join(self.work, ".Trash")

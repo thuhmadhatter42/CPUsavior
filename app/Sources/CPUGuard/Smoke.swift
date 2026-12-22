@@ -25,8 +25,8 @@ enum Smoke {
         machine.sample()
         Thread.sleep(forTimeInterval: 0.3)
         machine.sample()
-        check("machine memory", (machine.memory?.total ?? 0) > 0, machine.memory.map { "\(MachineText.bytes(Double($0.used))) used, pressure \($0.pressure.words)" } ?? "no reading")
-        check("machine cpu", machine.cpu != nil, machine.cpu.map { MachineText.percent($0.busy) + " busy" } ?? "no reading")
+        check("machine memory", (machine.memory?.total ?? 0) > 0, machine.memory.map { "\(Shown.bytes(Double($0.used))) used, pressure \($0.pressure.words)" } ?? "no reading")
+        check("machine cpu", machine.cpu != nil, machine.cpu.map { Shown.percent($0.busy) + " busy" } ?? "no reading")
         check("machine network", machine.net != nil, machine.net.map { "\($0.interfaces) interfaces" } ?? "no reading")
         if ProcessInfo.processInfo.environment[House.cliEnv] != nil {
             switch GuardCLI().status() {
@@ -48,7 +48,7 @@ enum Smoke {
             check("uninstall bundled", false, "uninstall.sh or uninstall.manifest missing")
         }
         let kit = ConnectPaths.current()
-        let kitFiles = ["install.sh", "uninstall.sh", "VERSION", "bin/cpu-guard", "lib/houselog.py", "hooks/cpu-guard-door", "hooks/cpu-guard-door.py"]
+        let kitFiles = ["install.sh", "uninstall.sh", "VERSION", "bin/cpu-guard", "lib/houselog.py", "lib/cpuguard/__init__.py", "lib/cpuguard/main.py", "hooks/cpu-guard-door", "hooks/cpu-guard-door.py"]
         let missing = kitFiles.filter { f in kit.kit.map { !FileManager.default.fileExists(atPath: $0.appendingPathComponent(f).path) } ?? true }
         check("claude-connect kit", missing.isEmpty, missing.isEmpty ? "version \(kit.bundledVersion ?? "?")" : "missing \(missing)")
         check("kit version = app version", kit.bundledVersion == House.version, "\(kit.bundledVersion ?? "none") vs \(House.version)")

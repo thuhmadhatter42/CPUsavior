@@ -1,3 +1,4 @@
+import ast
 import os
 import re
 import signal
@@ -6,7 +7,7 @@ import time
 import unittest
 
 import helpers
-from helpers import GuardCase, CLI, PY
+from helpers import GuardCase, CLI, PY, ROOT
 
 FAKE_BUILD = r"""#!/bin/sh
 trap 'echo "SIGNAL $1 got a signal" >> "$MARKS"' TERM INT HUP USR1 USR2
@@ -19,6 +20,35 @@ e=$(date +%s)
 echo "end $1 sleeprc=$rc elapsed=$((e-s)) want=$2" >> "$MARKS"
 exit "$3"
 """
+
+
+SIGNAL_NAMES = ("kill", "killpg", "send_signal", "terminate", "pidfd_send_signal", "raise_signal")
+
+
+def signal_calls():
+    lib = os.path.join(ROOT, "lib", "cpuguard")
+    paths = [(CLI, "bin/cpu-guard")]
+    for folder, _, files in os.walk(lib):
+        paths.extend((os.path.join(folder, f), os.path.relpath(os.path.join(folder, f), lib)) for f in files if f.endswith(".py"))
+    found = []
+
+    def walk(node, name, inside, calls):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            inside = node.name
+        if isinstance(node, ast.Call):
+            calls[id(node.func)] = node
+        word = node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else None
+        if word in SIGNAL_NAMES:
+            found.append((name, inside, ast.unparse(calls.get(id(node), node))))
+        if isinstance(node, ast.ImportFrom):
+            found.extend((name, inside, "from %s import %s" % (node.module, a.name)) for a in node.names if a.name in SIGNAL_NAMES)
+        for child in ast.iter_child_nodes(node):
+            walk(child, name, inside, calls)
+
+    for path, name in paths:
+        with open(path) as f:
+            walk(ast.parse(f.read()), name, "", {})
+    return found
 
 
 class Acceptance(GuardCase):
@@ -239,10 +269,10 @@ class Acceptance(GuardCase):
         self.assertIn("admit t-2 lane=K cores=2", self.log_text())
 
     def test_the_guard_never_sends_a_signal(self):
-        with open(CLI) as f:
-            src = f.read()
-        calls = [l.strip() for l in src.splitlines() if re.search(r"os\.kill\(|\.send_signal\(|\.terminate\(|\.kill\(\)|killpg", l)]
-        self.assertEqual(calls, ["child.send_signal(signum)"])
+        allowed = [("cmd/run.py", "forward", "child.send_signal(signum)"),
+                   ("transport.py", "interrupt", "child.send_signal(signum)"),
+                   ("transport.py", "ssh_capture", "hung_probe.kill()")]
+        self.assertEqual(sorted(signal_calls()), allowed)
 
 
 if __name__ == "__main__":

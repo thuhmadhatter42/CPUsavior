@@ -1,14 +1,7 @@
 import AppKit
 import SwiftUI
 
-// THE HELP MENU SET every app carries: Manual, What's New, Run Doctor, Licenses.
-// (Send Report… is added to the same menu by the Report module.)
-// From Artemis (Help: Setup Guide / Manual / What's New, bundled pages opened offline) and Beat Key (Run Doctor).
-// The pages are files in Contents/Resources; a missing one is an ERROR in the log and a line in Doctor, never
-// a menu item that silently does nothing.
-
 enum HouseHelp {
-    /// One bundled page: the first of `names` that exists in Contents/Resources wins.
     struct Page: Equatable {
         let title: String
         let names: [String]
@@ -27,10 +20,8 @@ enum HouseHelp {
         return nil
     }
 
-    /// THE SEAM: how a page is shown (a test swaps it; nothing opens).
     @MainActor static var opener: (URL) -> Bool = { NSWorkspace.shared.open($0) }
 
-    /// Open a bundled page in its default app (a PDF in Preview, HTML in the browser): it works offline.
     @MainActor @discardableResult
     static func open(_ page: Page, in bundle: Bundle = .main) -> Bool {
         guard let u = url(for: page, in: bundle) else {
@@ -44,7 +35,6 @@ enum HouseHelp {
     }
 }
 
-/// Replaces the system Help menu's items with the house set.
 struct HelpCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .help) {
@@ -57,9 +47,6 @@ struct HelpCommands: Commands {
     }
 }
 
-// MARK: - Doctor
-
-/// One thing Doctor checks. `run` is quick and never throws: it answers ok / warn / fail and one short line.
 struct DoctorCheck: Identifiable {
     enum State: String, Equatable { case ok = "OK", warn = "CHECK", fail = "FAIL" }
     struct Result: Equatable {
@@ -73,10 +60,8 @@ struct DoctorCheck: Identifiable {
 }
 
 enum HouseDoctor {
-    /// The app's own checks (its helper tools, its audio device, its server...). Set once at launch.   CHANGE
     static var appChecks: [DoctorCheck] = []
 
-    /// The checks every app runs: the house kit itself is all there and filled in.
     static func standardChecks(bundle: Bundle = .main, log: AppLog = .shared) -> [DoctorCheck] {
         var checks: [DoctorCheck] = [
             DoctorCheck(name: "Version") {
@@ -122,7 +107,6 @@ enum HouseDoctor {
         return checks
     }
 
-    /// Run every check, log every answer (a FAIL as an error), return them in order.
     static func run(_ checks: [DoctorCheck]) -> [(name: String, result: DoctorCheck.Result)] {
         var out: [(String, DoctorCheck.Result)] = []
         for c in checks {
@@ -134,7 +118,6 @@ enum HouseDoctor {
     }
 }
 
-/// Help > Run Doctor: runs the checks and shows the answers in a sheet.
 @MainActor
 final class DoctorCenter: ObservableObject {
     static let shared = DoctorCenter()
@@ -192,7 +175,6 @@ struct DoctorSheet: View {
 }
 
 extension View {
-    /// Put this on the main window's root view: Doctor's answers are its sheet.
     func doctorSheet() -> some View { modifier(DoctorSheetModifier()) }
 }
 

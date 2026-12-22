@@ -1,13 +1,13 @@
 import XCTest
 @testable import CPUGuard
 
-final class WorkRowsTests: XCTestCase {
+final class WorkRowsTests: DecodingTestCase {
     private func status() throws -> GuardStatus {
-        try GuardStatus.decode(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("status-sample.json")))
+        try Decoded.status(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("status-sample.json")))
     }
 
     private func procs() throws -> ProcsSnapshot {
-        try ProcsSnapshot.decode(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("procs-sample.json")))
+        try Decoded.procs(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("procs-sample.json")))
     }
 
     func testOneRowPerLaneNoMatterHowManyPlacesItShowsUp() throws {
@@ -33,7 +33,7 @@ final class WorkRowsTests: XCTestCase {
     }
 
     func testIdleLanesLeaveTheMainViewAndAgentOnlyLanesStay() throws {
-        let one = try GuardStatus.decode(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("status-idle-sample.json")))
+        let one = try Decoded.status(Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("status-idle-sample.json")))
         let agents = [ProcsSnapshot.Agent(claudePid: 7, lane: "beat-key", cpu: 120), ProcsSnapshot.Agent(claudePid: 8, folder: "~/x/scratch")]
         let (rows, hidden) = WorkRows.build(status: one, agents: agents)
         XCTAssertEqual(rows.map(\.id), ["Jtools", "beat-key", "claude-8"])
@@ -83,7 +83,7 @@ final class WorkRowsTests: XCTestCase {
         let run = running.map { #"{"ticket":"\#($0.ticket)","lane":"\#($0.lane)","who":"","label":"","cores":2,"pids":[1],"since":"\#($0.since)"}"# }
         let wait = queue.map { #"{"ticket":"\#($0.ticket)","lane":"\#($0.lane)","who":"","label":"","position":\#($0.position),"blocked_by":"door closed","since":"2026-12-12T10:00:00-08:00"}"# }
         let json = #"{"version":"0.1.9","host":"h","pool":8,"cores_in_use":0,"load":[1,1,1],"lanes":[\#(names.map(lane).joined(separator: ","))],"running":[\#(run.joined(separator: ","))],"queue":[\#(wait.joined(separator: ","))]}"#
-        return try GuardStatus.decode(Data(json.utf8))
+        return try Decoded.status(Data(json.utf8))
     }
 
     private let early = "2026-12-12T10:00:00-08:00"
@@ -151,7 +151,61 @@ final class WorkRowsTests: XCTestCase {
 
     func testAHeldJobBlockedByMemoryReadsMemoryPressure() throws {
         let json = #"{"version":"0.1.9","host":"h","pool":8,"cores_in_use":0,"load":[1,1,1],"lanes":[],"running":[],"queue":[{"ticket":"t-1","lane":"a","who":"","label":"","position":1,"blocked_by":"memory","since":"2026-12-12T10:00:00-08:00"}]}"#
-        let s = try GuardStatus.decode(Data(json.utf8))
+        let s = try Decoded.status(Data(json.utf8))
         XCTAssertEqual(try XCTUnwrap(s.queue.first).why, "memory pressure")
+    }
+
+    func testStepperAlwaysShowsTheRealValueAndOnePressLandsInRange() {
+        let range = 4...16
+        XCTAssertEqual(CoreStepper.stepTarget(2, in: range, by: -1), nil, "below the range: only plus")
+        XCTAssertEqual(CoreStepper.stepTarget(2, in: range, by: 1), 4, "the first plus sets the min")
+        XCTAssertEqual(CoreStepper.stepTarget(40, in: range, by: 1), nil, "above the range: only minus")
+        XCTAssertEqual(CoreStepper.stepTarget(40, in: range, by: -1), 16, "the first minus sets the max")
+        XCTAssertEqual(CoreStepper.stepTarget(8, in: range, by: 1), 9)
+        XCTAssertEqual(CoreStepper.stepTarget(8, in: range, by: -1), 7)
+        XCTAssertNil(CoreStepper.stepTarget(16, in: range, by: 1))
+        XCTAssertNil(CoreStepper.stepTarget(4, in: range, by: -1))
+        XCTAssertEqual(CoreStepper.stepTarget(15, in: range, by: 5), 16, "a step that overshoots lands on the end")
+    }
+
+    func testTheLinkCapStepperMatchesTheCLIsRangeAndStepsFromTen() {
+        XCTAssertEqual(GuardStatus.Link.capRange, 1...75)
+        let range = GuardStatus.Link.capRange
+        XCTAssertEqual(Shown.count(10), "10")
+        XCTAssertEqual(CoreStepper.stepTarget(10, in: range, by: 5), 15)
+        XCTAssertEqual(CoreStepper.stepTarget(10, in: range, by: -5), 5)
+        XCTAssertEqual(CoreStepper.stepTarget(5, in: range, by: -5), 1)
+        XCTAssertNil(CoreStepper.stepTarget(1, in: range, by: -5))
+        XCTAssertEqual(CoreStepper.stepTarget(90, in: range, by: -5), 75)
+        XCTAssertEqual(CoreStepper.stepTarget(0, in: range, by: 5), 1)
+    }
+
+    func testTheLinkCapReadsOneFiveTen() {
+        let range = GuardStatus.Link.capRange
+        let up = [1, 5, 10, 15]
+        var v = 1
+        var seen = [v]
+        for _ in 0..<3 { v = CoreStepper.stepTarget(v, in: range, by: 5) ?? v; seen.append(v) }
+        XCTAssertEqual(seen, up)
+        XCTAssertEqual(CoreStepper.stepTarget(7, in: range, by: -5), 5)
+        XCTAssertEqual(CoreStepper.stepTarget(3, in: range, by: -5), 1)
+        XCTAssertEqual(CoreStepper.stepTarget(73, in: range, by: 5), 75)
+    }
+
+    func testBothSteppersSayWhenTheValueIsOutsideItsRange() {
+        let cores = CoreStepper.display(4, range: 1...2, unit: nil)
+        XCTAssertTrue(cores.outside)
+        XCTAssertEqual(cores.text, "4 (max 2)")
+        let low = CoreStepper.display(1, range: 4...16, unit: nil)
+        XCTAssertEqual(low.text, "1 (min 4)")
+        let cap = CoreStepper.display(90, range: GuardStatus.Link.capRange, unit: "%")
+        XCTAssertEqual(cap.text, "90 % (max 75 %)")
+        XCTAssertFalse(CoreStepper.display(8, range: 4...16, unit: nil).outside)
+        XCTAssertEqual(CoreStepper.display(8, range: 4...16, unit: nil).text, "8")
+        let ram = MemSteps.display(64, total: 32)
+        XCTAssertTrue(ram.outside)
+        XCTAssertEqual(ram.text, "64 GB (max 32 GB)")
+        XCTAssertFalse(MemSteps.display(16, total: 32).outside)
+        XCTAssertFalse(MemSteps.display(nil, total: 32).outside)
     }
 }

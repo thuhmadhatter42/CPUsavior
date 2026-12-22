@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 import XCTest
-@testable import CPUGuard   // CHANGE: the app's module name
+@testable import CPUGuard
 
 final class AboutTests: XCTestCase {
     func testTheAboutPanelShowsTheNameVersionAndMaker() throws {

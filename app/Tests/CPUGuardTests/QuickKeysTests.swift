@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 import XCTest
-@testable import CPUGuard   // CHANGE: the app's module name
+@testable import CPUGuard
 
 @MainActor
 final class QuickKeysTests: XCTestCase {
@@ -21,12 +21,9 @@ final class QuickKeysTests: XCTestCase {
 
     override func tearDown() async throws { defaults.removePersistentDomain(forName: suite) }
 
-    /// A table with nothing reserved by macOS unless the test says so: the tests never depend on this Mac's settings.
     private func make(reserved: [QuickChord] = []) -> QuickKeys {
         QuickKeys(defs: table, defaults: defaults, osReserved: { reserved })
     }
-
-    // MARK: the table
 
     func testTheAppsRealTableHasNoProblems() {
         XCTAssertEqual(QuickKeys.problems(QuickKeys.appRows + QuickKeys.standardRows), [], "fix QuickKeyTable.swift")
@@ -63,14 +60,12 @@ final class QuickKeysTests: XCTestCase {
         XCTAssertEqual(make().groups.map(\.name), ["File", "Main Window", "App", "Edit", "Window"])
     }
 
-    // MARK: rebinding
-
     func testRebindSavesAndSurvivesARelaunch() {
         let k = make()
         XCTAssertEqual(k.set("export", to: QuickChord(key: "x", mods: [.command, .option])), .ok)
         XCTAssertEqual(k.display(for: "export"), "⌥⌘X")
         XCTAssertTrue(k.rows.first { $0.id == "export" }!.custom)
-        let next = make()                                   // the next launch
+        let next = make()
         XCTAssertEqual(next.chord(for: "export"), QuickChord(key: "x", mods: [.command, .option]))
         XCTAssertEqual(next.chord(for: "newItem"), QuickChord(key: "n", mods: .command), "untouched rows keep their default")
     }
@@ -137,13 +132,11 @@ final class QuickKeysTests: XCTestCase {
         XCTAssertTrue(k.overrides.isEmpty, "a bad entry and an unknown row are both dropped")
     }
 
-    // MARK: the window's flow
-
     func testListenThenOfferRunsTheWholeFlow() {
         let k = make()
         k.listen("export")
         XCTAssertEqual(k.listening, "export")
-        k.offer("export", QuickChord(key: "n", mods: .command))            // New Item has it
+        k.offer("export", QuickChord(key: "n", mods: .command))
         XCTAssertNil(k.listening)
         XCTAssertEqual(k.pendingClash?.otherTitle, "New Item")
         k.cancelClash()
@@ -153,15 +146,13 @@ final class QuickKeysTests: XCTestCase {
         k.reassignClash()
         XCTAssertEqual(k.display(for: "export"), "⌘N")
         XCTAssertEqual(k.display(for: "newItem"), "Unassigned")
-        k.offer("newItem", QuickChord(key: "q", mods: .command))           // a locked row has it
+        k.offer("newItem", QuickChord(key: "q", mods: .command))
         XCTAssertNil(k.pendingClash, "no Reassign offer against macOS")
         XCTAssertEqual(k.message, "Quit is a macOS shortcut and cannot be reassigned.")
         k.listen("quit")
         XCTAssertNil(k.listening, "a locked row never listens")
         k.stopListening()
     }
-
-    // MARK: handing chords to the UI
 
     func testShortcutsForSwiftUIAndAppKit() {
         let k = make()
@@ -185,7 +176,6 @@ final class QuickKeysTests: XCTestCase {
 
     func testAKeyEventMatchesItsRow() throws {
         let k = make()
-        // kVK_ANSI_S = 1
         let e = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift, timestamp: 0, windowNumber: 0,
                                                context: nil, characters: "S", charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1))
         XCTAssertTrue(k.matches(e, "solo"))
@@ -195,13 +185,12 @@ final class QuickKeysTests: XCTestCase {
     }
 
     func testKeyNamesByPhysicalCap() {
-        XCTAssertEqual(QuickKeys.keyName(keyCode: 40), "k")      // kVK_ANSI_K
-        XCTAssertEqual(QuickKeys.keyName(keyCode: 20), "3")      // kVK_ANSI_3
-        XCTAssertEqual(QuickKeys.keyName(keyCode: 51), "delete") // kVK_Delete
-        XCTAssertEqual(QuickKeys.keyName(keyCode: 49), "space")  // kVK_Space
+        XCTAssertEqual(QuickKeys.keyName(keyCode: 40), "k")
+        XCTAssertEqual(QuickKeys.keyName(keyCode: 20), "3")
+        XCTAssertEqual(QuickKeys.keyName(keyCode: 51), "delete")
+        XCTAssertEqual(QuickKeys.keyName(keyCode: 49), "space")
     }
 
-    /// The real read from macOS: it must not crash, and every chord it returns is well formed.
     func testTheRealMacOSReadIsWellFormed() {
         for c in QuickKeys.macOSReservedChords() {
             XCTAssertTrue(c.isAssigned)
@@ -217,7 +206,6 @@ final class QuickKeysTests: XCTestCase {
         render(QuickKeyButton("export", "Export…", keys: k) {})
     }
 
-    /// Lay the view out in an off-screen hosting view (no window): its body really runs.
     private func render<V: View>(_ view: V) {
         let host = NSHostingView(rootView: view.accentRoot())
         host.frame = NSRect(x: 0, y: 0, width: 600, height: 600)

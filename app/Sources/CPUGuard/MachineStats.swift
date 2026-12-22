@@ -12,7 +12,10 @@ struct CPULoad: Equatable {
     var user: Double
     var system: Double
     var idle: Double
-    var busy: Double { min(1, max(0, user + system)) }
+    var busy: Double? {
+        guard Shown.fraction(user) != nil, Shown.fraction(system) != nil, Shown.fraction(idle) != nil else { return nil }
+        return Shown.fraction((user + system) / (user + system + idle))
+    }
 
     static func between(_ a: CPUTicks, _ b: CPUTicks) -> CPULoad? {
         let user = Double(b.user &- a.user) + Double(b.nice &- a.nice)
@@ -113,7 +116,7 @@ struct MemoryStats: Equatable {
     }
 
     var used: UInt64 { app + wired + compressed }
-    var fill: Double { total == 0 ? 0 : min(1, Double(used) / Double(total)) }
+    var fill: Double? { total > 0 ? Shown.saturating(Double(used) / Double(total)) : nil }
 
     static func make(vm: VMCounts, pageSize: UInt64, total: UInt64, swapUsed: UInt64, swapTotal: UInt64,
                      pressure: MemoryPressure, flow: SwapFlow? = nil, swappingNow: Bool = false) -> MemoryStats {
@@ -141,7 +144,10 @@ struct NetRate: Equatable {
     var outPacketsPerSecond: Double
     var interfaces: Int
 
-    var fill: Double { min(1, ((inPerSecond + outPerSecond) / Self.scaleBytesPerSecond).squareRoot()) }
+    var fill: Double? {
+        guard Shown.valid(inPerSecond, .bytes) != nil, Shown.valid(outPerSecond, .bytes) != nil else { return nil }
+        return Shown.saturating(((inPerSecond + outPerSecond) / Self.scaleBytesPerSecond).squareRoot())
+    }
 
     static func between(_ a: [String: IfCounters], _ b: [String: IfCounters], seconds: Double) -> NetRate? {
         guard seconds > 0 else { return nil }
@@ -156,20 +162,6 @@ struct NetRate: Equatable {
         }
         return rate
     }
-}
-
-enum MachineText {
-    static func bytes(_ b: Double) -> String {
-        let units = ["B", "K", "M", "G", "T"]
-        var v = max(0, b), i = 0
-        while v >= 1000 && i < units.count - 1 { v /= 1024; i += 1 }
-        if i == 0 { return "\(Int(v))B" }
-        return v >= 100 ? "\(Int(v.rounded()))\(units[i])" : String(format: "%.1f%@", v, units[i])
-    }
-
-    static func rate(_ bytesPerSecond: Double) -> String { bytes(bytesPerSecond) + "/s" }
-
-    static func percent(_ f: Double) -> String { "\(Int((min(1, max(0, f)) * 100).rounded()))%" }
 }
 
 enum MachineError: Error, Equatable, CustomStringConvertible {
@@ -240,9 +232,9 @@ enum MachineReader {
         var p: UnsafeMutablePointer<ifaddrs>? = first
         while let a = p {
             defer { p = a.pointee.ifa_next }
-            let flags = Int32(a.pointee.ifa_flags)
+            let flags = a.pointee.ifa_flags
             guard let addr = a.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_LINK),
-                  flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0,
+                  flags & UInt32(IFF_UP) != 0, flags & UInt32(IFF_LOOPBACK) == 0,
                   let data = a.pointee.ifa_data?.assumingMemoryBound(to: if_data.self) else { continue }
             let d = data.pointee
             out[String(cString: a.pointee.ifa_name)] = IfCounters(inBytes: d.ifi_ibytes, outBytes: d.ifi_obytes,
@@ -250,4 +242,18 @@ enum MachineReader {
         }
         return .success(out)
     }
+}
+
+struct MachineSource {
+    var cpuTicks: () -> Result<CPUTicks, MachineError>
+    var vm: () -> Result<VMCounts, MachineError>
+    var swap: () -> Result<(used: UInt64, total: UInt64), MachineError>
+    var pressure: () -> Result<MemoryPressure, MachineError>
+    var interfaces: () -> Result<[String: IfCounters], MachineError>
+    var pageSize: UInt64
+    var physicalMemory: UInt64
+
+    static let live = MachineSource(cpuTicks: MachineReader.cpuTicks, vm: MachineReader.vm, swap: MachineReader.swap,
+                                    pressure: MachineReader.pressure, interfaces: MachineReader.interfaces,
+                                    pageSize: MachineReader.pageSize, physicalMemory: MachineReader.physicalMemory)
 }
