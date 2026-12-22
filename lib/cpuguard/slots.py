@@ -50,6 +50,7 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                     if resume:
                         mine = [q for q in state["queue"] if q["ticket"] == resume and q["waiter"] == me]
                         if not mine:
+                            ticket = None
                             raise errors.GuardError("resume: %s is not in the line under waiter %d" % (resume, me))
                         t0 = mine[0]["since_ts"]
                         lane, who, label, holder, asked = mine[0]["lane"], mine[0]["who"], mine[0]["label"], mine[0]["holder"], mine[0].get("asked")
@@ -191,8 +192,8 @@ def drop_ticket(ticket, cause="exited", note=True):
             for r in runs:
                 keeper.finish(state, r)
             store.atomic_write(home.path_of("state.json"), state)
-            claim.forget(ticket)
             sweep.report(runs, waits, cause, time.time(), note)
+            claim.forget(ticket)
             return True
     except BaseException as e:
         log.error("release %s failed, marked to leave on the next pass: %s: %s" % (ticket, type(e).__name__, e))

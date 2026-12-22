@@ -203,6 +203,13 @@ class InProcess(GuardCase):
         with cg.store.locked():
             cg.store.atomic_write(cg.home.path_of("state.json"), self.state_with(self.entry("t-1", 1)))
 
+    def test_a_resume_of_a_ticket_under_another_waiter_leaves_it_in_the_line(self):
+        with cg.store.locked():
+            cg.store.atomic_write(cg.home.path_of("state.json"), self.state_with(dict(self.entry("t-1", 1), waiter=os.getppid())))
+        with self.assertRaises(cg.errors.GuardError):
+            cg.slots.acquire("a", "", "", os.getpid(), resume="t-1")
+        self.assertEqual([q["ticket"] for q in cg.store.load_state()["queue"]], ["t-1"])
+
     def test_a_resumed_waiter_that_finds_the_lock_busy_keeps_its_place(self):
         self.queue_me()
         real, calls = cg.store.locked, []
