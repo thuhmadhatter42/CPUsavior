@@ -66,7 +66,7 @@ class Surface(GuardCase):
         self.assertEqual(s["cores_in_use"], 3)
         self.assertEqual(s["running"][0]["pids"], [holder.pid])
         self.assertEqual((s["queue"][0]["position"], s["queue"][0]["blocked_by"], s["queue"][0]["needs"]), (1, "cores", 3))
-        self.assertEqual(s["queue"][0]["reason"], "0.0 free, needs 1.5 to start (3 cores)")
+        self.assertEqual(s["queue"][0]["reason"], "0.0 free, needs 1.5 to start (3 cores); 6.5 cores busy outside the line")
         self.assertEqual(s["start_fraction"], 0.5)
         self.assertEqual((s["queue"][0]["behind"], s["queue"][0]["asked"], s["running"][0]["asked"]), (None, None, None))
         self.assertEqual((s["running"][0]["starting"], s["cores_starting"], s["ramp_s"], s["ceiling"]), (True, 3, 30, int(2.0 * s["pool"])))
@@ -219,7 +219,11 @@ class EnterLeave(GuardCase):
         rr = self.cli("run", "--lane", "R", "--cores", "3", "--", "sh", "-c", 'echo "$CPU_GUARD_JOBS"')
         self.assertEqual(rr.stdout.strip(), "3", rr.stderr)
 
+    def cores(self, n):
+        self.env["CPU_GUARD_FAKE_SYSCTL"] = "hw.logicalcpu=%d,hw.memsize=68719476736" % n
+
     def test_enter_waits_in_order_then_announces(self):
+        self.cores(10)
         h = self.holder()
         a = self.cli("enter", "--lane", "L", "--holder", str(h.pid))
         self.assertIn("t-1", a.stdout)
@@ -235,6 +239,13 @@ class EnterLeave(GuardCase):
         self.assertIn("CPU Savior: you're in — t-2, lane L, 4 cores, waited", err)
 
     def test_position_message_repeats_only_when_n_changes(self):
+        self.position_messages(10)
+
+    def test_a_head_turning_ready_prints_no_extra_line_on_a_big_mac(self):
+        self.position_messages(24)
+
+    def position_messages(self, cores):
+        self.cores(cores)
         h = self.holder()
         self.cli("enter", "--lane", "L", "--holder", str(h.pid))
         h2, h3 = self.holder(), self.holder()

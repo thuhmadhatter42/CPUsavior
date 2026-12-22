@@ -152,6 +152,17 @@ class Admission(unittest.TestCase):
         self.assertTrue(cg.say.place_text(p, "you're").endswith("0.5 free now; 6.0 cores busy outside the line"))
         self.assertEqual(cg.admission.wait_reasons(c, st, 8, free=0.5, outside=0.4)["a"]["reason"], "0.5 free, needs 2 to start (4 cores)")
 
+    def test_the_line_prints_again_for_a_new_cause_not_for_a_wobble(self):
+        def place(why, outside=None):
+            return {"position": 1, "ahead": [], "holds": {"why": why, "outside": outside}}
+        shown, printed = None, []
+        for p in (place("cores"), place("cores", 6.0), place("cores", 6.4), place("cores", 5.6), place("cores"), place("cores", 7.1),
+                  place("ready"), place("cores", 7.1), place("ram")):
+            news = cg.say.line_news(shown, p, None)
+            printed.append(bool(news))
+            shown = news or shown
+        self.assertEqual(printed, [True, True, False, False, False, True, False, False, True])
+
     def test_outside_is_what_the_mac_does_beyond_the_running_jobs(self):
         with mock.patch.object(cg.machine, "logical_cpus", lambda: 10):
             jobs = state(running=[dict(run("r", "A", 4), cores_now=1.0), run("s", "A", 2)])
