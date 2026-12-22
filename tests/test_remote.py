@@ -88,6 +88,19 @@ class RouteAndRun(PeerCase):
         self.assertIn("run: CPU Savior is not open on sofia; running locally", self.log_text())
         self.assertEqual(self.remote_temp(), [])
 
+    def test_a_lane_that_cannot_be_set_up_on_the_peer_runs_here_once(self):
+        self.set_peer_app('[ "$1" = lane ] && exit 1')
+        hog = self.hog()
+        p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo)
+        self.wait_until(lambda: "could not set up the lane on sofia" in self.log_text() and self.queued_to_stay(), timeout=90)
+        self.free(hog)
+        out, err = p.communicate(timeout=120)
+        self.assertEqual(p.returncode, 0, err)
+        self.assertEqual(out.count("hello from"), 1, out)
+        self.assertFalse(ran_under(out, self.rhome), out)
+        self.assertIn("ERROR run: could not set up the lane on sofia; running locally", self.log_text())
+        self.assertEqual(self.remote_temp(), [])
+
     def peer_log(self):
         try:
             with open(os.path.join(self.peer_home, "logs", "cpu-guard.log")) as f:
