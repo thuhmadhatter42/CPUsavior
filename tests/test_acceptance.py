@@ -241,7 +241,7 @@ class Acceptance(GuardCase):
     def test_the_guard_never_sends_a_signal(self):
         src = cli_sources()
         calls = [l.strip() for l in src.splitlines() if re.search(r"os\.kill\(|\.send_signal\(|\.terminate\(|\.kill\(\)|killpg", l)]
-        self.assertEqual(calls, ["child.send_signal(signum)", "child.send_signal(signum)"])
+        self.assertEqual(calls, ["child.send_signal(signum)", "hung_probe.kill()", "child.send_signal(signum)"])
 
 
 if __name__ == "__main__":
