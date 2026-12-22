@@ -54,6 +54,45 @@ def live_pids(pids):
     return alive
 
 
+CTL_KERN, KERN_PROCARGS2 = 1, 49
+ARGS_BYTES = 1 << 20
+ENV_SESSION = b"CLAUDE_CODE_SESSION_ID="
+_PROCARGS = []
+
+
+def procargs_reader():
+    if not _PROCARGS:
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        lib.sysctl.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
+        lib.sysctl.restype = ctypes.c_int
+        _PROCARGS.append((lib, ctypes.create_string_buffer(ARGS_BYTES)))
+    return _PROCARGS[0]
+
+
+def session_in_procargs(raw):
+    argc = int.from_bytes(raw[:4], "little")
+    after_exe = raw[4:].partition(b"\0")[2].lstrip(b"\0")
+    for entry in after_exe.split(b"\0")[argc:]:
+        if entry.startswith(ENV_SESSION):
+            return entry[len(ENV_SESSION):].decode("utf-8", "replace")[:8] or None
+    return None
+
+
+def env_session(pid):
+    if os.environ.get("CPU_GUARD_FAKE_PS"):
+        return None
+    lib, buf = procargs_reader()
+    mib = (ctypes.c_int * 3)(CTL_KERN, KERN_PROCARGS2, pid)
+    size = ctypes.c_size_t(ARGS_BYTES)
+    ctypes.set_errno(0)
+    if lib.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) == 0:
+        return session_in_procargs(ctypes.string_at(buf, size.value))
+    err = ctypes.get_errno()
+    if err in (errno.EINVAL, errno.ESRCH, errno.EPERM):
+        return None
+    raise errors.GuardError("the environment of pid %d could not be read: %s" % (pid, os.strerror(err)))
+
+
 def table():
     lib = libproc()
     capacity = PID_MAX + 4096

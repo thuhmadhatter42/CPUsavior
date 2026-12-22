@@ -10,6 +10,7 @@ NAME = "procs"
 def add(subparsers):
     pr = subparsers.add_parser("procs", help="Processes linked to the agent that started them",
                                description="One snapshot: every process attributed to the nearest claude process above it (one agent), "
+                                           "or, once its parent has exited, to the live agent whose session id it inherited, "
                                            "with its folder, lane, CPU, memory, and how much of it runs inside an admitted job (in line) "
                                            "or outside. Read only. --json is the machine view (docs/procs-schema.json).")
     pr.add_argument("--json", action="store_true", help="Machine view, one JSON line")

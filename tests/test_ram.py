@@ -297,8 +297,7 @@ class Cli(GuardCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "libproc")
     def test_the_measured_footprint_is_within_15_percent_of_the_childs_own(self):
-        child = subprocess.Popen([helpers.PY, "-c", CHILD], stdout=subprocess.PIPE, text=True)
-        self.procs.append(child)
+        child = self.spawn([helpers.PY, "-c", CHILD], stdout=subprocess.PIPE, text=True)
         own = int(child.stdout.readline()) / float(1 << 30)
         self.cli("enter", "--lane", "A", "--holder", str(child.pid), "--cores", "1")
         got = self.wait_until(lambda: self.status()["running"][0]["mem_now_gb"])

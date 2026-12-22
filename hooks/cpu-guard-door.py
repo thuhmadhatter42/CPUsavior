@@ -237,7 +237,7 @@ TSC_LIGHT = ("-v", "-h", "--help", "--version")
 BROWSER_PW_SUB = ("test", "screenshot", "pdf", "open", "codegen", "cr", "ff", "wk")
 LIGHT = {
     "make": ("-n", "--dry-run", "--just-print", "--recon", "-p", "--print-data-base", "-v", "--version", "-h", "--help", "-q", "--question"),
-    "ninja": ("-t", "--version", "-h", "--help"),
+    "ninja": ("-t", "-n", "--dry-run", "--version", "-h", "--help"),
     "waf": ("-h", "--help", "--version"),
     "xcodebuild": ("-list", "-version", "-showsdks", "-showBuildSettings", "-showBuildSettingsForIndex", "-showDestinations",
                    "-showTestPlans", "-help", "-usage", "-checkFirstLaunchStatus", "-runFirstLaunch"),

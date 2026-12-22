@@ -476,19 +476,58 @@ class Command(GuardCase):
 BUSY = "while :; do :; done"
 
 
+class Adopted(unittest.TestCase):
+    def row(self, pid, ppid, args, **kw):
+        return dict({"pid": pid, "ppid": ppid, "name": args.split(" ")[0].rsplit("/", 1)[-1], "args": args, "uid": ME, "cpu": 100.0}, **kw)
+
+    def test_an_orphan_and_its_children_go_to_the_agent_of_the_session_they_inherited(self):
+        rows = [self.row(100, 1, "claude", sid="aaaa1111"), self.row(10, 1, "python3 build.py", env_sid="aaaa1111"),
+                self.row(20, 1, "tmux new -d make", env_sid="aaaa1111"), self.row(21, 20, "-zsh"), self.row(22, 21, "clang -c a.c"),
+                self.row(30, 1, "python3 mine.py"), self.row(31, 1, "python3 old.py", env_sid="dead0000")]
+        cls, owner = cg.meter.classify(rows, ME, set())
+        self.assertEqual([owner.get(p) for p in (10, 20, 21, 22)], [100, 100, 100, 100])
+        self.assertEqual(cls[22], "agents_outside")
+        self.assertEqual((owner.get(30), owner.get(31)), (None, None))
+
+    def test_the_nearest_claude_above_beats_the_inherited_session(self):
+        rows = [self.row(100, 1, "claude", sid="aaaa1111"), self.row(200, 1, "claude", sid="bbbb2222"),
+                self.row(201, 200, "python3 x.py", env_sid="aaaa1111")]
+        self.assertEqual(cg.meter.classify(rows, ME, set())[1][201], 200)
+
+    def test_the_session_is_read_from_the_environment_not_the_arguments(self):
+        head = (2).to_bytes(4, "little") + b"/usr/bin/x\0\0\0x\0CLAUDE_CODE_SESSION_ID=argument\0"
+        self.assertIsNone(cg.proctable.session_in_procargs(head + b"HOME=/h\0"))
+        self.assertEqual(cg.proctable.session_in_procargs(head + b"CLAUDE_CODE_SESSION_ID=feedc0de-1\0"), "feedc0de")
+
+
 class Live(GuardCase):
+    def test_a_real_orphan_of_a_build_is_listed_under_its_agent(self):
+        sessions = os.path.join(self.work, "sessions")
+        os.makedirs(sessions)
+        agent = self.spawn(["/bin/sh", "-c", "exec -a claude /bin/sh -c 'sleep 30; true'"])
+        with open(os.path.join(sessions, "%d.json" % agent.pid), "w") as f:
+            json.dump({"sessionId": "feedc0de-0000"}, f)
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="feedc0de-0000")
+        shell = self.spawn(["/bin/sh", "-c", '"$0" -c "import time; time.sleep(30)" >/dev/null 2>&1 & echo $!', sys.executable],
+                           env=env, stdout=subprocess.PIPE, text=True)
+        orphan = int(shell.stdout.readline())
+        shell.wait(timeout=10)
+        before = os.environ.get("CPU_GUARD_SESSION_DIRS")
+        os.environ["CPU_GUARD_SESSION_DIRS"] = sessions
+        try:
+            time.sleep(0.5)
+            rows = cg.meter.read_rows(os.getuid())
+        finally:
+            if before is None:
+                del os.environ["CPU_GUARD_SESSION_DIRS"]
+            else:
+                os.environ["CPU_GUARD_SESSION_DIRS"] = before
+        self.assertEqual([r["ppid"] for r in rows if r["pid"] == orphan], [1])
+        self.assertEqual(cg.meter.classify(rows, os.getuid(), set())[1].get(orphan), agent.pid)
+
     def spawn_agent(self):
         script = "exec -a claude %s -c '%s -c \"while True: pass\"; true'" % ("/bin/sh", sys.executable)
-        p = subprocess.Popen(["/bin/sh", "-c", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        self.procs.append(p)
-        self.addCleanup(self.reap_group, p.pid)
-        return p
-
-    def reap_group(self, pgid):
-        try:
-            os.killpg(pgid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        return self.spawn(["/bin/sh", "-c", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def tree_rows(self, root_pid):
         mine = os.getuid()

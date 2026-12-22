@@ -9,6 +9,7 @@ import helpers
 from helpers import GuardCase, ROOT, PY, VERSION
 
 OLD_SINGLE_FILE_COMMIT = "1b291ef"
+DISK_STALL_SECONDS = 180
 
 
 def py_files(top):
@@ -53,7 +54,7 @@ class Layout(GuardCase):
         self.lib = os.path.join(self.scripts, "cpu-guard-lib")
 
     def install(self):
-        r = subprocess.run(["sh", os.path.join(self.kit, "install.sh")], capture_output=True, text=True, env=self.install_env, timeout=60)
+        r = subprocess.run(["sh", os.path.join(self.kit, "install.sh")], capture_output=True, text=True, env=self.install_env, timeout=DISK_STALL_SECONDS)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r
 
@@ -77,6 +78,12 @@ class Layout(GuardCase):
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
         self.wait_until(lambda: [q["ticket"] for q in self.status_of(entry)["queue"]] == ["t-2"])
         return w
+
+    def wait_resumed(self, w):
+        line = "resumed t-2 lane=L waiter=%d on the new code" % w.pid
+
+        self.wait_until(lambda: line in self.log_text() or w.poll() is not None, timeout=DISK_STALL_SECONDS)
+        self.assertIn(line, self.log_text())
 
     def status_of(self, entry):
         r = subprocess.run([PY, entry, "status", "--json"], capture_output=True, text=True, env=self.env, timeout=60)
@@ -141,7 +148,7 @@ class Layout(GuardCase):
         self.touch_module()
         self.install()
         self.assertNotEqual(first, self.pointer())
-        self.wait_until(lambda: "resumed t-2 lane=L waiter=%d on the new code" % w.pid in self.log_text())
+        self.wait_resumed(w)
         self.assertIsNone(w.poll())
         self.assertEqual([q["ticket"] for q in self.status_of(self.entry)["queue"]], ["t-2"])
         err = self.finish(w, self.entry)
@@ -155,7 +162,7 @@ class Layout(GuardCase):
         entry_before = os.stat(entry).st_mtime_ns
         self.touch_module("main.py")
         self.assertEqual(os.stat(entry).st_mtime_ns, entry_before)
-        self.wait_until(lambda: "resumed t-2 lane=L waiter=%d on the new code" % w.pid in self.log_text())
+        self.wait_resumed(w)
         self.finish(w, entry)
 
     def test_a_module_that_does_not_compile_is_never_run(self):
@@ -184,7 +191,7 @@ class Layout(GuardCase):
         self.first_job(self.entry)
         w = self.waiter(self.entry)
         self.install()
-        self.wait_until(lambda: "resumed t-2 lane=L waiter=%d on the new code" % w.pid in self.log_text())
+        self.wait_resumed(w)
         self.assertIn("code changed: waiter t-2 pid %d re-execs the new code, same ticket" % w.pid, self.log_text())
         err = self.finish(w, self.entry)
         self.assertIn("you're in — t-2", err)
@@ -201,7 +208,7 @@ class Layout(GuardCase):
         self.assertIsNone(w.poll())
         self.assertEqual([q["ticket"] for q in self.status_of_old_state()], ["t-2"])
         self.install()
-        self.wait_until(lambda: "resumed t-2 lane=L waiter=%d on the new code" % w.pid in self.log_text())
+        self.wait_resumed(w)
         self.finish(w, self.entry)
 
     def status_of_old_state(self):

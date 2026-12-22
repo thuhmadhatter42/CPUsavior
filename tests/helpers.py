@@ -40,6 +40,16 @@ def _kill_groups():
 atexit.register(_kill_groups)
 
 
+def _kill_groups_then_die(signum, frame):
+    _kill_groups()
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+
+
+for _s in (signal.SIGTERM, signal.SIGHUP):
+    signal.signal(_s, _kill_groups_then_die)
+
+
 SPAWN_LIMIT_SECONDS = 240
 
 
@@ -48,10 +58,15 @@ def _limit():
 
 
 def spawn(argv, **kw):
-    if "preexec_fn" in kw:
-        raise ValueError("spawn sets its own preexec_fn for the time limit")
+    extra = kw.pop("preexec_fn", None)
+
+    def limit_then_extra():
+        _limit()
+        if extra is not None:
+            extra()
+
     kw["start_new_session"] = True
-    kw["preexec_fn"] = _limit
+    kw["preexec_fn"] = limit_then_extra
     p = subprocess.Popen(argv, **kw)
     _GROUPS.add(p.pid)
     return p

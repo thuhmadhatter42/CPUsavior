@@ -175,9 +175,8 @@ class Reload(GuardCase):
         self.env["CPU_GUARD_FAKE_CPU"] = "0,0,100"
         self.env["CPU_GUARD_FAKE_SYSCTL"] = "hw.logicalcpu=10,hw.memsize=34359738368"
         self.first_job()
-        old = subprocess.Popen([PY, self.copy, "enter", "--lane", "L", "--holder", str(self.holder().pid)],
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
-        self.procs.append(old)
+        old = self.spawn([PY, self.copy, "enter", "--lane", "L", "--holder", str(self.holder().pid)],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
         self.wait_until(lambda: self.queued() == [("t-2", 1)])
         new = self.popen_cli("enter", "--lane", "K", "--holder", str(self.holder().pid), "--cores", "1")
         out, err = new.communicate(timeout=40)

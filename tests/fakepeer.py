@@ -15,7 +15,8 @@ if os.path.exists(os.path.join(home, "unreachable")):
     sys.stderr.write("ssh: connect to host %s port 22: Operation timed out\n" % host)
     sys.exit(255)
 env = dict(os.environ, HOME=home, PATH=os.path.join(home, "fakebin") + os.pathsep + os.environ["PATH"])
-child = subprocess.Popen(["/bin/sh", "-c", cmd], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, start_new_session=True)
+child = subprocess.Popen(["/bin/sh", "-c", cmd], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, start_new_session=True,
+                         preexec_fn=lambda: signal.alarm(240))
 def forward(signum, frame):
     try:
         os.killpg(child.pid, signal.SIGTERM)

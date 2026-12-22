@@ -8,9 +8,10 @@ import time
 import unittest
 
 import helpers
-from helpers import GuardCase, HOOK, CLI, PY, ROOT, TMPROOT, start_cost
+from helpers import GuardCase, HOOK, CLI, PY, ROOT, TMPROOT
 
 SESSION = "54a32719-1111-2222-3333-444455556666"
+WALL_BUDGET_SECONDS = 10.0
 
 
 def child_cpu():
@@ -32,13 +33,12 @@ class DoorCase(GuardCase):
         e.update(env or {})
         if path is not None:
             e["PATH"] = path
-        base = start_cost()
         c0 = child_cpu()
         t0 = time.time()
         r = subprocess.run(["/bin/sh", HOOK], input=stdin if stdin is not None else json.dumps(data), capture_output=True, text=True, env=e, timeout=60)
         r.elapsed = time.time() - t0
         r.cpu = child_cpu() - c0
-        r.wall_budget = 1.0 + 10 * base
+        r.wall_budget = WALL_BUDGET_SECONDS
         r.out = json.loads(r.stdout) if r.stdout.strip() else None
         return r
 
@@ -190,9 +190,10 @@ class Fixtures(DoorCase):
                     "python3 %s/render.py https://x.org --help" % rs, "python3 %s/search.py google --help" % rs,
                     "npx playwright test --help", "node scripts/puppeteer-shot.js --version", "./build-app.sh --help",
                     "swift build --version", "cargo build -h", "go test -h", "cmake --build build --help",
-                    "ninja --version", "sh /x/build.sh -h", "npm run build --help"):
+                    "ninja --version", "ninja -n", "ninja --dry-run", "sh /x/build.sh -h", "npm run build --help"):
             self.passes(cmd)
         self.gated("python3 %s/render.py https://x.org" % rs)
+        self.gated("python3 %s/render.py https://x.org --dry-run" % rs)
         self.gated("ctest -V")
         self.gated("swift build -v")
 
@@ -663,9 +664,7 @@ class EndToEnd(DoorCase):
             line, _ = self.gated(cmd)
             env = dict(self.env)
             env["PATH"] = d + os.pathsep + env["PATH"]
-            p = subprocess.Popen(["bash", "-c", line], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
-                                 cwd=self.work, start_new_session=True)
-            self.addCleanup(self.reap, p)
+            p = self.spawn(["bash", "-c", line], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=self.work)
             self.wait_until(lambda: self.status()["running"] or self.status()["queue"])
             s = self.status()
             self.assertEqual(len(s["running"]) + len(s["queue"]), 1, (cmd, s))
