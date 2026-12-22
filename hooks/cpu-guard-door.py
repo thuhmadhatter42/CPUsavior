@@ -461,8 +461,56 @@ def own_flags(args):
     return args
 
 
-def info_call(name, args):
-    return any(a in INFO_FLAGS for a in own_flags(args))
+STOP_AT_FLAG = ("make", "gmake", "ninja", "waf", "ctest", "swift", "cargo", "cmake", "go", "npm")
+REDIRECT = re.compile(r"^(?:\d*|&)(?:>>|>&|<&|<<<|>|<)(.*)$")
+
+
+def without_redirects(args):
+    out, skip = [], False
+    for a in args:
+        m = REDIRECT.match(a)
+        if skip:
+            skip = False
+        elif m:
+            skip = not m.group(1)
+        else:
+            out.append(a)
+    return out
+
+
+def stops_at_flag(name, args, cwd):
+    if name in STOP_AT_FLAG:
+        return True
+    if PYTHON.match(name):
+        k, inline = _arg_start(name, args)
+        if inline or k >= len(args):
+            return False
+        base = os.path.basename(args[k])
+        return base == "waf" or (base in ("render.py", "search.py") and _in_real_search(args[k], cwd))
+    tool = _package_tool(name, args)[0]
+    return tool in TSC_TOOLS or tool == "playwright"
+
+
+def program_args(name, args):
+    if name in SHELLS:
+        k = 0
+        while k < len(args) and args[k].startswith("-"):
+            k += 1
+        return args[k + 1:]
+    if PYTHON.match(name):
+        k, inline = _arg_start(name, args)
+        return args if inline else args[k + 1:]
+    return _package_tool(name, args)[1]
+
+
+def info_call(name, args, cwd=""):
+    args = without_redirects(args)
+    if not any(a in INFO_FLAGS for a in own_flags(args)):
+        return False
+    if stops_at_flag(name, args, cwd):
+        return True
+    rest = program_args(name, args)
+    return bool(rest) and all(a in INFO_FLAGS for a in rest)
 
 
 def classify(seg, i, cwd="", rules=None):
@@ -471,7 +519,7 @@ def classify(seg, i, cwd="", rules=None):
     if inner is not None:
         hits = analyze(inner, rules)[1]
         return Hit(hits[0][1].kind, None, None, hits[0][1].rule) if hits else None
-    if vals and info_call(os.path.basename(vals[0]), vals[1:]):
+    if vals and info_call(os.path.basename(vals[0]), vals[1:], cwd):
         if rules and custom_rule(os.path.basename(vals[0]), " ".join(vals), rules) is not None:
             door_error("door: help/version call passed ungated, skipping custom rule: %s" % " ".join(vals)[:200])
         return None

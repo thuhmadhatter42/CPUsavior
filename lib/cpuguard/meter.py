@@ -102,7 +102,7 @@ def guard_pids(rows, state):
 
 
 def is_protected(row, by_pid, guarded):
-    if row["pid"] in guarded:
+    if row["pid"] in guarded or not any(proctable.is_agent_row(a) for a in chain(by_pid, row)):
         return True
     return any(a["name"] in PROTECTED_NAMES or PROTECTED_PATH.search(head(a)) or GUARD_OWN.search(a["args"]) for a in chain(by_pid, row))
 

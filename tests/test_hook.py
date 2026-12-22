@@ -6,17 +6,27 @@ import shutil
 import subprocess
 import time
 import unittest
+from unittest import mock
 
 import helpers
 from helpers import GuardCase, HOOK, CLI, PY, ROOT, TMPROOT
 
 SESSION = "54a32719-1111-2222-3333-444455556666"
 WALL_BUDGET_SECONDS = 10.0
+CUTOFF_LINE = "door took more than 3 s"
 
 
 def child_cpu():
     u = resource.getrusage(resource.RUSAGE_CHILDREN)
     return u.ru_utime + u.ru_stime
+
+
+def cutoffs(log):
+    try:
+        with open(log) as f:
+            return f.read().count(CUTOFF_LINE)
+    except OSError:
+        return 0
 
 
 class DoorCase(GuardCase):
@@ -33,16 +43,20 @@ class DoorCase(GuardCase):
         e.update(env or {})
         if path is not None:
             e["PATH"] = path
+        log = os.path.join(e["CPU_GUARD_HOME"], "logs", "door-errors.log")
+        before = cutoffs(log)
         c0 = child_cpu()
         t0 = time.time()
         r = subprocess.run(["/bin/sh", HOOK], input=stdin if stdin is not None else json.dumps(data), capture_output=True, text=True, env=e, timeout=60)
         r.elapsed = time.time() - t0
         r.cpu = child_cpu() - c0
         r.wall_budget = WALL_BUDGET_SECONDS
+        r.cut_off = cutoffs(log) - before
         r.out = json.loads(r.stdout) if r.stdout.strip() else None
         return r
 
     def assertFast(self, r):
+        self.assertEqual(r.cut_off, 0, "the door hit its own cutoff and failed open")
         self.assertLess(r.cpu, 0.5, "the door's own work must stay under half a CPU second")
         self.assertLess(r.elapsed, r.wall_budget, "the door waited, not worked")
 
@@ -201,6 +215,17 @@ class Fixtures(DoorCase):
         for cmd in ("swift build -- --help", "cargo run -- --help", "npm run build -- --help", "go test ./... -args -h",
                     "go test ./... -args --version", "make -- --help"):
             self.gated(cmd)
+
+    def test_a_help_flag_beside_other_arguments_does_not_pass_a_build_script(self):
+        for cmd in ("sh build-app.sh --release --help", "./build.sh --help -j8 release", "./build-app.sh --release --version",
+                    "bash build.sh release -h", "timeout 600 ./build-app.sh --help --release", "pnpm run build --release --help",
+                    "yarn build --watch --version", "xcodebuild -scheme X build --help", "./build.sh release --help > out.log"):
+            self.gated(cmd)
+
+    def test_help_alone_passes_a_build_script_with_redirects_and_shell_flags(self):
+        for cmd in ("./build.sh --help 2>&1 | head -5", "./build.sh -h > out.log", "bash build.sh --help </dev/null",
+                    "sh build-app.sh --help --version", "pnpm run build --help", "yarn build -h &>log"):
+            self.passes(cmd)
 
     def test_capital_v_is_not_a_help_flag(self):
         for cmd in ("./build.sh -V", "make -V", "make -V CC"):
@@ -604,8 +629,9 @@ class FailOpen(DoorCase):
             os.environ["CPU_GUARD_HOME"] = self.home
             self.assertEqual(door.guard_home(), cli.home.guard_home())
             os.environ.pop("CPU_GUARD_HOME")
-            self.assertEqual(door.guard_home(), cli.home.guard_home())
-            self.assertEqual(door.guard_home(), os.path.expanduser("~/.cpu-guard"))
+            with mock.patch.dict(os.environ, {"HOME": self.work}):
+                self.assertEqual(door.guard_home(), cli.home.guard_home())
+                self.assertEqual(door.guard_home(), os.path.join(self.work, ".cpu-guard"))
         finally:
             if saved is not None:
                 os.environ["CPU_GUARD_HOME"] = saved

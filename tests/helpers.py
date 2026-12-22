@@ -22,6 +22,35 @@ LIVE_HOME = os.path.expanduser("~/.cpu-guard")
 
 os.makedirs(TMPROOT, exist_ok=True)
 
+_LIVE_RESOLVED = []
+
+
+def _fail_the_run_if_live_was_resolved():
+    if _LIVE_RESOLVED:
+        sys.stderr.write("FAIL  the live guard folder %s was resolved in-process %d times, first from %s\n" % (LIVE_HOME, len(_LIVE_RESOLVED), _LIVE_RESOLVED[0]))
+        sys.stderr.flush()
+        sys.stdout.flush()
+        os._exit(1)
+
+
+atexit.register(_fail_the_run_if_live_was_resolved)
+
+INPROC_HOME = tempfile.mkdtemp(prefix="inproc-", dir=TMPROOT)
+atexit.register(shutil.rmtree, INPROC_HOME, True)
+os.environ["CPU_GUARD_HOME"] = INPROC_HOME
+
+
+def never_live(real):
+    def guard_home():
+        found = real()
+        if os.path.realpath(found) == os.path.realpath(LIVE_HOME):
+            caller = sys._getframe(1)
+            _LIVE_RESOLVED.append("%s:%d" % (caller.f_code.co_filename, caller.f_lineno))
+            raise AssertionError("an in-process test resolved guard_home() to the live folder %s" % LIVE_HOME)
+        return found
+
+    return guard_home
+
 BUSY_SECONDS = 30
 BUSY_CODE = "import time\nt=time.time()\nwhile time.time()-t<%d: pass" % BUSY_SECONDS
 SLEEP_CODE = "import time; time.sleep(%d)" % BUSY_SECONDS
@@ -42,6 +71,7 @@ atexit.register(_kill_groups)
 
 def _kill_groups_then_die(signum, frame):
     _kill_groups()
+    shutil.rmtree(INPROC_HOME, True)
     signal.signal(signum, signal.SIG_DFL)
     os.kill(os.getpid(), signum)
 
@@ -103,6 +133,8 @@ def load_module(path, name):
     mod = importlib.util.module_from_spec(spec)
     sys.dont_write_bytecode = True
     loader.exec_module(mod)
+    if hasattr(mod, "guard_home"):
+        mod.guard_home = never_live(mod.guard_home)
     return mod
 
 
@@ -121,7 +153,9 @@ def cli_sources():
 def load_cli_module():
     for name in [n for n in sys.modules if n == "cpuguard" or n.startswith("cpuguard.")]:
         del sys.modules[name]
-    return load_module(CLI, "cpu_guard_entry_under_test").attach()
+    package = load_module(CLI, "cpu_guard_entry_under_test").attach()
+    package.home.guard_home = never_live(package.home.guard_home)
+    return package
 
 
 SLOT_CAPS = frozenset(k for k, _ in load_cli_module().slots.caps_env(1))
@@ -131,7 +165,7 @@ def without_slot(env):
     return dict((k, v) for k, v in env.items() if not (k.startswith("CPU_GUARD_") or k in SLOT_CAPS))
 
 
-for _k in set(os.environ) - set(without_slot(os.environ)):
+for _k in set(os.environ) - set(without_slot(os.environ)) - {"CPU_GUARD_HOME"}:
     del os.environ[_k]
 
 

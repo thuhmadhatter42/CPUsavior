@@ -260,7 +260,8 @@ cpu-guard --help | --version
 nothing; no sudo). Every process is attributed to the nearest `claude` process above it (one agent =
 one Claude Code session; the Chrome native host is not a session). A process with none above it (nohup, setsid,
 tmux) goes to the live agent whose `CLAUDE_CODE_SESSION_ID` it inherited; macOS hides the
-environment of Apple's own binaries, so an orphan made only of those stays unattributed. Per agent: folder (its cwd, one
+environment of Apple's own binaries, so an orphan made only of those stays unattributed. That session-id match is for display only: such a process is never
+reniced. Per agent: folder (its cwd, one
 `lsof` call), lane (same derivation as the door), CPU % summed, memory, process count, `gated_cpu`
 (inside an admitted job: the job's recorded pids and everything below them) and `ungated_cpu`, and `top`:
 its biggest process groups outside the line, each with `kind` / `gate_rule` from the door's own classifier

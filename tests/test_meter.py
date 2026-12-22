@@ -500,7 +500,38 @@ class Adopted(unittest.TestCase):
         self.assertEqual(cg.proctable.session_in_procargs(head + b"CLAUDE_CODE_SESSION_ID=feedc0de-1\0"), "feedc0de")
 
 
+class DisplayOnly(unittest.TestCase):
+    def test_an_orphan_shown_under_an_agent_is_never_a_renice_candidate(self):
+        def made(pid, ppid, args, cpu=400.0, **kw):
+            return dict({"pid": pid, "ppid": ppid, "name": args.split(" ")[0].rsplit("/", 1)[-1], "args": args, "uid": ME, "cpu": cpu}, **kw)
+
+        rows = [made(100, 1, "claude", 0.0, sid="aaaa1111"), made(101, 100, "python3 child.py"),
+                made(10, 1, "python3 build.py", env_sid="aaaa1111"),
+                made(20, 1, "/Applications/Notes.app/Contents/MacOS/Notes", env_sid="aaaa1111"), made(21, 20, "helper")]
+        cls, owner = cg.meter.classify(rows, ME, set())
+        self.assertEqual([owner.get(p) for p in (10, 20, 21)], [100, 100, 100])
+        with mock.patch.object(cg.meter, "current_nice", lambda pid: 0):
+            self.assertEqual(sorted(cg.meter.hot_rows(rows, cls, ME, set(), 0.8, set())), [101])
+
+
 class Live(GuardCase):
+    def test_a_childless_agent_still_gets_its_orphan(self):
+        sessions = os.path.join(self.work, "sessions")
+        os.makedirs(sessions)
+        agent = self.spawn(["/bin/sh", "-c", "exec -a claude /bin/sleep 30"])
+        with open(os.path.join(sessions, "%d.json" % agent.pid), "w") as f:
+            json.dump({"sessionId": "feedc0de-0000"}, f)
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="feedc0de-0000")
+        shell = self.spawn(["/bin/sh", "-c", '"$0" -c "import time; time.sleep(30)" >/dev/null 2>&1 & echo $!', sys.executable],
+                           env=env, stdout=subprocess.PIPE, text=True)
+        orphan = int(shell.stdout.readline())
+        shell.wait(timeout=10)
+        with mock.patch.dict(os.environ, {"CPU_GUARD_SESSION_DIRS": sessions}):
+            time.sleep(0.5)
+            rows = cg.meter.read_rows(os.getuid())
+        self.assertEqual([r["pid"] for r in rows if r["ppid"] == agent.pid], [])
+        self.assertEqual(cg.meter.classify(rows, os.getuid(), set())[1].get(orphan), agent.pid)
+
     def test_a_real_orphan_of_a_build_is_listed_under_its_agent(self):
         sessions = os.path.join(self.work, "sessions")
         os.makedirs(sessions)
