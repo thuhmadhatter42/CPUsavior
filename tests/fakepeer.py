@@ -82,11 +82,18 @@ def where(p):
     return p
 src, dest = where(positional[0]), where(positional[1])
 names = [n for n in sys.stdin.buffer.read().split(b"\0") if n]
+if ":" in positional[0] and os.path.exists(os.path.join(home, "rsync-slow-back")):
+    open(os.path.join(home, "rsync-back-started"), "w").close()
+    time.sleep(20)
 for n in names:
     n = n.decode()
     target = os.path.join(dest, n)
     os.makedirs(os.path.dirname(target), exist_ok=True)
-    shutil.copy2(os.path.join(src, n), target)
+    source = os.path.join(src, n)
+    if os.path.islink(source) and "-L" not in args:
+        os.symlink(os.readlink(source), target)
+    else:
+        shutil.copy2(source, target)
 '''
 
 FAKE_TRASH = r'''#!/bin/sh

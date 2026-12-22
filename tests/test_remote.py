@@ -460,6 +460,130 @@ class ReturnPatterns(PeerCase):
         self.assertEqual(open(os.path.join(self.repo, "out", "report.txt")).read(), "report\n")
 
 
+class CopyBack(PeerCase):
+    EDIT = None
+
+    def job_that(self, body, returns, before=""):
+        fakebin = os.path.join(self.rhome, "fakebin")
+        fakepeer.write_exec(os.path.join(fakebin, "cargo"), "#!/bin/sh\n" + before + body)
+        self.hog()
+        args = []
+        for r in returns:
+            args += ["--return", r]
+        return self.cli("run", "--cores", "1", "--lane", "repo", *(args + ["--", "cargo", "test"]), cwd=self.repo)
+
+    def write_repo(self, name, text):
+        path = os.path.join(self.repo, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def read_repo(self, name):
+        with open(os.path.join(self.repo, name)) as f:
+            return f.read()
+
+    def edit_here(self, name, text):
+        return "printf '%%s' %s > %s\n" % (shlex.quote(text), shlex.quote(os.path.join(self.repo, name)))
+
+    def kept(self):
+        self.assertEqual(len(self.remote_temp()), 1)
+        self.ok("link", "refresh", "sofia")
+        self.ok("link", "refresh", "sofia")
+        self.assertEqual(len(self.remote_temp()), 1)
+        row = json.loads(self.cli("status", "--json").stdout)["cleanup_aged"][0]
+        self.assertIn("fetch: rsync", row["note"])
+        return os.path.join(self.rhome, "Downloads", "repo temp", self.remote_temp()[0])
+
+    def test_a_failed_copy_back_keeps_the_folder_says_where_and_exits_74(self):
+        r = self.job_that("mkdir -p out && echo result > out/r.txt\n", ["out/r.txt"], "touch \"$HOME/rsync-fails\"\n")
+        self.assertEqual(r.returncode, 74, r.stderr)
+        line = [l for l in r.stderr.splitlines() if "are kept on sofia" in l]
+        self.assertEqual(len(line), 1, r.stderr)
+        self.assertIn("fetch: rsync -a -s -L 'fakehost:Downloads/repo temp/", line[0])
+        folder = self.kept()
+        self.assertTrue(os.path.exists(os.path.join(folder, "out", "r.txt")))
+        shutil.rmtree(folder)
+        self.ok("link", "refresh", "sofia")
+        self.assertEqual(self.status()["cleanup_pending"], 0)
+        self.assertEqual(json.loads(self.cli("status", "--json").stdout)["cleanup_aged"], [])
+
+    def test_a_failed_copy_back_keeps_the_jobs_own_exit_code(self):
+        r = self.job_that("echo x > r.txt; exit 3\n", ["r.txt"], "touch \"$HOME/rsync-fails\"\n")
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.kept()
+
+    def test_a_copy_back_whose_cd_fails_is_a_failure_not_a_success(self):
+        self.write_repo("sub/in.txt", "i\n")
+        subprocess.run(["/usr/bin/git", "-C", self.repo, "add", "-A"], check=True)
+        fakepeer.write_exec(os.path.join(self.rhome, "fakebin", "cargo"), "#!/bin/sh\necho r > r.txt; cd ..; mv sub gone\n")
+        self.hog()
+        r = self.cli("run", "--cores", "1", "--lane", "repo", "--return", "r.txt", "--", "cargo", "test", cwd=os.path.join(self.repo, "sub"))
+        self.assertEqual(r.returncode, 74, r.stderr)
+        self.kept()
+
+    def test_an_interrupted_copy_back_keeps_the_folder(self):
+        self.write_repo("Makefile", "x")
+        fakepeer.write_exec(os.path.join(self.rhome, "fakebin", "cargo"), "#!/bin/sh\necho r > r.txt\ntouch \"$HOME/rsync-slow-back\"\n")
+        self.hog()
+        p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--return", "r.txt", "--", "cargo", "test", cwd=self.repo)
+        self.wait_until(lambda: os.path.exists(os.path.join(self.rhome, "rsync-back-started")))
+        p.send_signal(signal.SIGINT)
+        self.assertEqual(p.wait(timeout=30), 74)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "r.txt")))
+        self.kept()
+
+    def test_edits_made_here_during_the_run_are_never_overwritten(self):
+        for name in ("changed.txt", "untouched.txt", "both.txt", "deleted.txt", "old.log"):
+            self.write_repo(name, "sent\n")
+        self.write_repo("old.log", "old\n")
+        self.write_repo(".gitignore", "*.log\nnew.txt\n")
+        here = (self.edit_here("untouched.txt", "J1") + self.edit_here("both.txt", "J2") + self.edit_here("new.txt", "J3")
+                + self.edit_here("both.txt.from-sofia", "taken") + "rm %s\n" % shlex.quote(os.path.join(self.repo, "deleted.txt")))
+        body = "for f in changed.txt both.txt deleted.txt old.log new.txt made.txt; do echo far > $f; done\n"
+        r = self.job_that(body, ["*.txt", "*.log"], here)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.read_repo("changed.txt"), "far\n")
+        self.assertEqual(self.read_repo("old.log"), "far\n")
+        self.assertEqual(self.read_repo("made.txt"), "far\n")
+        self.assertEqual(self.read_repo("untouched.txt"), "J1")
+        self.assertEqual(self.read_repo("both.txt"), "J2")
+        self.assertEqual(self.read_repo("both.txt.from-sofia"), "taken")
+        self.assertEqual(self.read_repo("both.txt.from-sofia-2"), "far\n")
+        self.assertEqual(self.read_repo("new.txt"), "J3")
+        self.assertEqual(self.read_repo("new.txt.from-sofia"), "far\n")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "deleted.txt")))
+        self.assertEqual(self.read_repo("deleted.txt.from-sofia"), "far\n")
+        self.assertEqual(r.stderr.count("was not overwritten"), 3, r.stderr)
+        self.assertFalse([n for n in os.listdir(self.repo) if n.startswith(".cpu-savior")])
+        self.assertEqual(os.listdir(os.path.join(self.home, "returns")), [])
+
+    def test_a_returned_directory_brings_its_contents_with_odd_names(self):
+        body = "mkdir -p out/deep && echo 1 > out/deep/a.txt && echo 2 > \"out/$(printf 'n\\nl')\" && echo 3 > 'out/\u00fcn\u00ef.txt' && echo 4 > 'out/sp ace'\n"
+        r = self.job_that(body, ["out"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for name, text in (("out/deep/a.txt", "1\n"), ("out/n\nl", "2\n"), ("out/\u00fcn\u00ef.txt", "3\n"), ("out/sp ace", "4\n")):
+            self.assertEqual(self.read_repo(name), text)
+
+    def test_results_go_through_a_linked_folder_inside_the_repo_and_beside_one_that_leaves_it(self):
+        outside = os.path.join(self.work, "outside")
+        os.makedirs(outside)
+        with open(os.path.join(outside, "keep.txt"), "w") as f:
+            f.write("J\n")
+        os.makedirs(os.path.join(self.repo, "real"))
+        os.symlink("real", os.path.join(self.repo, "inlink"))
+        os.symlink(outside, os.path.join(self.repo, "outlink"))
+        self.write_repo(".gitignore", "real\n")
+        body = "rm -f inlink outlink; mkdir -p inlink outlink && echo far > inlink/keep.txt && echo far > outlink/keep.txt\n"
+        r = self.job_that(body, ["inlink", "outlink"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.islink(os.path.join(self.repo, "inlink")))
+        self.assertTrue(os.path.islink(os.path.join(self.repo, "outlink")))
+        self.assertEqual(self.read_repo("real/keep.txt"), "far\n")
+        self.assertEqual(os.listdir(outside), ["keep.txt"])
+        self.assertEqual(self.read_repo("outlink/keep.txt"), "J\n")
+        self.assertEqual(self.read_repo("outlink.from-sofia/keep.txt"), "far\n")
+
+
 class KeepsItsPlace(PeerCase):
     def test_the_local_fallback_after_a_failed_copy_keeps_the_original_place(self):
         self.ok("link", "refresh", "sofia")

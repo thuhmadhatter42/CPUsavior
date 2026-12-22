@@ -1,18 +1,21 @@
 import os
 import re
 import shlex
+import shutil
 import signal
 import sys
+import tempfile
 import threading
 import time
 
-from cpuguard import cleanup, errors, knobs, lanes, log, peers, say, slots, store, transport
+from cpuguard import cleanup, copyback, errors, home, knobs, lanes, log, peers, say, slots, store, transport
 
 
 GLOB = re.compile(r"^[A-Za-z0-9._/*?\[\]+@%=,:-]+$")
 PEER_PATH = "PATH=/usr/local/bin:/opt/homebrew/bin:$PATH"
 PIDFILE = ".cpu-savior.pid"
 PID_WRAPPER = 'echo $$ > "$1"; shift; exec "$@"'
+COPY_FAILED = 74
 
 
 class NotStarted(errors.GuardError):
@@ -60,6 +63,9 @@ class Journey:
         self.pidfile = home_path(self.tmp + "/" + PIDFILE)
         self.transfer_s = 0.0
         self.run_s = 0.0
+        self.patterns = []
+        self.ran = False
+        self.sent = {}
 
     def mark(self, phase, **more):
         try:
@@ -98,6 +104,12 @@ class Journey:
         if rc != 0:
             return False
         names = job.names
+        if self.patterns:
+            try:
+                self.sent = copyback.snapshot(job.root, job.rel, names, self.patterns)
+            except OSError as e:
+                log.error("remote: could not record what %s sends: %s: %s" % (self.ticket, type(e).__name__, e))
+                return False
         ok = transport.push(self.host, job.root, names, self.tmp, self.peer.get("rsync")) == 0
         self.transfer_s += time.time() - started
         return ok
@@ -119,6 +131,7 @@ class Journey:
             self.phase = "returning"
             self.run_done.set()
             return 0
+        self.ran = True
         try:
             rc = self.stream(argv)
         finally:
@@ -138,19 +151,49 @@ class Journey:
     def copy_back(self, patterns):
         if not patterns:
             return True
-        job = self.assessment["job"]
-        started = time.time()
-        where = os.path.normpath(os.path.join(self.tmp, job.rel))
-        expand = "cd %s && IFS= && for g in %s; do for f in $g; do if [ -e \"$f\" ]; then printf '%%s\\n' \"$f\"; fi; done; done" % (home_path(where), " ".join(shlex.quote(p) for p in patterns))
-        rc, text = transport.ssh_capture(self.host, expand)
-        if rc is None:
+        if self.signum:
             return False
-        found = [l for l in text.splitlines() if l]
-        ok = True
-        if found:
-            ok = transport.pull(self.host, where, found, os.path.join(job.root, job.rel), self.peer.get("rsync")) == 0
-        self.transfer_s += time.time() - started
-        return ok
+        started = time.time()
+        try:
+            return self.fetch(patterns)
+        except Exception as e:
+            log.error("remote: copy-back of %s from %s broke: %s: %s" % (self.ticket, self.name, type(e).__name__, e))
+            return False
+        finally:
+            self.transfer_s += time.time() - started
+
+    def fetch(self, patterns):
+        job = self.assessment["job"]
+        where = os.path.normpath(os.path.join(self.tmp, job.rel))
+        expand = ("cd %s || exit 1; IFS=; for g in %s; do for f in $g; do case $f in -*) f=./$f;; esac; if [ -e \"$f\" ]; then find -L \"$f\" -type f -print0 || exit 1; fi; done; done"
+                  % (home_path(where), " ".join(shlex.quote(p) for p in patterns)))
+        rc, text = transport.ssh_capture(self.host, expand)
+        if rc != 0:
+            return False
+        found = sorted(set(os.path.normpath(n) for n in text.split("\0") if n))
+        found = [n for n in found if not n.startswith(copyback.OWN_PREFIX + ".")]
+        if not found:
+            return True
+        os.makedirs(home.path_of("returns"), exist_ok=True)
+        staging = tempfile.mkdtemp(prefix=self.ticket + "-", dir=home.path_of("returns"))
+        try:
+            if transport.pull(self.host, where, found, staging, self.peer.get("rsync")) != 0:
+                return False
+            for key, landed in copyback.merge(staging, job.root, job.rel, self.sent, self.name):
+                sys.stderr.write("CPU Savior: %s was not overwritten; the one from %s is beside it as %s\n" % (key, self.name, landed))
+            return True
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+    def keep_results(self, why):
+        fetch = "rsync -a -s -L %s %s" % (shlex.quote("%s:%s/" % (self.host, self.tmp)), shlex.quote("%s-results-%s/" % (self.name, self.ticket)))
+        note = "%s: results of %s are kept on %s in ~/%s; fetch: %s" % (why, self.ticket, self.name, self.tmp, fetch)
+        sys.stderr.write("CPU Savior: %s\n" % note)
+        log.error("remote: %s" % note)
+        try:
+            cleanup.keep(self.name, self.tmp, "mbp-" + self.ticket, note)
+        except Exception as e:
+            log.error("remote: could not record that %s on %s is kept: %s: %s" % (self.tmp, self.name, type(e).__name__, e))
 
     def clean_up(self, grace):
         try:
@@ -188,6 +231,7 @@ def execute(granted, argv, assessment, lane, label, returns):
 
 
 def drive(j, argv, patterns):
+    j.patterns = patterns
     say.tell("CPU Savior: %s goes to %s (%s, %d cores): copying.\n" % (j.ticket, j.name, j.host, j.granted["remote"]["cores"]))
     j.mark("copying")
     if not j.copy_in() or j.signum:
@@ -199,28 +243,37 @@ def drive(j, argv, patterns):
     j.mark("running")
     say.tell("CPU Savior: %s running on %s.\n" % (j.ticket, j.name))
     rc = j.run_command(argv)
+    interrupted = j.signum is not None
     if j.not_started:
         j.mark("cleaning", rc=rc)
         j.queue_folder()
         return rc
-    if j.signum:
+    if interrupted:
         code = 128 + j.signum
         if rc is None:
             j.mark("lost")
-            j.keep_folder(knobs.cleanup_grace_s())
         else:
             j.mark("cleaning", rc=rc)
+        if patterns and j.ran:
+            j.keep_results("interrupted")
+        elif rc is None:
+            j.keep_folder(knobs.cleanup_grace_s())
+        else:
             j.clean_up(0.0)
         return code
     if rc is None:
         j.mark("lost")
         sys.stderr.write("CPU Savior: lost the connection to %s during %s; not rerun\n" % (j.name, j.ticket))
-        j.keep_folder(knobs.cleanup_grace_s())
+        if patterns:
+            j.keep_results("connection lost")
+        else:
+            j.keep_folder(knobs.cleanup_grace_s())
         return 255
     j.mark("returning", rc=rc)
     if not j.copy_back(patterns):
-        log.error("remote: copy-back from %s failed for %s" % (j.name, j.ticket))
-        sys.stderr.write("CPU Savior: could not copy the results back from %s for %s\n" % (j.name, j.ticket))
+        j.mark("cleaning", rc=rc)
+        j.keep_results("copy-back interrupted" if j.signum else "copy-back failed")
+        return rc or COPY_FAILED
     j.mark("cleaning", rc=rc)
     j.clean_up(0.0)
     return rc

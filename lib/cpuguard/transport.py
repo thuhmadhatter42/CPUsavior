@@ -286,7 +286,7 @@ def ssh_capture(host, script):
         out, err = child.communicate()
     finally:
         _release(child)
-    lines = out.splitlines()
+    lines = out.split(b"\n")
     rc = _sentinel_rc(pattern, lines)
     if child.returncode == SSH_FAILED:
         rc = None
@@ -429,8 +429,8 @@ def rsync_run(argv, listing=None):
     return child.returncode
 
 
-def _rsync_argv(rsync_path, source, dest):
-    argv = [rsync_bin(), "-a", "-s", "--from0", "--files-from=-"]
+def _rsync_argv(rsync_path, source, dest, extra=()):
+    argv = [rsync_bin(), "-a", "-s", "--from0", "--files-from=-"] + list(extra)
     if rsync_path:
         argv.append("--rsync-path=" + rsync_path)
     return argv + ["-e", ssh_command_line(), source, dest]
@@ -443,4 +443,4 @@ def push(host, root, relative_files, remote_dir, rsync_path):
 
 def pull(host, remote_dir, relative_files, local_dir, rsync_path):
     listing = b"\0".join(f.encode() for f in relative_files) + (b"\0" if relative_files else b"")
-    return rsync_run(_rsync_argv(rsync_path, "%s:%s/" % (host, remote_dir), local_dir.rstrip("/") + "/"), listing)
+    return rsync_run(_rsync_argv(rsync_path, "%s:%s/" % (host, remote_dir), local_dir.rstrip("/") + "/", ["-L"]), listing)

@@ -89,11 +89,13 @@ def set_leftover(item, pid, name):
         log.warning("cleanup on %s: %s" % (name, leftover_text(item, name)))
 
 
-def add(name, tmp, not_before, who=None, leftover=None):
+def add(name, tmp, not_before, who=None, leftover=None, keep=None):
     safe_folder(tmp)
     item = {"tmp": tmp, "since_ts": time.time(), "not_before": not_before}
     if who:
         item["who"] = who
+    if keep:
+        item["keep"] = keep
     with store.locked(name=LOCK):
         items = read(name, repair=True)
         for old in items:
@@ -105,11 +107,25 @@ def add(name, tmp, not_before, who=None, leftover=None):
                     item["who"] = old["who"]
                 if old.get("leftover"):
                     item["leftover"] = old["leftover"]
+                if old.get("keep") and not keep:
+                    item["keep"] = old["keep"]
         set_leftover(item, leftover, name)
         items = [i for i in items if i["tmp"] != tmp]
         items.append(item)
         write(name, items)
     log.info("cleanup queued on %s: %s" % (name, tmp))
+
+
+def keep(name, tmp, who, note):
+    add(name, tmp, time.time(), who, keep=note)
+
+
+def forget(name, tmp):
+    with store.locked(timeout=10.0, name=LOCK):
+        items = read(name, repair=True)
+        left = [i for i in items if i["tmp"] != tmp]
+        if len(left) != len(items):
+            write(name, left)
 
 
 def aged():
@@ -118,7 +134,9 @@ def aged():
     for name in sorted(pending()):
         for item in load(name)[0]:
             age = now - item["since_ts"]
-            if item.get("leftover"):
+            if item.get("keep"):
+                out.append({"peer": name, "tmp": item["tmp"], "age_h": round(age / 3600.0, 1), "note": item["keep"]})
+            elif item.get("leftover"):
                 out.append({"peer": name, "tmp": item["tmp"], "age_h": round(age / 3600.0, 1), "note": leftover_text(item, name)})
             elif age > AGED_S:
                 out.append({"peer": name, "tmp": item["tmp"], "age_h": round(age / 3600.0, 1),
@@ -130,7 +148,7 @@ def warn_aged(name):
     now = time.time()
     with store.locked(timeout=10.0, name=LOCK):
         items = read(name, repair=True)
-        fresh = [i for i in items if now - i["since_ts"] > AGED_S and not i.get("warned")]
+        fresh = [i for i in items if now - i["since_ts"] > AGED_S and not i.get("warned") and not i.get("keep")]
         if fresh:
             for i in fresh:
                 i["warned"] = True
@@ -170,6 +188,12 @@ def trash_folder(host, peer, tmp):
     return rc == 0
 
 
+def still_there(host, tmp):
+    safe_folder(tmp)
+    rc, text = transport.ssh_capture(host, 'if [ -e "$HOME"/%s ]; then echo there; else echo gone; fi' % shlex.quote(tmp))
+    return rc != 0 or text != "gone"
+
+
 def clean(name, host, tmp, grace=0.0, who=None):
     peer = peers.read_safe(name)
     if not peer or not peer.get("trash"):
@@ -178,6 +202,7 @@ def clean(name, host, tmp, grace=0.0, who=None):
     try:
         if trash_folder(host, peer, tmp):
             log.info("cleanup done on %s: %s" % (name, tmp))
+            forget(name, tmp)
             return True
     except Held as held:
         add(name, tmp, time.time() + grace, who, leftover=held.pid if held.leftover else None)
@@ -208,6 +233,14 @@ def retry(name, host):
             log.info("cleanup waits on %s: %s still shows %s running" % (name, item["tmp"], item["who"]))
         due = [i for i in due if i.get("who") not in running]
     gone = []
+    for item in [i for i in due if i.get("keep")]:
+        try:
+            if not still_there(host, item["tmp"]):
+                gone.append(item["tmp"])
+                log.info("kept folder is gone from %s, forgotten: %s" % (name, item["tmp"]))
+        except errors.GuardError as e:
+            log.error("cleanup retry on %s: %s" % (name, e))
+    due = [i for i in due if not i.get("keep")]
     held = {}
     proven = set()
     for item in due:
