@@ -192,7 +192,7 @@ def snapshot():
     config, state = ctx["config"], ctx["state"]
     ctx["running"] = [dict((k, v) for f in RUNNING_FIELDS for k, v in f(ctx, r).items()) for r in sorted(state["running"], key=lambda r: r["seq"])]
     v = ctx["view"]
-    ctx["why"] = admission.wait_reasons(config, state, ctx["pool"], v.busy, v.level, v.cores_free, v.mem)
+    ctx["why"] = admission.wait_reasons(config, state, ctx["pool"], v.busy, v.level, v.cores_free, v.mem, v.outside)
     refine_reasons(ctx)
     ctx["mem_needs"] = admission.mem_needs(config, state, ctx["pool"], v.mem)
     order = admission.service_order(config, state["queue"])

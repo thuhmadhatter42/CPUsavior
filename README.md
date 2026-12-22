@@ -147,6 +147,9 @@ must not retry.
   t-1097 thekitchen); 1.6 free now. t-1098, lane Artemis. You're in line; don't retry.` again whenever the place or
   the reason changes, and `CPU Savior: you're in — t-1098, lane Artemis, 4 cores, waited 3m10s.` The door's deny
   text says the same in the future tense (`you'll be #3 ...`).
+  After "free now" the line names what holds it: `waiting: RAM: 1.5 GB free for jobs, needs 2 GB` (or the ceiling, load, memory
+  pressure, a closed door), `the line waits on t-1096: ...` for a job behind the head, and `7.2 cores busy outside the line` when cores
+  are short because of other work on the Mac (measured busy minus what the running jobs use).
 - **New code reaches waiting jobs (0.1.9)**: a waiting `enter` / `run` checks the code stamp every poll: the entry file
   and every `.py` of the installed package (the release `current` names, or `lib/cpuguard`), by mtime and size. When it has changed and stayed the same for one more poll, and the new file answers `--supports-resume run|enter --option ...` (the waiter's own subcommand and option names) with
   `resume 1` (so a rollback to code without resume or without one of those options, or a file that does not run, never gets the ticket), the waiter logs

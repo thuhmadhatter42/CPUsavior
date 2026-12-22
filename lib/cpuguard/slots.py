@@ -163,7 +163,7 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                 watch.wait(poll)
                 continue
             stays = None if offload_note in (None, "eligible") else offload_note
-            key = (place["position"], [e["ticket"] for e in place["ahead"]], None if place["wait"]["behind"] else place["wait"]["blocked_by"], stays)
+            key = (place["position"], [e["ticket"] for e in place["ahead"]], place["holds"]["why"], stays)
             if key != last:
                 text = say.place_text(place, "you're") + ("; %s" % stays if stays else "")
                 say.tell("%s. %s, lane %s. You're in line; don't retry.\n" % (text, ticket, lane))

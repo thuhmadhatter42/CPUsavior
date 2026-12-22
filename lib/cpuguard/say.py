@@ -31,6 +31,10 @@ def wait_text(why, need, free, busy, limit, level, fraction, mem_need=None, mem_
     return why or "ready"
 
 
+def outside_text(cores):
+    return "%.1f cores busy outside the line" % cores
+
+
 def place_text(place, lead):
     ahead = place["ahead"]
     named = ", ".join("%s %s" % (e["ticket"], e["lane"]) for e in ahead[:AHEAD_NAMED])
@@ -40,9 +44,12 @@ def place_text(place, lead):
     text = "CPU Savior: %s #%d in line for %s (%s)" % (lead, place["position"], n_cores(place["needs"]), others)
     if place["free"] is not None:
         text += "; %.1f free now" % max(0.0, place["free"])
-    w = place["wait"]
-    if w["behind"] is None and w["blocked_by"] in ("load", "memory", "door closed"):
-        text += "; waiting: %s" % w["reason"]
+    holds, behind = place["holds"], place["wait"]["behind"]
+    if holds["why"] == "cores":
+        if holds["outside"] is not None:
+            text += "; %s" % outside_text(holds["outside"])
+    elif holds["why"] != "ready":
+        text += "; %s: %s" % ("the line waits on %s" % behind if behind else "waiting", holds["reason"])
     return text
 
 

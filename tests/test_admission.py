@@ -1,6 +1,7 @@
 import os
 import subprocess
 import unittest
+from unittest import mock
 
 import helpers
 from helpers import GuardCase, load_cli_module
@@ -85,7 +86,7 @@ class Admission(unittest.TestCase):
         self.assertEqual(cg.admission.need(c, job("a", "A", 1, asked=12), 8), 8)
         st = state(running=[run("r", "B", 1)], queue=[job("a", "A", 1, asked=2)])
         self.assertEqual(helpers.pick_head(cg, c, st, 8, free=1.0)["ticket"], "a")
-        self.assertEqual(cg.admission.wait_reasons(c, st, 8, free=0.9)["a"], {"blocked_by": "cores", "reason": "0.9 free, needs 1 to start (2 cores)", "behind": None, "needs": 2})
+        self.assertEqual(cg.admission.wait_reasons(c, st, 8, free=0.9)["a"], {"blocked_by": "cores", "reason": "0.9 free, needs 1 to start (2 cores)", "behind": None, "needs": 2, "why": "cores", "outside": None})
 
     def test_lane_cores_capped_at_pool(self):
         c = cfg(pool=8, big={"cores": 12})
@@ -127,6 +128,35 @@ class Admission(unittest.TestCase):
         mem = state(running=[run("r", "A", 4)], queue=[])
         p = cg.admission.line_place(dict(c, memory_gate="warn"), mem, new, 8, level=2, free=6.0)
         self.assertTrue(cg.say.place_text(p, "you're").endswith("; 6.0 free now; waiting: memory pressure warn"))
+
+    def test_the_message_names_ram_and_the_ceiling_for_the_head_and_those_behind(self):
+        c = cfg(pool=8, A={"cores": 1}, B={"cores": 1})
+        st = state(running=[run("r", "A", 1)], queue=[job("t-1", "A", 1)])
+        low = cg.admission.Mem(1.5, {}, 24.0)
+        new = {"ticket": "~n", "seq": 10 ** 9, "lane": "B"}
+        p = cg.admission.line_place(c, st, st["queue"][0], 8, free=7.0, mem=low)
+        self.assertEqual(cg.say.place_text(p, "you're"),
+                         "CPU Savior: you're #1 in line for 1 core (nobody ahead); 7.0 free now; waiting: RAM: 1.5 GB free for jobs, needs 2 GB")
+        p = cg.admission.line_place(c, st, new, 8, free=7.0, mem=low)
+        self.assertTrue(cg.say.place_text(p, "you're").endswith("7.0 free now; the line waits on t-1: RAM: 1.5 GB free for jobs, needs 2 GB"))
+        full = state(running=[run("r", "A", 16)], queue=[])
+        p = cg.admission.line_place(c, full, new, 8, free=7.0)
+        self.assertTrue(cg.say.place_text(p, "you're").endswith("7.0 free now; waiting: ceiling reached, needs 1 core"))
+
+    def test_cores_taken_by_work_outside_the_line_are_said(self):
+        c = cfg(pool=8, A={"cores": 4})
+        st = state(running=[run("r", "A", 4)], queue=[job("a", "A", 1)])
+        w = cg.admission.wait_reasons(c, st, 8, free=0.5, outside=6.0)["a"]
+        self.assertEqual(w["reason"], "0.5 free, needs 2 to start (4 cores); 6.0 cores busy outside the line")
+        p = cg.admission.line_place(c, st, st["queue"][0], 8, free=0.5, outside=6.0)
+        self.assertTrue(cg.say.place_text(p, "you're").endswith("0.5 free now; 6.0 cores busy outside the line"))
+        self.assertEqual(cg.admission.wait_reasons(c, st, 8, free=0.5, outside=0.4)["a"]["reason"], "0.5 free, needs 2 to start (4 cores)")
+
+    def test_outside_is_what_the_mac_does_beyond_the_running_jobs(self):
+        with mock.patch.object(cg.machine, "logical_cpus", lambda: 10):
+            jobs = state(running=[dict(run("r", "A", 4), cores_now=1.0), run("s", "A", 2)])
+            self.assertAlmostEqual(cg.admission.outside_cores(jobs, 10.0), 6.0)
+            self.assertEqual(cg.admission.outside_cores(jobs, 100.0), 0.0)
 
     def test_wait_reasons_never_call_an_admittable_job_cores(self):
         def codes(*a, **k):

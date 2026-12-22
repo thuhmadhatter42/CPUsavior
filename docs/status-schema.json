@@ -498,7 +498,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "Why it waits, for people: \"ready\", \"1.6 free, needs 2 to start (4 cores)\", \"ceiling reached, needs 4 cores\", \"memory pressure warn\", \"CPU 80% busy, the load gate waits at 50%\", \"door closed\", or \"behind thekitchen (t-1096, #1)\" for a job behind the head (its lane, ticket and place). Added 0.1.9."
+            "description": "Why it waits, for people: \"ready\", \"1.6 free, needs 2 to start (4 cores)\", \"ceiling reached, needs 4 cores\", \"memory pressure warn\", \"CPU 80% busy, the load gate waits at 50%\", \"door closed\", \"RAM: 1.5 GB free for jobs, needs 2 GB\", with \"; 7.2 cores busy outside the line\" added when other work on the Mac is what takes the cores, or \"behind thekitchen (t-1096, #1)\" for a job behind the head (its lane, ticket and place). Added 0.1.9."
           },
           "behind": {
             "type": [
