@@ -1129,7 +1129,7 @@ class Recorder:
 
 class PidReuse(StreamCase):
     def test_a_recorded_pid_with_another_start_time_is_not_signalled(self):
-        child = subprocess.Popen(["/bin/sleep", "30"])
+        child = subprocess.Popen(["/bin/sleep", "30"], start_new_session=True)
         self.addCleanup(child.wait)
         self.addCleanup(child.kill)
         started = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(child.pid)], capture_output=True, text=True, env=dict(os.environ, LC_ALL="C")).stdout
