@@ -4,7 +4,7 @@ import re
 import signal
 import subprocess
 
-from cpuguard import errors, grants, home, jobserver, keeper, lanes, log, offload, remote, savior, say, slots, store
+from cpuguard import errors, grants, home, jobserver, keeper, lanes, log, offload, qualify, remote, savior, say, slots, store
 from cpuguard.cmd import jobargs, leave
 
 
@@ -51,20 +51,20 @@ def rewrite_argv(argv, jobs):
 def assess_job(args, argv):
     if os.environ.get("CPU_GUARD_HELD") == "1":
         return None
-    remote.check_returns(args.returns)
+    qualify.check_returns(args.returns)
     try:
-        return offload.assess(store.load_config(), lanes.resolve_lane(args.lane), argv, os.getcwd(), args.sofia, args.returns)
+        return offload.assess(store.load_config(), lanes.resolve_lane(args.lane), argv, os.getcwd(), jobargs.sofia_flag(args), args.returns)
     except Exception as e:
         log.error("run: Sofia check failed, staying local: %s: %s" % (type(e).__name__, e))
         return None
 
 
-def acquire_slot(args, argv, assessment):
+def acquire_slot(args, argv, assessment, kept=None):
     if os.environ.get("CPU_GUARD_HELD") == "1":
         return None
     slots.install_signal_raiser()
     try:
-        return slots.acquire(lanes.resolve_lane(args.lane), args.who or "", args.label or " ".join(argv), os.getpid(), args.cores, args.resume_ticket, args.mem, args.kind, assessment)
+        return slots.acquire(lanes.resolve_lane(args.lane), args.who or "", args.label or " ".join(argv), os.getpid(), args.cores, args.resume_ticket, args.mem, args.kind, assessment, kept)
     except errors.Interrupted:
         raise
     except BaseException as e:
@@ -158,13 +158,14 @@ def execute_nested(args, argv, fifo):
 
 def execute_remote(granted, args, argv, assessment):
     try:
-        return remote.execute(granted, argv, assessment, lanes.resolve_lane(args.lane), args.label or " ".join(argv), args.returns)
+        return remote.execute(granted, argv, assessment, lanes.resolve_lane(args.lane), args.label or " ".join(argv))
     except remote.NotStarted as e:
         say.tell("CPU Savior: %s; waiting for a slot on this Mac instead.\n" % e)
         log.error("run: %s; running locally" % e)
         slots.drop_ticket(granted["ticket"])
         local = offload.stay("copy to %s failed" % granted["remote"]["peer"], "no")
-        return execute_local(acquire_slot(args, argv, local), argv)
+        kept = {"seq": granted["seq"], "since_ts": granted["since_ts"] - granted["waited"]}
+        return execute_local(acquire_slot(args, argv, local, kept), argv)
     finally:
         slots.drop_ticket(granted["ticket"])
 

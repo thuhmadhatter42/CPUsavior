@@ -196,8 +196,9 @@ class LoadGate(PoolCase):
         self.assertEqual(d["queue"][0]["blocked_by"], "load")
         time.sleep(0.6)
         self.assertIsNone(p.poll())
-        with open(cpu, "w") as f:
+        with open(cpu + ".new", "w") as f:
             f.write("20,10,100")
+        os.replace(cpu + ".new", cpu)
         out, err = p.communicate(timeout=15)
         self.assertIn("export CPU_GUARD_TICKET=t-2", out)
         self.assertIn("waiting: CPU 90% busy, the load gate waits at 70%", err)

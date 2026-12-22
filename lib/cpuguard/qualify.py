@@ -1,9 +1,10 @@
 import collections
+import fnmatch
 import os
 import re
 import shlex
 
-from cpuguard import knobs, lanes, tree
+from cpuguard import errors, knobs, lanes, transport, tree
 
 
 Job = collections.namedtuple("Job", "kind tool root rel names bytes needs_swift")
@@ -24,6 +25,20 @@ SYSTEM_BINS = ("/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/")
 TOOLS_VERSION = re.compile(r"swift-tools-version:?\s*([0-9]+(?:\.[0-9]+){0,2})")
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 MODE_RANK = {"off": 0, "tests": 1, "all": 2}
+GLOB = re.compile(r"^[A-Za-z0-9._/*?\[\]+@%=,:-]+$")
+
+
+def reaches_up(part):
+    return part.startswith(".") and part != "." and fnmatch.fnmatchcase("..", part)
+
+
+def check_returns(paths):
+    if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+        raise errors.GuardError("offload_return %r: a list of paths" % (paths,))
+    for p in paths:
+        if not GLOB.match(p) or p.startswith("/") or any(reaches_up(part) for part in p.split("/")):
+            raise errors.GuardError("--return %r: a relative path or glob inside the repo, no spaces" % p)
+    return list(paths)
 
 
 def command_tokens(argv):
@@ -78,6 +93,46 @@ def absolute_paths(tokens):
         t = ASSIGNMENT.sub("", token)
         if t.startswith("~") or (t.startswith("/") and not t.startswith(SYSTEM_BINS)):
             return token
+    return None
+
+
+def path_of_token(token):
+    if not token.startswith("-"):
+        return ASSIGNMENT.sub("", token)
+    if "=" in token:
+        return token.split("=", 1)[1]
+    return token[2:]
+
+
+def outside(root, path):
+    real = os.path.realpath(path)
+    return real != root and not real.startswith(root + os.sep)
+
+
+def leaving_path(tokens, root, cwd):
+    segments, _ = split_segments(tokens)
+    here = cwd
+    for seg in segments:
+        words = words_of(seg)
+        if len(words) == 2 and words[0] == "cd":
+            target = os.path.join(here, words[1])
+            if words[1] == "-" or "$" in words[1] or "`" in words[1] or outside(root, target):
+                return words[1]
+            here = os.path.normpath(target)
+            continue
+        at = here
+        for i, token in enumerate(seg):
+            path = path_of_token(token)
+            folder = (i and seg[i - 1] in ("-C", "--directory")) or (token.startswith("-C") and len(token) > 2) or token.startswith("--directory=")
+            if not folder and ".." not in path.split("/"):
+                continue
+            target = os.path.join(at, path)
+            if "$" in path or "`" in path or outside(root, target):
+                return token
+            if folder:
+                if os.path.isabs(path):
+                    return token
+                at = os.path.normpath(target)
     return None
 
 
@@ -137,11 +192,24 @@ def job_reason(config, lane, argv, cwd, link_offer="all"):
     far = absolute_paths(tokens)
     if far:
         return None, "the command names %s, a path Sofia does not have" % far
+    here = os.path.realpath(cwd)
+    far = leaving_path(tokens, root, here)
+    if far:
+        return None, "the command names %s, which leaves the repo; Sofia would not have it" % far
+    try:
+        transport.rsync_bin()
+    except errors.GuardError as e:
+        return None, str(e)
     names = tree.files(root)
+    inner = tree.nested(root, names)
+    if inner:
+        return None, "%s is a submodule or nested repo; Sofia would get it empty" % inner[0]
+    rel = os.path.relpath(here, root)
+    if rel != "." and (tree.ignored(root, rel) or not any(n.startswith(rel + "/") for n in names)):
+        return None, "%s is ignored by git or holds nothing git sends; Sofia would not have it" % rel
     size = tree.size_bytes(root, names)
     if size > knobs.OFFLOAD_MAX_MB * 1024 * 1024:
         return None, "repo is %d MB, over the %d MB limit" % (size // (1024 * 1024), knobs.OFFLOAD_MAX_MB)
-    rel = os.path.relpath(os.path.realpath(cwd), root)
     needs = tools_version(root, os.path.realpath(cwd)) if os.path.basename(words[0]) == "swift" else None
     return Job(kind=kind, tool=os.path.basename(words[0]), root=root, rel=rel, names=names, bytes=size, needs_swift=needs), None
 

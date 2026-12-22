@@ -15,7 +15,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLI = os.path.join(ROOT, "bin", "cpu-guard")
 HOOK = os.path.join(ROOT, "hooks", "cpu-guard-door")
-TMPROOT = os.path.join(ROOT, "tests", "tmp")
+TMPROOT = os.environ.get("CPU_GUARD_TEST_TMP") or os.path.join(ROOT, "tests", "tmp")
 PY = os.environ.get("CPU_GUARD_TEST_PY") or sys.executable
 with open(os.path.join(ROOT, "VERSION")) as _f:
     VERSION = _f.read().strip()
@@ -144,18 +144,6 @@ def load_module(path, name):
     return mod
 
 
-def cli_sources():
-    paths = [CLI]
-    for root, dirs, files in os.walk(os.path.join(ROOT, "lib", "cpuguard")):
-        dirs[:] = [d for d in dirs if d != "__pycache__"]
-        paths.extend(os.path.join(root, f) for f in sorted(files) if f.endswith(".py"))
-    out = []
-    for p in paths:
-        with open(p) as f:
-            out.append(f.read())
-    return "\n".join(out)
-
-
 def load_cli_module():
     for name in [n for n in sys.modules if n == "cpuguard" or n.startswith("cpuguard.")]:
         del sys.modules[name]
@@ -171,7 +159,7 @@ def without_slot(env):
     return dict((k, v) for k, v in env.items() if not (k.startswith("CPU_GUARD_") or k in SLOT_CAPS))
 
 
-for _k in set(os.environ) - set(without_slot(os.environ)) - {"CPU_GUARD_HOME"}:
+for _k in [k for k in set(os.environ) - set(without_slot(os.environ)) if k != "CPU_GUARD_HOME" and not k.startswith("CPU_GUARD_TEST_")]:
     del os.environ[_k]
 os.environ["CPU_GUARD_APP"] = "running"
 

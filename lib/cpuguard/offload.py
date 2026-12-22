@@ -1,4 +1,4 @@
-from cpuguard import admission, cap, knobs, lanes, log, peers, qualify, store
+from cpuguard import admission, cap, errors, knobs, lanes, log, peers, qualify, store
 
 
 def enabled_links(config):
@@ -26,6 +26,13 @@ def stay(offload, flag):
     return {"route": "local", "offload": offload, "job": None, "flag": flag, "returns": []}
 
 
+def enter_assessment(config, lane, flag):
+    if not knobs.link_settings(config)["enabled"]:
+        return stay("Sofia is switched off (link sofia off)", flag)
+    go, why = wanted(config, lane, flag)
+    return stay(why if not go else "enter holds a shell: its commands run on this Mac", flag)
+
+
 def assess(config, lane, argv, cwd, flag, returns):
     if not knobs.link_settings(config)["enabled"]:
         return stay("Sofia is switched off (link sofia off)", flag)
@@ -38,20 +45,25 @@ def assess(config, lane, argv, cwd, flag, returns):
     job, why = qualify.job_reason(config, lane, argv, cwd, links[0][1].get("offer", "all"))
     if why:
         return stay(why, flag)
+    try:
+        patterns = qualify.check_returns(list(returns)) + qualify.check_returns(lanes.lane_option(config, lane, "offload_return"))
+    except errors.GuardError as e:
+        log.error("offload: lane %s: bad offload_return, the job stays here: %s" % (lane, e))
+        return stay("lane %s: bad offload_return (%s)" % (lane, e), flag)
     note = "eligible"
     for name, link in links:
-        cached = peers.read(name)
+        cached = peers.read_safe(name)
         reason = qualify.peer_reason(job, cached) if cached else None
         if reason:
             note = reason
-    return {"route": "auto", "offload": note, "job": job, "flag": flag, "returns": list(returns)}
+    return {"route": "auto", "offload": note, "job": job, "flag": flag, "returns": patterns}
 
 
 def door_wants_run(lane, command, cwd):
     config = store.load_config(heal=False)
     if not enabled_links(config):
         return False
-    go, _ = wanted(config, lane, "auto")
+    go, _ = wanted(config, lane, lanes.env_sofia())
     if not go:
         return False
     job, why = qualify.job_reason(config, lane, ["/bin/sh", "-c", command], cwd, enabled_links(config)[0][1].get("offer", "all"))
@@ -63,8 +75,13 @@ def candidates(config, assessment, waited):
         return [], None
     found, note = [], "eligible"
     for name, link in enabled_links(config):
-        peer = peers.refresh(name, link["host"])
-        reason = qualify.peer_reason(assessment["job"], peer)
+        try:
+            peer = peers.refresh(name, link["host"])
+            reason = qualify.peer_reason(assessment["job"], peer)
+        except Exception as e:
+            log.error("offload: peer %s skipped, its record is bad: %s: %s" % (name, type(e).__name__, e))
+            note = "%s has an unreadable record" % name
+            continue
         if reason:
             note = reason
             log.info("offload: %s not usable for this job: %s" % (name, reason))
@@ -74,14 +91,17 @@ def candidates(config, assessment, waited):
 
 
 def usable_cached(config):
-    cached = [peers.read(n) for n, _ in enabled_links(config)]
+    cached = [peers.read_safe(n) for n, _ in enabled_links(config)]
     return [p for p in cached if p and p.get("reachable") and not p.get("unusable")]
 
 
 def fitting(config, state, candidates, cores, mem):
     for peer in candidates:
-        if not admission.peer_blocked_by(peer, cap.sent_cores(config, peer, cores)) and not cap.blocked_by(config, state, peer, cores, mem):
-            return peer
+        try:
+            if not admission.peer_blocked_by(peer, cap.sent_cores(config, peer, cores)) and not cap.blocked_by(config, state, peer, cores, mem):
+                return peer
+        except Exception as e:
+            log.error("offload: peer %s skipped, its record is bad: %s: %s" % (peer.get("name"), type(e).__name__, e))
     return None
 
 
@@ -97,3 +117,22 @@ def route(config, state, ticket, mine_peers, now, view):
         if peer is not None:
             return {"peer": peer, "cores": cap.sent_cores(config, peer, cores), "mem_gb": mem, "mem_source": source} if mine else None
     return None
+
+
+def confirm(config, state, ticket, assessment, found, readings):
+    try:
+        now = readings["now"]
+        if not found or route(config, state, ticket, found, now, admission.view(config, state, readings, now)) is None:
+            return found
+        sure = []
+        for peer in found:
+            current = peers.refresh(peer["name"], peer["host"], force=True)
+            reason = qualify.peer_reason(assessment["job"], current)
+            if reason:
+                log.info("offload: %s dropped after a fresh look: %s" % (peer["name"], reason))
+            else:
+                sure.append(current)
+        return sure
+    except Exception as e:
+        log.error("offload: fresh look at the peers failed, staying here: %s: %s" % (type(e).__name__, e))
+        return []

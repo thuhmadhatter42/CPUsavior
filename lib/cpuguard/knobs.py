@@ -27,6 +27,7 @@ OFFLOAD_MAX_MB = 500
 PEER_TTL_S = 15.0
 PEER_DISK_MARGIN_GB = 5.0
 CLEANUP_GRACE_S = 20.0
+SSH_TIMEOUT_S = 30.0
 
 
 def env_number(name, default):
@@ -59,6 +60,10 @@ def offload_after_s():
 
 def cleanup_grace_s():
     return env_number("CPU_GUARD_CLEANUP_GRACE", CLEANUP_GRACE_S)
+
+
+def ssh_timeout_s():
+    return env_number("CPU_GUARD_SSH_TIMEOUT", SSH_TIMEOUT_S)
 
 
 def link_settings(config):

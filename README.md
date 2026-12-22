@@ -154,15 +154,7 @@ must not retry.
   only gains fields (`cpu_idle`, `last_admit_ts`, `asked`); the code before 0.1.9 reads and writes them through
   untouched, and this code reads a state file without them. Waiters started by code older than this cannot
   re-exec: they finish under their own rules.
-- **Adopt**: `cpu-guard pool set-mem-reserve GB|auto                            RAM jobs never plan into (default auto = a quarter of the Mac's RAM)
-cpu-guard pool set-backfill off|safe|easy                         let small jobs start beside a waiting head (default safe)
-cpu-guard run --sofia yes|no|auto [--return PATH] -- CMD ...      per job: may it run on Sofia (auto = lane, then default); copy these results back
-cpu-guard lane set L [--sofia auto|yes|no] [--offload off|tests|all]
-cpu-guard link add NAME --host H | rm NAME | ls | check NAME | refresh [NAME]     linked Macs
-cpu-guard link sofia on|off                                       the global switch
-cpu-guard link set-default on|off                                 do eligible jobs go to Sofia unless told no (default on)
-cpu-guard link set-cap N                                          hard cap, 1-75 percent of her cores and RAM, her own work counted (default 75)
-cpu-guard adopt PID --lane L [--label T]` puts an already-running process (an agent build the
+- **Adopt**: `cpu-guard adopt PID --lane L [--label T]` puts an already-running process (an agent build the
   door missed) under lane L: it holds the lane's cores against the pool until it ends (reaped like any
   holder) or `leave --ticket`. It is never paused, stopped or killed. Refused: a process that is not running,
   one already held. `status` marks it `adopted`.
@@ -172,6 +164,12 @@ cpu-guard adopt PID --lane L [--label T]` puts an already-running process (an ag
   with no knob (npm build, test runners) still count the lane's cores. Every rewritten flag carries its
   own fallback (`"${CPU_GUARD_JOBS:-N}"`: the number that was typed, else the lane's cores, else 4), so a
   line whose `enter` prints nothing still runs with a limit.
+
+### Results from a linked Mac
+
+A failed or interrupted copy-back, a lost link with results declared, or a run killed here before the copy-back keeps the folder on
+the linked Mac: one line says where it is and how to fetch it, `status` lists it, and it is never trashed for you. Exit code 74 when
+the job itself passed but its results did not come back. Once the folder is gone there, the next `link refresh` forgets it.
 
 ## Session map and signal path
 
@@ -187,8 +185,10 @@ line through `admission.preview`) -> `cmd/enter` or `cmd/run` -> `slots.acquire`
 Linked Mac (lane C): `cmd/run` -> `offload.assess` (switches, `qualify.job_reason`) -> `slots.acquire` queues with `route`/`offload`; once this Mac
 has not admitted the job for 15 s, `offload.candidates` (`peers.refresh`, `qualify.peer_reason`) outside the lock, then `offload.route`
 (`admission.peer_blocked_by` = the peer's own gates through `blocked_by`, `cap.blocked_by` = the hard cap) -> a running entry with `host` and
-`remote` -> `remote.execute` (`transport.push` -> `transport.ssh_stream` -> `transport.pull` -> `cleanup.clean`; the sentinel is the only exit
+`remote` -> `remote.execute` (`cleanup.add` with this run's pid -> `copyback.snapshot` -> `transport.push` -> `transport.ssh_stream` -> `transport.pull` into
+`returns/` -> `copyback.merge` -> `cleanup.clean`; the sentinel is the only exit
 code believed) -> `slots.drop_ticket`. `link refresh` -> `peers.refresh` + `cleanup.retry`.
+The relay that runs a job on the peer ignores every catchable signal; only an outside SIGKILL can stop it, and then the job sees a closed pipe like any killed reader.
 By hand: `cmd/adopt` -> `slots.running_entry` (adopted). Views: `cmd/status` -> `status.snapshot` (`STATUS_PARTS` over one `inputs`:
 `machine.cpu_reading`, `memory_reading`, `slots.reap`, `smooth_idle`, `free_cores`, `wait_reasons`; `usage.job_cores_used` reads `ps` once
 for each running job's real use) -> JSON / `status.render`. `status`, `procs`, `store` and the schemas in `docs/` are frozen first
@@ -206,7 +206,7 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | lanes | lanes.py | `lane_cfg`, `ensure_lane`, `lane_need`, `lane_option`, `derive_lane`, `resolve_lane`, `clean_label` | a lane's settings and optional fields; the lane of a folder; a job's size from its lane |
 | admission | admission.py | `need`, `mem_need`, `charge`, `headroom`, `view`, `View`, `decide`, `settle`, `preview`, `blocked_by`, `line_head`, `wait_reasons`, `mem_needs`, `line_place`, `shadow`, `fits_beside`, `holds_head`, `backfill_pick`, `beside_notes`, `head_eta`, `first_fit_after`, `smooth_idle`, `smooth_mem`, `free_cores`, `ceiling`, `booked`, `paced` | who goes in next (the head, a job passed over a stalled head, or a backfill that cannot delay the head), why the rest wait, where a job stands |
 | history | history.py | `record`, `load`, `estimates`, `learned_mem`, `trim` | one line per finished job in `history.jsonl`; what a lane and kind usually take in time and RAM |
-| words | say.py | `n_cores`, `n_gb`, `wait_text`, `place_text`, `admit_text`, `fmt_dur`, `now_iso`, `put`, `tell`, `out` | every sentence people read: the one message, durations, the one writer to stdout and stderr, a closed one cannot end the wait |
+| words | say.py | `n_cores`, `n_gb`, `wait_text`, `place_text`, `admit_text`, `fmt_dur`, `now_iso`, `put`, `tell`, `out`, `Relay` | every sentence people read: the one message, durations, the one writer to stdout and stderr, a closed one cannot end the wait |
 | processes | proctable.py | `libproc`, `live_pids`, `all_pids`, `exe_path`, `procargs`, `exec_path`, `env_session`, `uid_of`, `table`, `rusage`, `default_holder`, `parse_ps`, `read_ps`, `read_cwds`, `read_uids`, `read_sessions`, `cpu_times`, `held_tree`, `is_agent_row`, `is_runtime_row` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers, uids, Claude session files and the session id a process inherited, exact CPU time per pid (`proc_pid_rusage`) |
 | meter | meter.py | `read_rows`, `measure`, `classify`, `owners`, `tally`, `top_of`, `is_protected`, `tick`, `report`, `set_nice` | every process's CPU, named by who started it (in line, agent, Claude itself, J's apps, system, other); the one place that lowers a priority (nice 10, never a signal) |
 | use | usage.py | `job_cores_used`, `sample_job`, `measure` | the cores each running job really uses; its RAM footprint now and at peak |
@@ -223,6 +223,7 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | view | status.py | `snapshot`, `STATUS_PARTS`, `RUNNING_FIELDS`, `QUEUE_FIELDS`, `render` | status JSON (cpu, reserve, real use per job and for the Mac) and text |
 | agents | procs.py | `build_procs`, `collect_procs`, `classify_proc` | every process linked to the agent that started it (schema 2: session, outside cores, hot since, lowered; classes; system and J's apps tops) |
 | rules | rules.py | `load_door`, `config_rules`, `door_path` | the door's classifier, loaded once; the custom rules |
+| link | copyback.py | `snapshot`, `merge` | what was sent; lay the results into the repo without overwriting anything changed here (else `<name>.from-<peer>`) |
 | link | peers.py | `refresh`, `read`, `parse`, `trash_megabytes` | read a linked Mac (probe + its `status --json`) into `peers/<name>.json`, single flight, 15 s TTL |
 | link | qualify.py | `job_reason`, `peer_reason`, `classify` | which jobs may go (tests by default; never Xcode, signing, arm64), and whether this peer can take this one |
 | link | cap.py | `cap_cores`, `cap_ram_gb`, `unseen`, `blocked_by`, `sent_cores` | the hard cap: never above `cap_pct` (75 at most) of the peer's cores or RAM, counting its own work and our jobs it has not shown yet |
@@ -251,8 +252,11 @@ cpu-guard pool set-load off|N|auto                                CPU busy % the
 cpu-guard pool set-memory off|warn|critical                       memory pressure the head waits under while a job runs (default warn)
 cpu-guard pool set-ceiling F                                      most cores running jobs book together, F x pool, 1.0-3.0 (default 2.0)
 cpu-guard pool set-start-fraction F                               share of a job's cores that must be free to start, 0.5-1.0 (default 0.5)
+cpu-guard pool set-mem-reserve GB|auto                            RAM jobs never plan into (default auto = a quarter of the Mac's RAM)
+cpu-guard pool set-backfill off|safe|easy                         let small jobs start beside a waiting head (default safe)
 cpu-guard run --sofia yes|no|auto [--return PATH] -- CMD ...      per job: may it run on Sofia (auto = lane, then default); copy these results back
-cpu-guard lane set L [--sofia auto|yes|no] [--offload off|tests|all]
+cpu-guard enter --sofia yes|no|auto ...                           the same switch on enter: it only sets the note in the line (a shell's commands run here); CPU_GUARD_SOFIA=yes|no|auto sets it for enter, run and the door
+cpu-guard lane set L [--sofia auto|yes|no] [--offload off|tests|all] [--return PATH ... | --no-return]
 cpu-guard link add NAME --host H | rm NAME | ls | check NAME | refresh [NAME]     linked Macs
 cpu-guard link sofia on|off                                       the global switch
 cpu-guard link set-default on|off                                 do eligible jobs go to Sofia unless told no (default on)

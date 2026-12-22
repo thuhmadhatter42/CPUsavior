@@ -28,7 +28,7 @@ def running_entry(ticket, seq, lane, who, label, cores, pids, waited, adopted=Fa
     return run
 
 
-def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, kind=None, assessment=None):
+def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, kind=None, assessment=None, kept=None):
     label = lanes.clean_label(label)
     if not savior.present():
         if resume:
@@ -56,7 +56,10 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                 store.atomic_write(home.path_of("config.json"), config)
             state["seq"] += 1
             ticket = "t-%d" % state["seq"]
-            entry = {"ticket": ticket, "seq": state["seq"], "lane": lane, "who": who or "", "label": label or "",
+            seq = state["seq"]
+            if kept:
+                seq, t0 = kept["seq"], kept["since_ts"]
+            entry = {"ticket": ticket, "seq": seq, "lane": lane, "who": who or "", "label": label or "",
                      "holder": holder, "waiter": me, "since": say.now_iso(), "since_ts": t0}
             if asked:
                 entry["asked"] = asked
@@ -86,6 +89,9 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
             reading, level, avail = admission.read_machine(config)
             rows = history.load()
             mine_peers, offload_note = offload.candidates(config, assessment, time.time() - t0)
+            if mine_peers:
+                mine_peers = offload.confirm(config, store.load_state(heal=False), ticket, assessment, mine_peers,
+                                             {"cpu": reading, "level": level, "now": time.time(), "avail_gb": avail, "history": rows})
             with store.locked():
                 config = store.load_config()
                 state = store.load_state()

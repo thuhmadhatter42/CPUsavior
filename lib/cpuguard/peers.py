@@ -10,12 +10,13 @@ echo @arch; uname -m
 echo @os; sw_vers -productVersion
 echo @swift; swift --version 2>&1 | head -3
 echo @disk; mkdir -p "$HOME/Downloads"; df -k "$HOME/Downloads" | tail -1
-echo @rsync; for p in /usr/local/bin/rsync /opt/homebrew/bin/rsync /usr/bin/rsync; do [ -x "$p" ] && { echo "$p"; break; }; done
+echo @rsync; for p in /usr/local/bin/rsync /opt/homebrew/bin/rsync /usr/bin/rsync; do [ -x "$p" ] && "$p" -s --version >/dev/null 2>&1 && { echo "$p"; break; }; done
 echo @trash; command -v trash || for p in /usr/local/bin/trash /opt/homebrew/bin/trash /usr/bin/trash; do [ -x "$p" ] && { echo "$p"; break; }; done
 echo @guard; [ -x "$HOME/.claude/scripts/cpu-guard" ] && echo "$HOME/.claude/scripts/cpu-guard"
+echo @perl; [ -x /usr/bin/perl ] && echo /usr/bin/perl
 echo @status; "$HOME/.claude/scripts/cpu-guard" status --json
 """
-GUARD = "$HOME/.claude/scripts/cpu-guard"
+GUARD = "\"$HOME/.claude/scripts/cpu-guard\""
 NAME_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
 
 
@@ -43,6 +44,14 @@ def read(name):
         raise errors.Corrupt("%s is corrupt: %s" % (path_of(name), e))
 
 
+def read_safe(name):
+    try:
+        return read(name)
+    except errors.GuardError as e:
+        log.error("peer %s skipped: %s" % (name, e))
+        return None
+
+
 def write(name, peer):
     os.makedirs(os.path.dirname(path_of(name)), exist_ok=True)
     store.atomic_write(path_of(name), peer)
@@ -51,7 +60,7 @@ def write(name, peer):
 def sections(text):
     out, key = {}, None
     for line in text.splitlines():
-        if line.startswith("@") and line[1:] in ("arch", "os", "swift", "disk", "rsync", "trash", "guard", "status"):
+        if line.startswith("@") and line[1:] in ("arch", "os", "swift", "disk", "rsync", "trash", "guard", "perl", "status"):
             key = line[1:]
             out[key] = []
         elif key:
@@ -92,25 +101,27 @@ def parse(name, host, text):
             "running": len(status["running"]), "waiting": len(status["queue"]),
             "marks": [e["who"] for e in status["running"] + status["queue"] if e.get("who")],
             "ram_gb": status["mem_total_gb"], "ram_avail_gb": status["mem_avail_gb"], "disk_free_gb": round(disk_kb / float(1 << 20), 1),
-            "rsync": s.get("rsync") or None, "trash": s.get("trash") or None,
+            "rsync": s.get("rsync") or None, "perl": bool(s.get("perl")), "trash": s.get("trash") or None,
             "gate": {"start_fraction": status.get("start_fraction", knobs.START_FRACTION_DEFAULT), "ceiling_factor": status.get("ceiling_factor", knobs.CEILING_FACTOR_DEFAULT),
                      "load_limit": status.get("load_limit"), "memory_limit": status.get("memory_limit", knobs.MEMORY_GATE_DEFAULT), "memory_level": status["memory"]["level"]},
             "unusable": None}
     if not peer["trash"]:
         peer["unusable"] = "no trash command on %s (jobs never rm)" % host
     elif not peer["rsync"]:
-        peer["unusable"] = "no rsync on %s" % host
+        peer["unusable"] = "no rsync on %s keeps names with spaces (-s)" % host
+    elif not peer["perl"]:
+        peer["unusable"] = "no /usr/bin/perl on %s (the remote runner needs it)" % host
     return peer, None
 
 
 def refresh(name, host, force=False):
-    cached = read(name)
+    cached = read_safe(name)
     if not force and cached and time.time() - cached["checked_ts"] < knobs.PEER_TTL_S:
         return cached
     os.makedirs(os.path.dirname(path_of(name)), exist_ok=True)
     try:
         with store.locked(timeout=knobs.PEER_TTL_S, name=os.path.join("peers", name + ".refresh.lock")):
-            cached = read(name)
+            cached = read_safe(name)
             if not force and cached and time.time() - cached["checked_ts"] < knobs.PEER_TTL_S:
                 return cached
             rc, text = transport.ssh_capture(host, PROBE)

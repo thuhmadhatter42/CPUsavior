@@ -18,4 +18,8 @@ def add_size(parser):
 
 
 def add_sofia(parser):
-    parser.add_argument("--sofia", choices=lanes.SOFIA_MODES, default="auto", help="yes = may run on Sofia, no = stays here, auto = follow the lane and the default")
+    parser.add_argument("--sofia", type=argtypes.sofia_mode, default=None, metavar="yes|no|auto", help="yes = may run on Sofia, no = stays here, auto = follow the lane, then the default (default: $CPU_GUARD_SOFIA, else auto)")
+
+
+def sofia_flag(args):
+    return args.sofia or lanes.env_sofia()

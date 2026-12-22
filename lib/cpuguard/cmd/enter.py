@@ -1,7 +1,7 @@
 import os
 import shlex
 
-from cpuguard import errors, home, keeper, lanes, log, proctable, say, slots
+from cpuguard import errors, home, keeper, lanes, log, offload, proctable, say, slots, store
 from cpuguard.cmd import argtypes, jobargs, leave
 
 
@@ -16,6 +16,14 @@ def add(subparsers):
     jobargs.add_sofia(e)
 
 
+def enter_assessment(lane, args):
+    try:
+        return offload.enter_assessment(store.load_config(), lane, jobargs.sofia_flag(args))
+    except Exception as e:
+        log.error("enter: Sofia check failed, staying local: %s: %s" % (type(e).__name__, e))
+        return None
+
+
 def run(args, tail):
     if os.environ.get("CPU_GUARD_HELD") == "1":
         return 0
@@ -23,7 +31,7 @@ def run(args, tail):
     try:
         lane = lanes.resolve_lane(args.lane)
         holder = args.holder or (0 if args.resume_ticket else proctable.default_holder())
-        granted = slots.acquire(lane, args.who or "", args.label or "", holder, args.cores, args.resume_ticket, args.mem, args.kind)
+        granted = slots.acquire(lane, args.who or "", args.label or "", holder, args.cores, args.resume_ticket, args.mem, args.kind, enter_assessment(lane, args))
         if granted is None:
             return 0
         exports = "export CPU_GUARD_TICKET=%s " % granted["ticket"] + " ".join("%s=%s" % (k, shlex.quote(v)) for k, v in slots.caps_env(granted["cores"], keeper.fifo_of(granted)))

@@ -78,7 +78,7 @@ def put(name, text):
     try:
         if getattr(sys, name) is None:
             raise OSError(errno.EBADF, os.strerror(errno.EBADF))
-        data = text.encode("utf-8", "replace")
+        data = text if isinstance(text, bytes) else text.encode("utf-8", "replace")
         while data:
             data = data[os.write(STREAMS[name], data):]
     except OSError as e:
@@ -86,6 +86,17 @@ def put(name, text):
         log.info("%s closed (%s: %s); what would have gone there is dropped" % (name, type(e).__name__, e))
         return False
     return True
+
+
+class Relay:
+    def __init__(self, name):
+        self.name = name
+
+    def write(self, data):
+        put(self.name, data)
+
+    def flush(self):
+        pass
 
 
 def tell(msg):

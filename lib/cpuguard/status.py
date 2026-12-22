@@ -153,7 +153,7 @@ def queue_part(ctx):
 
 
 def peer_row(config, state, name, link):
-    peer = peers.read(name)
+    peer = peers.read_safe(name)
     row = {"name": name, "host": link["host"], "reachable": False, "arch": None, "os": None, "swift": None, "version": None, "pool": None, "cores_free": None,
            "mem_free_gb": None, "running": None, "waiting": None, "checked_at": None, "unusable": "not looked at yet", "cap_cores": None, "used_cores": None, "busy_cores": None}
     if peer is None:
@@ -174,6 +174,8 @@ def peers_part(ctx):
     link = knobs.link_settings(config)
     return {"peers": [peer_row(config, state, n, l) for n, l in sorted(config["links"].items())],
             "cleanup_pending": sum(cleanup.pending().values()),
+            "cleanup_aged": cleanup.aged(),
+            "cleanup_corrupt": cleanup.corrupt(),
             "link": {"enabled": link["enabled"], "default": link["default"], "cap_pct": link["cap_pct"]}}
 
 
