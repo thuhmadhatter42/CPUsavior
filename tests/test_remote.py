@@ -88,6 +88,32 @@ class RouteAndRun(PeerCase):
         self.assertIn("run: CPU Savior is not open on sofia; running locally", self.log_text())
         self.assertEqual(self.remote_temp(), [])
 
+    def test_a_lane_that_cannot_be_set_up_on_the_peer_runs_here_once(self):
+        self.set_peer_app('[ "$1" = lane ] && exit 1')
+        hog = self.hog()
+        p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo)
+        self.wait_until(lambda: "could not set up the lane on sofia" in self.log_text() and self.queued_to_stay(), timeout=90)
+        self.free(hog)
+        out, err = p.communicate(timeout=120)
+        self.assertEqual(p.returncode, 0, err)
+        self.assertEqual(out.count("hello from"), 1, out)
+        self.assertFalse(ran_under(out, self.rhome), out)
+        self.assertIn("ERROR run: could not set up the lane on sofia; running locally", self.log_text())
+        self.assertEqual(self.remote_temp(), [])
+
+    def test_a_stop_while_waiting_here_after_a_failed_copy_exits_like_any_wait(self):
+        open(os.path.join(self.rhome, "rsync-fails"), "w").close()
+        self.hog()
+        for signum, code in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
+            said = self.log_text().count("running locally")
+            p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo)
+            self.wait_until(lambda: self.log_text().count("running locally") > said and self.queued_to_stay(), timeout=90)
+            p.send_signal(signum)
+            out, err = p.communicate(timeout=60)
+            self.assertEqual(p.returncode, code, err)
+            self.assertNotIn("run failed", err)
+            self.wait_until(lambda: not self.queued_to_stay(), timeout=60)
+
     def peer_log(self):
         try:
             with open(os.path.join(self.peer_home, "logs", "cpu-guard.log")) as f:
@@ -432,8 +458,12 @@ class RemoteJobCase(PeerCase):
     def start(self, grace):
         self.hog()
         p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "cargo", "test", cwd=self.repo, env={"CPU_GUARD_CLEANUP_GRACE": grace})
-        self.wait_until(lambda: os.path.exists(os.path.join(self.rhome, "job-running")))
+        self.wait_until(lambda: os.path.exists(os.path.join(self.rhome, "job-running")), timeout=120)
         return p
+
+    def cleanup_is_due(self):
+        with open(os.path.join(self.home, "peers", "sofia.cleanup.json")) as f:
+            return all(i["not_before"] <= time.time() for i in json.load(f)["items"])
 
 
 
@@ -469,7 +499,7 @@ class Interrupt(RemoteJobCase):
         self.remote_cargo("trap '' TERM INT\ntouch \"$HOME/job-running\"\nwhile [ ! -e \"$HOME/job-stop\" ]; do sleep 0.2; done\ntouch \"$HOME/job-exited\"\n")
         p = self.start("1")
         p.send_signal(signal.SIGINT)
-        self.assertEqual(p.wait(timeout=30), 130)
+        self.assertEqual(p.wait(timeout=120), 130)
         self.assertFalse(os.path.exists(os.path.join(self.rhome, "ssh-signalled")))
         self.assertFalse(os.path.exists(os.path.join(self.rhome, "job-exited")))
         self.assertEqual(len(self.remote_temp()), 1)
@@ -477,7 +507,7 @@ class Interrupt(RemoteJobCase):
         self.assertIn("did not exit within 1s", self.log_text())
         self.assertRegex(self.log_text(), r"job t-\d+ still running on sofia \(pid \d+\) after interrupt; left alone")
         self.assertFalse(os.path.exists(os.path.join(self.rhome, "trash-order")))
-        time.sleep(1.2)
+        self.wait_until(self.cleanup_is_due, timeout=60)
         self.ok("link", "refresh", "sofia")
         self.assertEqual(len(self.remote_temp()), 1)
         self.assertIn("still shows mbp-t-2 running", self.log_text())
@@ -564,6 +594,31 @@ class CopyBack(PeerCase):
         self.ok("link", "refresh", "sofia")
         self.assertEqual(self.status()["cleanup_pending"], 0)
         self.assertEqual(json.loads(self.cli("status", "--json").stdout)["cleanup_aged"], [])
+
+    def test_a_file_made_read_only_here_during_the_run_stays_read_only(self):
+        self.write_repo("r.txt", "mine\n")
+        subprocess.run(["/usr/bin/git", "-C", self.repo, "add", "-A"], check=True)
+        here = os.path.join(self.repo, "r.txt")
+        r = self.job_that("echo theirs > r.txt; chmod 444 %s\n" % shlex.quote(here), ["r.txt"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.read_repo("r.txt"), os.stat(here).st_mode & 0o777), ("mine\n", 0o444))
+        self.assertEqual(self.read_repo("r.txt.from-sofia"), "theirs\n")
+
+    def test_a_returned_link_that_leaves_the_repo_is_refused_and_kept_on_the_peer(self):
+        secret = os.path.join(self.rhome, "secret.txt")
+        with open(secret, "w") as f:
+            f.write("secret\n")
+        r = self.job_that("ln -s %s r.txt; mkdir -p out; ln -s %s out/s.txt; echo ok > out/ok.txt\n" % (shlex.quote(secret), shlex.quote(secret)), ["r.txt", "out"])
+        self.assertEqual(r.returncode, 74, r.stderr)
+        self.assertEqual(self.read_repo("out/ok.txt"), "ok\n")
+        self.assertFalse(os.path.lexists(os.path.join(self.repo, "r.txt")))
+        self.assertFalse(os.path.lexists(os.path.join(self.repo, "out", "s.txt")))
+        line = [l for l in r.stderr.splitlines() if "are kept on sofia" in l]
+        self.assertEqual(len(line), 1, r.stderr)
+        self.assertIn("a link that leaves the repo", line[0])
+        self.assertIn("out/s.txt, r.txt", line[0])
+        self.assertRegex(self.log_text(), r"ERROR remote: t-\d+: copy-back refused .*r\.txt")
+        self.assertTrue(os.path.islink(os.path.join(self.kept(), "r.txt")))
 
     def test_a_failed_copy_back_keeps_the_jobs_own_exit_code(self):
         r = self.job_that("echo x > r.txt; exit 3\n", ["r.txt"], "touch \"$HOME/rsync-fails\"\n")
@@ -745,11 +800,11 @@ class KilledDriver(PeerCase):
         fakepeer.write_exec(os.path.join(self.rhome, "fakebin", "cargo"), "#!/bin/sh\necho r > r.txt\ntouch \"$HOME/job-running\"\ni=0\nwhile [ ! -e \"$HOME/job-stop\" ] && [ $i -lt 300 ]; do sleep 0.2; i=$((i+1)); done\n")
         self.hog()
         p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--return", "r.txt", "--", "cargo", "test", cwd=self.repo)
-        self.wait_until(lambda: os.path.exists(os.path.join(self.rhome, "job-running")))
+        self.wait_until(lambda: os.path.exists(os.path.join(self.rhome, "job-running")), timeout=120)
         p.kill()
-        p.wait(timeout=10)
+        p.wait(timeout=30)
         open(os.path.join(self.rhome, "job-stop"), "w").close()
-        time.sleep(1.5)
+        self.wait_until(lambda: glob.glob(os.path.join(self.rhome, "Downloads", "repo temp", "*", ".cpu-savior.alive")) and any("done " in open(a).read() for a in glob.glob(os.path.join(self.rhome, "Downloads", "repo temp", "*", ".cpu-savior.alive"))), timeout=120)
         for _ in range(3):
             self.ok("link", "refresh", "sofia")
         self.assertEqual(len(self.remote_temp()), 1)

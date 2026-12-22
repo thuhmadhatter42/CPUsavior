@@ -10,6 +10,7 @@ import time
 from cpuguard import cleanup, copyback, errors, home, knobs, lanes, log, peers, say, slots, store, transport
 
 
+MARK_OUTSIDE = 'my $r = abs_path(shift); for (@ARGV) { my $p = abs_path($_); print defined $p && index($p, "$r/") == 0 ? "" : "\\001", $_, "\\0" }'
 PEER_PATH = "PATH=/usr/local/bin:/opt/homebrew/bin:$PATH"
 PIDFILE = ".cpu-savior.pid"
 PID_WRAPPER = 'echo $$ > "$1"; LC_ALL=C /bin/ps -o lstart= -p $$ >> "$1"; shift; exec "$@"'
@@ -17,6 +18,7 @@ COPY_FAILED = 74
 LINK_MARK = "CPU_SAVIOR_LINK_MARK"
 REFUSED_FILE = ".cpu-savior.refused"
 REFUSED_RC = 75
+REFUSALS = {"app": "CPU Savior is not open on %s", "lane": "could not set up the lane on %s"}
 
 
 class NotStarted(errors.GuardError):
@@ -31,8 +33,8 @@ def refuse():
     mark = os.environ[LINK_MARK]
     log.error("run: CPU Savior is not open on this Mac; the linked job was not run here (%s)" % mark)
     try:
-        with open(mark, "w"):
-            pass
+        with open(mark, "w") as f:
+            f.write("app\n")
     except OSError as e:
         log.error("run: could not tell the sender the job was not run: %s: %s" % (type(e).__name__, e))
         say.tell("cpu-guard run: CPU Savior is not open on this Mac; the job was not run\n")
@@ -70,13 +72,14 @@ class Journey:
         self.abandon = threading.Event()
         self.not_started = False
         self.no_folder = None
-        self.refused = False
+        self.refused = None
         self.refusal = home_path(self.tmp + "/" + REFUSED_FILE)
         self.remote_pid = None
         self.pidfile = home_path(self.tmp + "/" + PIDFILE)
         self.transfer_s = 0.0
         self.run_s = 0.0
         self.patterns = []
+        self.kept_why = None
         self.ran = False
         self.sent = {}
 
@@ -133,10 +136,18 @@ class Journey:
     def script(self, argv, cores):
         remote_lane = "mbp-" + self.lane
         guard = peers.GUARD
-        return ("%s && { %s status --json | grep -q %s || %s lane set %s --priority low >/dev/null; } && %s=%s /bin/sh -c %s sh %s %s run --lane %s --who %s --label %s --cores %d -- %s"
-                % (PEER_PATH, guard, shlex.quote('"name": "%s"' % remote_lane), guard, shlex.quote(remote_lane), LINK_MARK, self.refusal, shlex.quote(PID_WRAPPER), self.pidfile, guard,
+        return ("%s && { %s status --json | grep -q %s || %s lane set %s --priority low >/dev/null || { echo lane > %s; exit %d; }; } && %s=%s /bin/sh -c %s sh %s %s run --lane %s --who %s --label %s --cores %d -- %s"
+                % (PEER_PATH, guard, shlex.quote('"name": "%s"' % remote_lane), guard, shlex.quote(remote_lane), self.refusal, REFUSED_RC, LINK_MARK, self.refusal, shlex.quote(PID_WRAPPER), self.pidfile, guard,
                    shlex.quote(remote_lane), shlex.quote("mbp-" + self.ticket), shlex.quote(lanes.clean_label(self.label)), self.granted["remote"]["cores"],
                    " ".join(shlex.quote(a) for a in argv)))
+
+    def why_refused(self, rc):
+        if rc != REFUSED_RC:
+            return None
+        answered, text = transport.ssh_capture(self.host, "cat %s" % self.refusal)
+        if answered != 0:
+            return None
+        return REFUSALS.get(text.strip(), REFUSALS["app"]) % self.name
 
     def run_command(self, argv):
         started = time.time()
@@ -148,7 +159,7 @@ class Journey:
         self.ran = True
         try:
             rc = self.stream(argv)
-            self.refused = rc == REFUSED_RC and transport.ssh_capture(self.host, "[ -e %s ]" % self.refusal)[0] == 0
+            self.refused = self.why_refused(rc)
         finally:
             self.phase = "returning"
             self.run_done.set()
@@ -184,15 +195,19 @@ class Journey:
     def fetch(self, patterns):
         job = self.assessment["job"]
         where = os.path.normpath(os.path.join(self.tmp, job.rel))
-        expand = ("cd %s || exit 1; IFS=; for g in %s; do for f in $g; do case $f in -*) f=./$f;; esac; if [ -e \"$f\" ]; then find -L \"$f\" -type f -print0 || exit 1; fi; done; done"
-                  % (home_path(where), " ".join(shlex.quote(p) for p in patterns)))
+        expand = ("cd %s || exit 1; IFS=; for g in %s; do for f in $g; do case $f in -*) f=./$f;; esac; if [ -e \"$f\" ]; then find -L \"$f\" -type f -exec /usr/bin/perl -MCwd=abs_path -e %s %s {} + || exit 1; fi; done; done"
+                  % (home_path(where), " ".join(shlex.quote(p) for p in patterns), shlex.quote(MARK_OUTSIDE), home_path(self.tmp)))
         rc, text = transport.ssh_capture(self.host, expand)
         if rc != 0:
             return False
         found = sorted(set(os.path.normpath(n) for n in text.split("\0") if n))
-        found = [n for n in found if not n.startswith(copyback.OWN_PREFIX + ".")]
+        leaving = [n[1:] for n in found if n.startswith("\x01")]
+        if leaving:
+            self.kept_why = "copy-back refused %s, a link that leaves the repo" % ", ".join(leaving)
+            log.error("remote: %s: %s on %s; not fetched" % (self.ticket, self.kept_why, self.name))
+        found = [n for n in found if not n.startswith(("\x01", copyback.OWN_PREFIX + "."))]
         if not found:
-            return True
+            return not leaving
         os.makedirs(home.path_of("returns"), exist_ok=True)
         staging = tempfile.mkdtemp(prefix=self.ticket + "-", dir=home.path_of("returns"))
         try:
@@ -200,7 +215,7 @@ class Journey:
                 return False
             for key, landed in copyback.merge(staging, job.root, job.rel, self.sent, self.name):
                 say.tell("CPU Savior: %s was not overwritten; the one from %s is beside it as %s\n" % (key, self.name, landed))
-            return True
+            return not leaving
         finally:
             shutil.rmtree(staging, ignore_errors=True)
 
@@ -287,7 +302,7 @@ def drive(j, argv, patterns):
     if j.refused and not interrupted:
         j.mark("cleaning")
         j.clean_up(0.0)
-        raise Refused("CPU Savior is not open on %s" % j.name)
+        raise Refused(j.refused)
     if j.not_started:
         j.mark("cleaning", rc=rc)
         j.queue_folder()
@@ -316,7 +331,7 @@ def drive(j, argv, patterns):
     j.mark("returning", rc=rc)
     if not j.copy_back(patterns):
         j.mark("cleaning", rc=rc)
-        j.keep_results("copy-back interrupted" if j.signum else "copy-back failed")
+        j.keep_results("copy-back interrupted" if j.signum else j.kept_why or "copy-back failed")
         return rc or COPY_FAILED
     j.mark("cleaning", rc=rc)
     j.clean_up(0.0)
