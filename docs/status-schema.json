@@ -348,7 +348,7 @@
           "mem_need_gb": {
             "type": "number",
             "minimum": 0,
-            "description": "RAM charged for the job, GB."
+            "description": "RAM charged for the job now, GB. A default guess follows the measured peak (x1.2, at least 1 GB) once the job has run 120 s and its whole tree can be read; an asked, lane or learned figure never shrinks."
           },
           "mem_source": {
             "type": "string",

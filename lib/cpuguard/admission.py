@@ -65,7 +65,16 @@ def charge(run):
     declared = run.get("mem_need")
     if declared is None:
         declared = knobs.MEM_PER_CORE_DEFAULT * run["cores"]
-    return max(declared, knobs.MEM_PEAK_MARGIN * (run.get("mem_peak") or 0.0))
+    peak = run.get("mem_peak") or 0.0
+    if follows_use(run):
+        return max(knobs.MEM_FLOOR_GB, knobs.MEM_PEAK_MARGIN * peak)
+    return max(declared, knobs.MEM_PEAK_MARGIN * peak)
+
+
+def follows_use(run):
+    if run.get("mem_source", "default") != "default" or run.get("mem_unread") or not run.get("mem_peak"):
+        return False
+    return run.get("mem_at", 0) - run.get("since_ts", 0) >= knobs.MEM_SETTLE_S
 
 
 def returned(run):

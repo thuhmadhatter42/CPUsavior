@@ -36,7 +36,7 @@ def running_mem(ctx, r):
     if remote:
         return {"kind": r.get("kind"), "mem_need_gb": remote["mem_gb"], "mem_source": remote["mem_source"], "mem_now_gb": None, "mem_peak_gb": None,
                 "how": r.get("how", "peer"), "est_end": None}
-    return {"kind": r.get("kind"), "mem_need_gb": r.get("mem_need", knobs.MEM_PER_CORE_DEFAULT * r["cores"]),
+    return {"kind": r.get("kind"), "mem_need_gb": round(admission.charge(r), 3),
             "mem_source": r.get("mem_source", "default"), "mem_now_gb": r.get("mem_now"), "mem_peak_gb": r.get("mem_peak"),
             "how": r.get("how", "head"), "est_end": None if r.get("est_end") is None else iso_at(r["est_end"])}
 

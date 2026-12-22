@@ -94,6 +94,29 @@ class Headroom(Env):
         old = run_entry(cores=3)
         self.assertEqual((cg.admission.charge(old), cg.admission.headroom(old)), (6.0, 6.0))
 
+    def settled(self, **extra):
+        return run_entry(**dict(dict(cores=4, mem_need=8.0, mem_source="default", mem_now=0.18, mem_peak=0.18, mem_unread=0, since_ts=1000.0, mem_at=2200.0), **extra))
+
+    def test_a_default_guess_follows_the_measured_peak_after_settling(self):
+        self.assertEqual((cg.admission.charge(self.settled()), cg.admission.returned(self.settled())), (1.0, 1.0))
+        self.assertAlmostEqual(cg.admission.headroom(self.settled()), 0.82)
+        self.assertEqual(cg.admission.charge(self.settled(mem_at=1119.0)), 8.0)
+        self.assertAlmostEqual(cg.admission.charge(self.settled(mem_now=3.0, mem_peak=3.0)), 3.6)
+        self.assertAlmostEqual(cg.admission.charge(self.settled(mem_peak=10.0)), 12.0)
+
+    def test_a_stated_figure_or_an_unmeasured_tree_keeps_the_full_charge(self):
+        for source in ("asked", "lane", "learned"):
+            self.assertEqual(cg.admission.charge(self.settled(mem_source=source)), 8.0, source)
+        self.assertEqual(cg.admission.charge(self.settled(mem_unread=1)), 8.0)
+        self.assertEqual(cg.admission.charge(self.settled(mem_peak=0.0)), 8.0)
+
+    def test_the_room_a_small_job_does_not_use_lets_the_next_one_in(self):
+        c = cg.store.default_config()
+        now = time.time()
+        st = self.state([self.settled(lane="A", since_ts=now - 1200, mem_at=now)], [queue_entry(lane="B", cores=1, asked=1)])
+        d = cg.admission.decide(c, st, self.readings(5.0, now=now), "t-2")
+        self.assertEqual((d.admit, d.head_why), ("t-2", None))
+
     def test_free_for_jobs_is_avail_minus_reserve_minus_growth_room(self):
         c = cg.store.default_config()
         now = time.time()

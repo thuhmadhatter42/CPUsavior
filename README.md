@@ -515,6 +515,9 @@ Python 3.9+, stdlib only. Version: `VERSION`; tag `cpu-guard-<version>`.
 - **RAM** is charged at the door like cores. A job's need, first that applies: `--mem GB` (asked), `lane set L --mem GB` (lane), what past runs of
   the lane and kind peaked at (learned: p90 of `mem_peak` x 1.2, three finished runs), 2 GB a core (default). Capped at total minus the reserve.
   `usage.measure` writes `mem_now` and `mem_peak` (summed `phys_footprint` of the job's tree) from every waiter pass and every `status`.
+  A default guess (nobody asked, no lane figure, nothing learned) stops being the charge once the job has run 120 s (`MEM_SETTLE_S`): it is then
+  `mem_peak` x 1.2, at least 1 GB (`MEM_FLOOR_GB`), and rises as the peak rises. A tree with an unreadable process keeps the full charge.
+  `admission.charge` is the one place this is decided.
   RAM free for jobs = smoothed available RAM - `mem_reserve_gb` (auto: a sixteenth of RAM) - what each running job may still grow to.
   A head that does not fit waits as `ram`; with nothing running the head always goes in. Memory is in GB everywhere.
 - **Backfill** (`pool set-backfill`, default `safe`): while the head waits on ceiling, cores or RAM, a later job starts only when the head would still
