@@ -119,7 +119,7 @@ class SampleJob(GuardCase):
         p = self.spawn([sys.executable, "-c", helpers.BUSY_CODE])
         self.wait_until(lambda: p.pid in cg.proctable.table())
         self.unreadable(p.pid)
-        run = {"ticket": "t-1", "pids": [os.getpid()], "since_ts": time.time()}
+        run = {"ticket": "t-1", "lane": "L", "pids": [os.getpid()], "since_ts": time.time()}
         cg.usage.measure({"running": [run]}, time.time())
         self.wait_until(lambda: helpers.cpu_seconds(p.pid) >= 1.0, timeout=30)
         run.pop("mem_at")
