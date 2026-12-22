@@ -303,7 +303,8 @@ def ssh_capture(host, script, timeout=None):
     try:
         out, err = child.communicate(timeout=limit)
     except subprocess.TimeoutExpired:
-        child.kill()
+        hung_probe = child
+        hung_probe.kill()
         child.stdout.close()
         child.stderr.close()
         child.wait()

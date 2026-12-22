@@ -271,7 +271,7 @@ class Acceptance(GuardCase):
     def test_the_guard_never_sends_a_signal(self):
         allowed = [("cmd/run.py", "forward", "child.send_signal(signum)"),
                    ("transport.py", "interrupt", "child.send_signal(signum)"),
-                   ("transport.py", "ssh_capture", "child.kill()")]
+                   ("transport.py", "ssh_capture", "hung_probe.kill()")]
         self.assertEqual(sorted(signal_calls()), allowed)
 
 
