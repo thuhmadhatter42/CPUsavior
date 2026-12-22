@@ -522,6 +522,14 @@ Python 3.9+, stdlib only. Version: `VERSION`; tag `cpu-guard-<version>`.
   A default guess (nobody asked, no lane figure, nothing learned) stops being the charge once the job has run 120 s (`MEM_SETTLE_S`): it is then
   `mem_peak` x 1.2, at least 1 GB (`MEM_FLOOR_GB`), and rises as the peak rises. A tree with an unreadable process keeps the full charge.
   `admission.charge` is the one place this is decided.
+  A shrunk booking does not limit the job: nothing stops a running job from growing. What limits the harm of later growth is all at the door:
+  - growth shows in available RAM (smoothed over about 6 s) and, once sampled, in the job's peak and so its charge: both leave less for the next job;
+  - `mem_reserve_gb` is never handed to a new job;
+  - the memory gate (default `warn`) holds new jobs while macOS reports pressure, unless it is set `off`;
+  - a new job is checked at its own full figure (asked, lane, learned or 2 GB a core);
+  - at most one job goes in per poll (2 s);
+  - the ceiling bounds booked cores, so how many jobs run at once, not how much RAM they use.
+  None of these holds a job when nothing else is running, and there is no RAM check while available memory cannot be read (logged).
   RAM free for jobs = smoothed available RAM - `mem_reserve_gb` (auto: a sixteenth of RAM) - what each running job may still grow to.
   A head that does not fit waits as `ram`; with nothing running the head always goes in. Memory is in GB everywhere.
 - **Backfill** (`pool set-backfill`, default `safe`): while the head waits on ceiling, cores or RAM, a later job starts only when the head would still
