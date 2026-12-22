@@ -89,11 +89,10 @@ class SampleJob(GuardCase):
         p.stdin.close()
         p.stdout.close()
 
-    def test_a_tree_read_in_part_keeps_its_baseline_and_never_goes_negative(self):
-        entry = {"cpu_ns": 10 ** 10, "cpu_at": 100.0, "cores_now": 0.9}
-        lower = {"cpu_ns": 10 ** 9, "t": 105.0, "cores_now": None, "unread": 1}
-        self.assertEqual(cg.usage.cpu_update(entry, lower), {})
-        self.assertEqual(cg.usage.cpu_update(entry, dict(lower, unread=0)), {"cpu_ns": 10 ** 9, "cpu_at": 105.0})
+    def test_a_lower_sum_sets_a_new_baseline_and_drops_the_old_figure(self):
+        entry = {"ticket": "t-1", "cores": 2, "pids": [1], "cpu_ns": 10 ** 10, "cpu_at": 100.0, "cores_now": 8.0}
+        cg.usage.cpu_update(entry, {"cpu_ns": 10 ** 9, "t": 105.0, "cores_now": None, "unread": 1})
+        self.assertEqual((entry["cpu_ns"], entry["cpu_at"], entry.get("cores_now")), (10 ** 9, 105.0, None))
 
     def test_parents_are_read_before_their_children(self):
         table = {30: {"ppid": 1}, 20: {"ppid": 30}, 10: {"ppid": 20}}

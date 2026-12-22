@@ -84,13 +84,11 @@ def mem_update(entry, sample, now):
 
 
 def cpu_update(entry, sample):
-    before = entry.get("cpu_ns")
-    if before is not None and sample["cpu_ns"] < before and sample["unread"]:
-        return {}
-    out = {"cpu_ns": sample["cpu_ns"], "cpu_at": sample["t"]}
-    if sample["cores_now"] is not None:
-        out["cores_now"] = sample["cores_now"]
-    return out
+    entry["cpu_ns"], entry["cpu_at"] = sample["cpu_ns"], sample["t"]
+    if sample["cores_now"] is None:
+        entry.pop("cores_now", None)
+    else:
+        entry["cores_now"] = sample["cores_now"]
 
 
 def cpu_baseline(entry):
@@ -114,5 +112,5 @@ def measure(state, now):
         if got["mem_unread"] and not r.get("mem_unread"):
             log.info("mem ? %s lane=%s: %d process(es) in the tree unreadable; the declared charge still holds the room" % (r["ticket"], r["lane"], got["mem_unread"]))
         r.update(got)
-        r.update(cpu_update(r, sample))
+        cpu_update(r, sample)
     return True
