@@ -164,6 +164,13 @@ class PeerCase(helpers.GuardCase):
 
     def tearDown(self):
         import shutil
+        for p in self.procs:
+            if p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(timeout=10)
+                except Exception:
+                    pass
         shutil.rmtree(self.peer_root, ignore_errors=True)
         helpers.GuardCase.tearDown(self)
 
@@ -175,7 +182,7 @@ class PeerCase(helpers.GuardCase):
         self.assertEqual(r.returncode, 0, "%s: %s %s" % (args, r.stdout, r.stderr))
         return r
 
-    def hog(self, secs=60):
+    def hog(self, secs=600):
         p = self.popen_cli("run", "--sofia", "no", "--cores", "1", "--lane", "hog", "--", "sleep", str(secs), cwd=self.work)
         self.wait_until(lambda: len(self.status()["running"]) == 1)
         return p

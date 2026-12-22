@@ -96,6 +96,7 @@ class RouteAndRun(PeerCase):
         self.hog()
         r = self.job()
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(ran_under(r.stdout, self.rhome), (r.stdout, r.stderr, self.log_text()))
         self.assertEqual(len(self.remote_temp()), 1)
         s = self.status()
         self.assertEqual(s["cleanup_pending"], 1)
