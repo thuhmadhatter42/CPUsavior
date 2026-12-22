@@ -208,8 +208,8 @@ has not admitted the job for 15 s, `offload.candidates` (`peers.refresh`, `quali
 code believed) -> `slots.drop_ticket`. `link refresh` -> `peers.refresh` + `cleanup.retry`.
 The relay that runs a job on the peer ignores every catchable signal; only an outside SIGKILL can stop it, and then the job sees a closed pipe like any killed reader.
 By hand: `cmd/adopt` -> `slots.running_entry` (adopted). Views: `cmd/status` -> `status.snapshot` (`STATUS_PARTS` over one `inputs`:
-`machine.cpu_reading`, `memory_reading`, `slots.reap`, `smooth_idle`, `free_cores`, `wait_reasons`; `usage.job_cores_used` reads `ps` once
-and takes, for each running job, the higher of that and `cores_now`, which `usage.measure` works out from the CPU time the job's tree gained
+`machine.cpu_reading`, `memory_reading`, `slots.reap`, `smooth_idle`, `free_cores`, `wait_reasons`; `usage.job_cores_used` gives each running
+job's `cores_now` (`ps` only while there are not yet two readings), which `usage.measure` works out from the CPU time the job's tree gained
 since the last sample (`proc_pid_rusage` own plus ended-children time, parents read before children so none is counted twice)) -> JSON / `status.render`. `status`, `procs`, `store` and the schemas in `docs/` are frozen first
 for later lanes: fields not sent yet are `x-pending` in the schemas and optional in `store`.
 
@@ -228,7 +228,7 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | words | say.py | `n_cores`, `n_gb`, `wait_text`, `place_text`, `admit_text`, `fmt_dur`, `now_iso`, `put`, `tell`, `out`, `Relay` | every sentence people read: the one message, durations, the one writer to stdout and stderr, a closed one cannot end the wait |
 | processes | proctable.py | `libproc`, `live_pids`, `all_pids`, `exe_path`, `procargs`, `exec_path`, `env_session`, `uid_of`, `table`, `rusage`, `default_holder`, `parse_ps`, `read_ps`, `read_cwds`, `read_uids`, `read_sessions`, `cpu_times`, `held_tree`, `is_agent_row`, `is_runtime_row` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers, uids, Claude session files and the session id a process inherited, exact CPU time per pid (`proc_pid_rusage`) |
 | meter | meter.py | `read_rows`, `measure`, `classify`, `owners`, `tally`, `top_of`, `is_protected`, `tick`, `report`, `set_nice` | every process's CPU, named by who started it (in line, agent, Claude itself, J's apps, system, other); the one place that lowers a priority (nice 10, never a signal) |
-| use | usage.py | `job_cores_used`, `cores_used`, `sample_job`, `measure`, `cpu_update` | the cores each running job really uses; its RAM footprint now and at peak |
+| use | usage.py | `job_cores_used`, `ps_cores`, `sample_job`, `measure`, `cpu_update` | the cores each running job really uses; its RAM footprint now and at peak |
 | reload | reload.py | `code_stamp`, `module_files`, `reexec`, `resume_argv`, `remember_argv` | a waiter moves onto newly installed code (entry, release pointer or any module file) with its ticket and place |
 | slots | slots.py | `acquire`, `running_entry`, `drop_ticket`, `patch_remote`, `reap`, `caps_env` (with the jobserver exports), `install_signal_raiser` | wait in line, admit or route, release, clear dead holders |
 | keeper | keeper.py | `launch`, `spawn`, `holds`, `settle`, `finish`, `sweep`, `record_pid`, `read_pids` | spawn a job's keeper, probe its lock, audit the FIFO at release, remove the slot files |

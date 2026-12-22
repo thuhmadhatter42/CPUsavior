@@ -5,20 +5,22 @@ from cpuguard import log, proctable
 
 
 def job_cores_used(running):
-    if not running:
-        return {}
+    used = dict((r["ticket"], r.get("cores_now")) for r in running)
+    unmeasured = [r for r in running if used[r["ticket"]] is None]
+    if not unmeasured:
+        return used
     try:
         rows = proctable.parse_ps(proctable.read_ps())
     except Exception as e:
         log.failing("status-cpu", "status: job CPU unread, the process table failed: %s: %s" % (type(e).__name__, e))
-        return dict((r["ticket"], None) for r in running)
-    return dict((r["ticket"], cores_used(rows, r)) for r in running)
+        return used
+    used.update((r["ticket"], ps_cores(rows, r)) for r in unmeasured)
+    return used
 
 
-def cores_used(rows, run):
+def ps_cores(rows, run):
     tree = proctable.held_tree(rows, [run])
-    live = sum(x["cpu"] for x in rows if x["pid"] in tree) / 100.0
-    return round(max(live, run.get("cores_now") or 0.0), 2)
+    return round(sum(x["cpu"] for x in rows if x["pid"] in tree) / 100.0, 2)
 
 
 def tree_pids(table, entry):

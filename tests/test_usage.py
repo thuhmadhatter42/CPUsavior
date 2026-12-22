@@ -100,6 +100,16 @@ class SampleJob(GuardCase):
         got = cg.usage.sample_job({"pids": [p.pid]}, {p.pid: {"ppid": os.getpid(), "uid": os.getuid()}})
         self.assertEqual(got["unread"], 0)
 
+    def test_the_cpu_time_gain_is_the_one_figure_and_ps_only_fills_in_before_it(self):
+        real = cg.proctable.read_ps
+        cg.proctable.read_ps = lambda: "4242 1 90.0 100 00:01 sleep\tsleep 60"
+        try:
+            measured = {"ticket": "t-1", "pids": [4242], "cores_now": 0.2}
+            new = {"ticket": "t-2", "pids": [4242]}
+            self.assertEqual(cg.usage.job_cores_used([measured, new]), {"t-1": 0.2, "t-2": 0.9})
+        finally:
+            cg.proctable.read_ps = real
+
     def test_parents_are_read_before_their_children(self):
         table = {30: {"ppid": 1}, 20: {"ppid": 30}, 10: {"ppid": 20}}
         self.assertEqual(cg.usage.parents_first(table, {10, 20, 30}), [30, 20, 10])
