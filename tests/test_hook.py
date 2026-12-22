@@ -348,7 +348,7 @@ class Lanes(DoorCase):
     def test_a_cd_before_the_heavy_command_picks_that_folders_lane(self):
         d = os.path.join(self.work, "target-proj")
         os.makedirs(d)
-        line, _ = self.gated("cd %s && make" % d)
+        line, _ = self.gated("cd %s && make" % shlex.quote(d))
         self.assertEqual(self.lane_of(line), "target-proj")
         line, _ = self.gated("cd target-proj && make")
         self.assertEqual(self.lane_of(line), "target-proj")

@@ -13,7 +13,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLI = os.path.join(ROOT, "bin", "cpu-guard")
 HOOK = os.path.join(ROOT, "hooks", "cpu-guard-door")
-TMPROOT = os.path.join(ROOT, "tests", "tmp")
+TMPROOT = os.environ.get("CPU_GUARD_TEST_TMP") or os.path.join(ROOT, "tests", "tmp")
 PY = os.environ.get("CPU_GUARD_TEST_PY") or sys.executable
 with open(os.path.join(ROOT, "VERSION")) as _f:
     VERSION = _f.read().strip()
@@ -68,7 +68,7 @@ def without_slot(env):
     return dict((k, v) for k, v in env.items() if not (k.startswith("CPU_GUARD_") or k in SLOT_CAPS))
 
 
-for _k in set(os.environ) - set(without_slot(os.environ)):
+for _k in [k for k in set(os.environ) - set(without_slot(os.environ)) if not k.startswith("CPU_GUARD_TEST_")]:
     del os.environ[_k]
 
 

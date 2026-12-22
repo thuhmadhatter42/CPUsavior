@@ -9,8 +9,9 @@ from test_pool_load import InProcess, PoolCase, cg, job, run
 
 def pressure_file(case, level):
     path = os.path.join(case.work, "pressure")
-    with open(path, "w") as f:
+    with open(path + ".new", "w") as f:
         f.write(str(level))
+    os.replace(path + ".new", path)
     return path
 
 

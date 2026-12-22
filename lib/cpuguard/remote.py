@@ -141,7 +141,7 @@ class Journey:
         job = self.assessment["job"]
         started = time.time()
         where = os.path.normpath(os.path.join(self.tmp, job.rel))
-        expand = "cd %s && for g in %s; do for f in $g; do if [ -e \"$f\" ]; then printf '%%s\\n' \"$f\"; fi; done; done" % (home_path(where), " ".join(patterns))
+        expand = "cd %s && IFS= && for g in %s; do for f in $g; do if [ -e \"$f\" ]; then printf '%%s\\n' \"$f\"; fi; done; done" % (home_path(where), " ".join(shlex.quote(p) for p in patterns))
         rc, text = transport.ssh_capture(self.host, expand)
         if rc is None:
             return False

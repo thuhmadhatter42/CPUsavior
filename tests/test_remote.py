@@ -2,6 +2,7 @@ import glob
 import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import threading
@@ -731,7 +732,8 @@ class SlowReader(StreamCase):
 class AbandonedStream(StreamCase):
     def test_a_job_printing_more_than_the_pipe_holds_after_abandon_still_finishes_with_its_own_code(self):
         flag = os.path.join(self.rhome, "finished")
-        script = "echo first; sleep 1; trap 'echo sigpipe > %s' PIPE; yes | head -n 2000000; echo \"$?\" > %s; echo done > %s; exit 7" % (shlex.quote(flag + ".pipe"), shlex.quote(flag + ".rc"), shlex.quote(flag))
+        trap = shlex.quote("echo sigpipe > " + shlex.quote(flag + ".pipe"))
+        script = "echo first; sleep 1; trap %s PIPE; yes | head -n 2000000; echo \"$?\" > %s; echo done > %s; exit 7" % (trap, shlex.quote(flag + ".rc"), shlex.quote(flag))
         event = threading.Event()
         rc = self.stream(script, Recorder(b"first", event), event)
         self.assertIsNone(rc)
@@ -742,8 +744,9 @@ class AbandonedStream(StreamCase):
 
     def test_the_jobs_own_writes_and_exit_code_are_untouched_after_the_reader_is_gone(self):
         flag = os.path.join(self.rhome, "own")
-        script = ("echo first; sleep 1; sh -c 'head -c 4000000 /dev/zero | tr \"\\\\0\" x; echo $? > %s.write; exit 7'; echo $? > %s.exit; echo done > %s"
-                  % (shlex.quote(flag), shlex.quote(flag), shlex.quote(flag)))
+        inner = "head -c 4000000 /dev/zero | tr \"\\\\0\" x; echo $? > %s; exit 7" % shlex.quote(flag + ".write")
+        script = ("echo first; sleep 1; sh -c %s; echo $? > %s; echo done > %s"
+                  % (shlex.quote(inner), shlex.quote(flag + ".exit"), shlex.quote(flag)))
         event = threading.Event()
         self.assertIsNone(self.stream(script, Recorder(b"first", event), event))
         self.wait_until(lambda: os.path.exists(flag))
@@ -1052,6 +1055,75 @@ class Door(PeerCase):
         self.assertIn(" enter --holder ", self.door("make check", cwd=self.work))
         self.ok("link", "sofia", "off")
         self.assertIn(" enter --holder ", self.door("make check"))
+
+
+ODD = "od d 'q' \"r\" $HOME x"
+ODD_IN_GIT = ODD.replace('"', "")
+
+
+class OddRoot:
+    def odd_dir(self, parent):
+        d = os.path.join(parent, ODD)
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def peer_parent(self):
+        d = self.odd_dir(helpers.TMPROOT)
+        self.addCleanup(shutil.rmtree, d, True)
+        return d
+
+    def peer_build(self):
+        link = os.path.join(self.odd_dir(self.work), "cpu guard")
+        if not os.path.islink(link):
+            os.symlink(helpers.CLI, link)
+        return {"cli": link}
+
+    def repo_path(self):
+        return os.path.join(self.odd_dir(self.work), "repo")
+
+
+class OddPaths(OddRoot, PeerCase):
+    def repo_files(self):
+        recipe = "check:\n\t@echo hello from \"$$(pwd)\"\n\t@mkdir -p out && echo report > out/report.txt && echo spaced > 'out/my report.log' && echo noise > out/other.txt\n"
+        return {ODD_IN_GIT + "/Makefile": recipe}
+
+    def test_send_run_return_and_cleanup_survive_a_space_a_quote_and_a_dollar_on_both_sides(self):
+        sub = os.path.join(self.repo, ODD_IN_GIT)
+        self.hog()
+        r = self.cli("run", "--cores", "1", "--lane", "my lane " + ODD, "--return", "out/report.txt", "--return", "out/*.log", "--", "make", "check", cwd=sub)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(ran_under(r.stdout, self.rhome), r.stdout)
+        for name, text in (("report.txt", "report\n"), ("my report.log", "spaced\n")):
+            with open(os.path.join(sub, "out", name)) as f:
+                self.assertEqual(f.read(), text)
+        self.assertEqual(sorted(os.listdir(os.path.join(sub, "out"))), ["my report.log", "report.txt"])
+        self.assertEqual(glob.glob(os.path.join(glob.escape(self.rhome), "Downloads", "* temp", "*")), [])
+        self.assertEqual(self.status()["cleanup_pending"], 0)
+        self.assertNotIn("ERROR", self.log_text())
+
+
+class OddCleanup(OddRoot, StreamCase):
+    def test_cleanup_trashes_exactly_the_folder_it_was_given(self):
+        downloads = os.path.join(self.rhome, "Downloads")
+        lane = "a " + ODD_IN_GIT + " temp"
+        name = "t-1 'q' $HOME-mbp"
+        target = os.path.join(downloads, lane, name)
+        decoys = [os.path.join(downloads, lane, "t-1"), os.path.join(downloads, "a", "keep"), os.path.join(downloads, "od", "keep")]
+        for d in [target] + decoys:
+            os.makedirs(d)
+        peer = {"trash": os.path.join(self.rhome, "fakebin", "trash")}
+        self.assertTrue(cg.cleanup.trash_folder("fakehost", peer, "Downloads/%s/%s" % (lane, name)))
+        self.assertFalse(os.path.exists(target))
+        self.assertEqual([os.path.isdir(d) for d in decoys], [True, True, True])
+        self.assertEqual(len(os.listdir(os.path.join(self.rhome, ".Trash"))), 1)
+
+
+class OddPathsInterrupt(OddRoot, Interrupt):
+    pass
+
+
+class OddPathsLost(OddRoot, LostWhileRunning):
+    pass
 
 
 if __name__ == "__main__":

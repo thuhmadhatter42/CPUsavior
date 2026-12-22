@@ -51,10 +51,13 @@ class SampleJob(GuardCase):
             entry = {"pids": [os.getpid()]}
             a = cg.usage.sample_job(entry, cg.proctable.table())
             self.assertIsNone(a["cores_now"])
-            time.sleep(0.6)
+            before = helpers.cpu_seconds(p.pid)
+            self.wait_until(lambda: helpers.cpu_seconds(p.pid) - before >= 0.6, timeout=25)
             b = cg.usage.sample_job(entry, cg.proctable.table(), prev=a)
+            used_s = (b["cpu_ns"] - a["cpu_ns"]) / 1e9
             self.assertGreater(b["mem_now"], 0)
-            self.assertGreater(b["cores_now"], 0.5)
+            self.assertGreater(used_s, 0.5)
+            self.assertEqual(b["cores_now"], round(used_s / (b["t"] - a["t"]), 2))
             self.assertLess(b["cores_now"], 8)
         finally:
             p.kill()

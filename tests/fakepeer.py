@@ -147,7 +147,7 @@ class PeerCase(helpers.GuardCase):
         self.env.update(extra)
         self.env["CPU_GUARD_OFFLOAD_AFTER"] = "0"
         self.env["CPU_GUARD_CLEANUP_GRACE"] = "0"
-        self.repo = os.path.join(self.work, "repo")
+        self.repo = self.repo_path()
         make_repo(self.repo, self.repo_files())
         self.ok("link", "add", "sofia", "--host", "fakehost")
         self.ok("pool", "set", "1")
@@ -158,6 +158,9 @@ class PeerCase(helpers.GuardCase):
 
     def peer_build(self):
         return {}
+
+    def repo_path(self):
+        return os.path.join(self.work, "repo")
 
     def tearDown(self):
         import shutil

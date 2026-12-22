@@ -227,7 +227,7 @@ class Command(GuardCase):
             self.assertEqual(r.returncode, 0)
             self.assertIn(why, json.loads(r.stdout)["error"])
             self.assertTrue(os.path.exists(os.path.join(self.home, name)))
-            os.rename(os.path.join(self.home, name), os.path.join(self.work, name + ".bad"))
+            shutil.move(os.path.join(self.home, name), os.path.join(self.work, name + ".bad"))
         r = self.cli("procs", "--json", env=dict(env, CPU_GUARD_FAKE_LSOF=os.path.join(self.work, "no-lsof.txt")))
         self.assertIn("no-lsof.txt", json.loads(r.stdout)["error"])
 

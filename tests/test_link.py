@@ -1,6 +1,7 @@
 import itertools
 import json
 import os
+import shlex
 import shutil
 import tempfile
 import unittest
@@ -92,7 +93,7 @@ class Qualify(unittest.TestCase):
             self.assertEqual(self.reason(["/bin/sh", "-c", text]), "the command is not a simple one", text)
 
     def test_a_path_outside_the_repo_stays_here(self):
-        for text in ("make check OUT=/Users/someone/x", "cd ~/dev && make check", "make check LOG=~/log", "cd %s/sub && make check" % self.repo):
+        for text in ("make check OUT=/Users/someone/x", "cd ~/dev && make check", "make check LOG=~/log", "cd %s && make check" % shlex.quote(os.path.join(self.repo, "sub"))):
             self.assertIn("a path Sofia does not have", self.reason(["/bin/sh", "-c", text]), text)
 
     def test_a_directory_that_is_not_a_git_work_tree_stays_here(self):

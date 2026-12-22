@@ -322,7 +322,7 @@ class FailOpen(GuardCase):
             aside = [n for n in os.listdir(self.home) if n.startswith("config.json.corrupt-")]
             self.assertTrue(aside, cfg)
             for n in aside:
-                os.rename(os.path.join(self.home, n), os.path.join(self.work, n + str(time.time())))
+                shutil.move(os.path.join(self.home, n), os.path.join(self.work, n + str(time.time())))
         with open(os.path.join(self.home, "config.json"), "w") as f:
             json.dump({"lanes": {"X": {"cores": 2}}}, f)
         self.assertEqual(self.status()["lanes"][0], {"name": "X", "cores": 2, "priority": "normal", "door": "open", "running": 0, "waiting": 0, "offload": "tests", "sofia": "auto"})
@@ -337,7 +337,7 @@ class FailOpen(GuardCase):
             self.assertEqual((s["running"], s["cores_in_use"]), ([], 0), e)
             self.assertIn(why, self.log_text())
             for n in [n for n in os.listdir(self.home) if n.startswith("state.json.corrupt-")]:
-                os.rename(os.path.join(self.home, n), os.path.join(self.work, n + str(time.time())))
+                shutil.move(os.path.join(self.home, n), os.path.join(self.work, n + str(time.time())))
         for bad in ("0", "1", "-1", "x"):
             r = self.cli("enter", "--lane", "L", "--holder", bad)
             self.assertEqual(r.returncode, 2, bad)
