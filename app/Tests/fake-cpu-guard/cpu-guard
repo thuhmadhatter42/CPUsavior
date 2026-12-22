@@ -136,7 +136,7 @@ def main(argv):
         return 0
     if argv[:2] == ["link", "check"] and len(argv) == 3:
         record(argv)
-        print("%s: reachable, guard 0.2.0" % argv[2])
+        print("%s: reachable, guard 0.1.10" % argv[2])
         return 0
     if argv[:2] == ["link", "add"] and len(argv) == 5 and argv[3] == "--host":
         record(argv)

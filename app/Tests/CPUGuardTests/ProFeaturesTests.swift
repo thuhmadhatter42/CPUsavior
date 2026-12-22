@@ -534,7 +534,7 @@ final class ProFeaturesTests: DecodingTestCase {
             try await self.until { model.pendingMem.isEmpty && model.memGB(named: "Jtools") == nil }
             model.linkCheck("sofia")
             try await self.until { model.linkNote != nil }
-            XCTAssertEqual(model.linkNote, "sofia: reachable, guard 0.2.0")
+            XCTAssertEqual(model.linkNote, "sofia: reachable, guard 0.1.10")
             let calls = try String(contentsOf: dir.appendingPathComponent("calls.log"), encoding: .utf8).split(separator: "\n").map(String.init)
             XCTAssertEqual(Set(calls), ["lane set Jtools --mem 12", "lane set Jtools --sofia no", "pool set-backfill easy", "link sofia off",
                                         "link set-default off", "link set-cap 60", "meter set --renice off --cores 0.8 --after 60",

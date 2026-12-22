@@ -204,7 +204,7 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | errors | errors.py | `GuardError`, `Corrupt`, `Interrupted` | the three ways the guard stops |
 | paths | home.py | `guard_home`, `path_of`, `set_entry`, `entry_path`, `version`, `locate` | the data folder; where the entry is and which package it loaded |
 | log | log.py | `get_log`, `info`, `error`, `failing`, `log_paths` | the house log (houselog beside the package), or stderr with the cause; a failure that repeats is one line per 5 min |
-| files | store.py | `locked`, `atomic_write`, `default_config`, `default_state`, `_check_config`, `_check_state`, `load_config`, `load_state`, `after_unlock` | lock (slow work is put off until it is free), atomic write, check, self-heal; every 0.2.0 field is checked when present and defaulted when absent |
+| files | store.py | `locked`, `atomic_write`, `default_config`, `default_state`, `_check_config`, `_check_state`, `load_config`, `load_state`, `after_unlock` | lock (slow work is put off until it is free), atomic write, check, self-heal; every 0.1.10 field is checked when present and defaulted when absent |
 | machine | machine.py | `sysctl_int`, `logical_cpus`, `ram_gb`, `cpu_ticks`, `cpu_reading`, `cpu_busy`, `memory_reading`, `mem_avail_gb`, `vm_pages`, `load_avg`, `host_name` | the one CPU reading (host_statistics, 0.25 s window), the one pressure reading, the one available-RAM reading (host_statistics64: free + inactive + purgeable pages), the one libSystem handle |
 | knobs | knobs.py | `pool_size`, `auto_pool`, `busy_limit`, `memory_holds`, `gate_memory`, `start_fraction`, `ceiling_factor`, `mem_reserve_gb`, `backfill_mode` | pool, reserve, load gate, memory gate, start fraction, ceiling, RAM kept for J, backfill mode: the settings admission reads |
 | lanes | lanes.py | `lane_cfg`, `ensure_lane`, `lane_need`, `lane_option`, `derive_lane`, `resolve_lane`, `clean_label` | a lane's settings and optional fields; the lane of a folder; a job's size from its lane |
@@ -323,7 +323,7 @@ once every 5 minutes): custom rules are off, the built-in list still gates (the 
 it cannot read). The CLI treats a `rules` that is not a list as a corrupt file (below); a malformed entry
 is skipped by `rule ls` and never answers for `rule add`.
 
-- `status --json` is frozen in `docs/status-schema.json` (sample: `docs/status-sample.json`). The 0.2.0 fields (RAM, backfill, keepers,
+- `status --json` is frozen in `docs/status-schema.json` (sample: `docs/status-sample.json`). The 0.1.10 fields (RAM, backfill, keepers,
   linked Macs, renice) are in the same schema marked `x-pending` (optional, not sent yet; the lane that sends one deletes its marker);
   their sample is `docs/status-sample-next.json`. `procs --json` schema 2 is `docs/procs-schema.json` (pending fields marked the same way,
   sample `docs/procs-sample-2.json`). The app builds against these files.
@@ -499,7 +499,7 @@ The app's own tests: `cd app && swift test` (or `app/build-app.sh --test`); they
 Python 3.9+, stdlib only. Version: `VERSION`; tag `cpu-guard-<version>`.
 
 
-## RAM per job, backfill, the stalled head, the wrapper (0.2.0, lane A)
+## RAM per job, backfill, the stalled head, the wrapper (0.1.10, lane A)
 
 - **RAM** is charged at the door like cores. A job's need, first that applies: `--mem GB` (asked), `lane set L --mem GB` (lane), what past runs of
   the lane and kind peaked at (learned: p90 of `mem_peak` x 1.2, three finished runs), 2 GB a core (default). Capped at total minus the reserve.
