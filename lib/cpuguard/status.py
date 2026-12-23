@@ -2,12 +2,13 @@ import datetime
 import os
 import time
 
-from cpuguard import admission, cap, cleanup, history, home, knobs, lanes, log, machine, meter, peers, savior, say, slots, store, tally, usage
+from cpuguard import admission, cap, cleanup, disk, history, home, knobs, lanes, log, machine, meter, peers, savior, say, slots, store, tally, usage
 
 
 def inputs():
     cpu = machine.cpu_reading()
     memory = machine.memory_reading()
+    waiting = admission.read_disk()
     with store.locked():
         config = store.load_config()
         state = store.load_state()
@@ -15,10 +16,9 @@ def inputs():
         now = time.time()
         rows = history.load()
         usage.measure(state, now)
-        v = admission.view(config, state, {"cpu": cpu, "level": memory["level"], "avail_gb": machine.mem_avail_gb(), "history": rows}, now)
+        v = admission.view(config, state, {"cpu": cpu, "level": memory["level"], "avail_gb": machine.mem_avail_gb(), "disk_waiting": waiting, "history": rows}, now)
         idle = v.idle
-        state["cpu_idle"] = {"idle": round(idle, 2), "at": now}
-        state["mem_avail"] = {"gb": round(v.mem_avail_gb, 3), "at": now}
+        admission.keep_readings(state, v, now)
         store.atomic_write(home.path_of("state.json"), state)
     pool = knobs.pool_size(config)
     return {"cpu": cpu, "memory": memory, "config": config, "state": state, "now": now, "idle": idle, "pool": pool, "view": v, "history": rows,
@@ -124,6 +124,13 @@ def ram_part(ctx):
             "backfill_delay": None if not delay else {"head": delay["head"], "seconds": round(max(0.0, ctx["now"] - delay["since"]), 1)}}
 
 
+def disk_part(ctx):
+    rec = ctx["state"]["disk"]
+    by = disk.let_by(rec)
+    return {"disk_waiting": rec["n"], "disk_normal": rec["normal"], "disk_limit": rec["limit"] if rec["n"] is not None else None,
+            "disk_holding": rec["holding"], "disk_let_in_by": None if by is None else iso_at(by)}
+
+
 def lanes_part(ctx):
     config, state = ctx["config"], ctx["state"]
     names = []
@@ -185,7 +192,7 @@ def meter_part(ctx):
     return {"renice": cfg["mode"], "reniced_today": meter.today_count(meter.meter_of(ctx["state"]), ctx["now"])}
 
 
-STATUS_PARTS = [machine_part, pool_part, ram_part, lanes_part, keeper_part, running_part, queue_part, peers_part, meter_part]
+STATUS_PARTS = [machine_part, pool_part, ram_part, disk_part, lanes_part, keeper_part, running_part, queue_part, peers_part, meter_part]
 
 
 def snapshot():
@@ -213,6 +220,16 @@ def _age(iso):
         return "?"
 
 
+def disk_line(s):
+    if s["disk_waiting"] is None:
+        return "disk: programs waiting on disk could not be read, no hold"
+    normal = "normal not learned yet" if s["disk_normal"] is None else "normal %g" % s["disk_normal"]
+    held = "not holding"
+    if s["disk_holding"]:
+        held = "holding, lets one job in at %s at the latest" % datetime.datetime.fromisoformat(s["disk_let_in_by"]).strftime("%H:%M")
+    return "disk: %d programs waiting on disk · %s · waits above %g · %s" % (s["disk_waiting"], normal, s["disk_limit"], held)
+
+
 def render(s):
     out = []
     out.append("CPU Savior %s · %s" % (s["version"], s["host"]))
@@ -226,6 +243,7 @@ def render(s):
     out.append("CPU %.0f%% user, %.0f%% system, %.0f%% idle · load %s · load gate %s" % (
         c["user"], c["system"], c["idle"], " ".join("%.1f" % x for x in s["load"]), gate))
     out.append("memory pressure %s (level %d) · memory gate %s" % (s["memory"]["pressure"], s["memory"]["level"], memory_gate))
+    out.append(disk_line(s))
     out.append("")
     out.append("Lanes")
     if not s["lanes"]:

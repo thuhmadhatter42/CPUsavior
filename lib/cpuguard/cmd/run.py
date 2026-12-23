@@ -16,6 +16,7 @@ def add(subparsers):
     jobargs.add_identity(r)
     jobargs.add_size(r)
     jobargs.add_sofia(r)
+    jobargs.add_marks(r)
     r.add_argument("--return", dest="returns", action="append", default=[], metavar="PATH", help="With --sofia: a file or glob in the repo to copy back from Sofia (repeatable)")
 
 
@@ -32,7 +33,7 @@ def assess_job(args, argv):
         return None
     qualify.check_returns(args.returns)
     try:
-        return offload.assess(store.load_config(), lanes.resolve_lane(args.lane), argv, os.getcwd(), jobargs.sofia_flag(args), args.returns)
+        return offload.assess(store.load_config(), lanes.resolve_lane(args.lane), argv, os.getcwd(), jobargs.sofia_flag(args), args.returns, jobargs.marks(args))
     except Exception as e:
         log.error("run: Sofia check failed, staying local: %s: %s" % (type(e).__name__, e))
         return None
@@ -43,7 +44,7 @@ def acquire_slot(args, argv, assessment, kept=None):
         return None
     slots.install_signal_raiser()
     try:
-        return slots.acquire(lanes.resolve_lane(args.lane), args.who or "", args.label or " ".join(argv), os.getpid(), args.cores, args.resume_ticket, args.mem, args.kind, assessment, kept)
+        return slots.acquire(lanes.resolve_lane(args.lane), args.who or "", args.label or " ".join(argv), os.getpid(), args.cores, args.resume_ticket, args.mem, args.kind, assessment, kept, jobargs.marks(args))
     except errors.Interrupted:
         raise
     except BaseException as e:
@@ -163,6 +164,7 @@ def run(args, tail):
         say.tell("cpu-guard run: nothing to run. Usage: cpu-guard run [--lane L] -- CMD ...\n")
         return 2
     if os.environ.get("CPU_GUARD_HELD") == "1" and os.environ.get("CPU_GUARD_JOBSERVER"):
+        jobargs.unheld_marks(args, "run")
         return execute_nested(args, tail, jobserver.parse_auth(os.environ["CPU_GUARD_JOBSERVER"]))
     linked = remote.LINK_MARK in os.environ
     try:

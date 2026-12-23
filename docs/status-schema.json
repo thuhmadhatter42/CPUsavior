@@ -526,9 +526,11 @@
               "load",
               "memory",
               "ready",
-              "ram"
+              "ram",
+              "disk",
+              "disk job"
             ],
-            "description": "lane busy is never sent since 0.1.9 (no one-job-per-lane rule); kept so older readers still validate. cores = the head's cores do not fit cores_free, or would book past the ceiling. ready = nothing holds it and nothing ahead of it is blocked; it goes in at its next check (at most a poll, 2 s). A job behind a blocked head shows the head's reason. load = the load gate is on, a job is running and CPU busy is at or over load_limit; the head of the line waits for it to drop or the running jobs to finish. With the gate off (default) load never appears. memory = the memory gate is on, a job is running and memory pressure (memory.pressure) is at or over memory_limit; the head of the line waits for it to drop or the running jobs to finish. With memory_limit off memory never appears. Added 0.1.9. ram = the head's memory need does not fit mem_free_gb (0.1.10, lane A); the old readers that do not know it are told in the release notes."
+            "description": "lane busy is never sent since 0.1.9 (no one-job-per-lane rule); kept so older readers still validate. cores = the head's cores do not fit cores_free, or would book past the ceiling. ready = nothing holds it and nothing ahead of it is blocked; it goes in at its next check (at most a poll, 2 s). A job behind a blocked head shows the head's reason. load = the load gate is on, a job is running and CPU busy is at or over load_limit; the head of the line waits for it to drop or the running jobs to finish. With the gate off (default) load never appears. memory = the memory gate is on, a job is running and memory pressure (memory.pressure) is at or over memory_limit; the head of the line waits for it to drop or the running jobs to finish. With memory_limit off memory never appears. Added 0.1.9. ram = the head's memory need does not fit mem_free_gb (0.1.10, lane A); the old readers that do not know it are told in the release notes. disk = the disk hold is on; disk job = a --disk job waits for another disk or --first job, and the line passes it. Added 0.1.18."
           },
           "since": {
             "type": "string"
@@ -576,6 +578,11 @@
       "minimum": 0,
       "description": "Keepers found dead by the reap audit today. Lane B. Frozen by lane 0 of 0.1.10; sent once its lane merges."
     },
+    "disk_waiting": {"type": ["integer", "null"], "minimum": 0, "description": "Processes waiting on disk now (ps state U). null = could not be read, and then nothing is held. Added 0.1.18."},
+    "disk_normal": {"type": ["number", "null"], "minimum": 0, "description": "This Mac's own normal: the median over 7 days of each clock hour's 25th percentile of samples taken while not holding. null until 6 hours are counted. Added 0.1.18."},
+    "disk_limit": {"type": ["number", "null"], "minimum": 0, "description": "New jobs wait while more programs than this wait on disk: max(3 x normal, normal + 24), or 2 x logical CPUs until a normal is learned. Added 0.1.18."},
+    "disk_holding": {"type": "boolean", "description": "The disk hold is on. A linked Mac that says true takes no job beside its running ones; one that does not send it holds nothing. Added 0.1.18."},
+    "disk_let_in_by": {"type": ["string", "null"], "description": "While holding: when one job is let in at the latest. Added 0.1.18."},
     "backfill": {
       "type": "string",
       "enum": [

@@ -2,7 +2,7 @@ import collections
 import math
 import time
 
-from cpuguard import errors, history, knobs, lanes, log, machine, say, store, sweep, usage
+from cpuguard import disk, errors, history, knobs, lanes, log, machine, say, store, sweep, usage
 
 
 RAMP_S = 30
@@ -10,6 +10,8 @@ IDLE_TAU_S = 6.0
 HEAD_GRACE_S = 10.0
 STRIKE_RUNS = 10
 BACKFILL_WHY = ("ceiling", "cores", "ram")
+PASSED = ("door closed", "disk job")
+MARKS = ("disk", "first")
 
 
 Mem = collections.namedtuple("Mem", "free learned cap")
@@ -34,7 +36,16 @@ def read_or_unknown(name, read, unknown):
 def read_machine(config):
     return (read_or_unknown("cpu", machine.cpu_reading, UNKNOWN_CPU),
             read_or_unknown("memory level", lambda: knobs.gate_memory(config), None),
-            read_or_unknown("available memory", machine.mem_avail_gb, None))
+            read_or_unknown("available memory", machine.mem_avail_gb, None),
+            read_disk())
+
+
+def read_disk():
+    return read_or_unknown("disk wait", disk.waiting, None)
+
+
+def marks(entry):
+    return dict((m, True) for m in MARKS if entry.get(m))
 
 
 class View(collections.namedtuple("View", "pool booked ceiling cores_free idle running busy level mem_free_gb mem_avail_gb mem_reserve_gb mem_total_gb learned outside")):
@@ -110,6 +121,7 @@ def smooth_mem(state, avail, now):
 def view(config, state, readings, now):
     pool = knobs.pool_size(config)
     idle = smooth_idle(state, readings["cpu"], now)
+    state["disk"] = disk.judge(state.get("disk"), readings.get("disk_waiting"), now, machine.logical_cpus())
     avail = readings.get("avail_gb")
     free = avail_now = reserve = total = None
     learned = {}
@@ -124,6 +136,13 @@ def view(config, state, readings, now):
     return View(pool=pool, booked=booked(state), ceiling=ceiling(config, pool), cores_free=free_cores(config, state, idle, now), idle=idle,
                 running=len(local_running(state)), busy=machine.cpu_busy(readings["cpu"]), level=readings["level"], mem_free_gb=free,
                 mem_avail_gb=avail_now, mem_reserve_gb=reserve, mem_total_gb=total, learned=learned, outside=outside_cores(state, idle))
+
+
+def keep_readings(state, v, now):
+    state["cpu_idle"] = {"idle": round(v.idle, 2), "at": now}
+    if v.mem_avail_gb is not None:
+        state["mem_avail"] = {"gb": round(v.mem_avail_gb, 3), "at": now}
+    disk.tell(state["disk"], now)
 
 
 def outside_cores(state, idle):
@@ -195,7 +214,7 @@ def head_stalled(ready, now):
 def candidates_after(config, state, head):
     order = service_order(config, state["queue"])
     later = order[[e["ticket"] for e in order].index(head["ticket"]) + 1:]
-    return [e for e in later if lanes.lane_cfg(config, e["lane"])["door"] != "closed"]
+    return [e for e in later if not turned_away(config, state, e)]
 
 
 def first_fit_after(config, state, v, head):
@@ -226,6 +245,9 @@ def settle(state, decision, now):
             state["backfill_delay"] = None
         if (state.get("head_ready") or {}).get("ticket") == decision.admit:
             state["head_ready"] = None
+        note = disk.let_in(state.get("disk"), now, decision.admit, entry["lane"])
+        if note:
+            change["notes"].append(note)
     state["backfill_strikes"] = strikes
     return change["notes"]
 
@@ -259,6 +281,7 @@ def fits_beside(config, state, v, head, sh, extra):
         gb = mem_need(config, extra, cores, v.mem)[0]
         mem_free -= gb
     run = {"ticket": extra["ticket"], "lane": extra["lane"], "cores": cores, "pids": [1], "seq": extra["seq"], "since_ts": 0.0, "mem_need": gb}
+    run.update(marks(extra))
     return blocked_by(config, dict(state, running=sh.running + [run]), head, v.pool, None, None, sh.free - cores, v.mem_with(mem_free)) is None
 
 
@@ -279,6 +302,8 @@ def overran(state, now):
 def backfill_pick(config, state, v, head, rows, now):
     struck = overran(state, now)
     delay = state.get("backfill_delay")
+    if disk.holding(state):
+        return None, delay, struck
     if delay and delay["head"] == head["ticket"]:
         return None, delay, struck
     if holds_head(config, state, v, head):
@@ -306,7 +331,7 @@ def head_eta(config, state, v, head, rows, now):
 
 def beside_notes(config, state, v, head, rows, now):
     notes = {}
-    if head is None or knobs.backfill_mode(config) == "off":
+    if head is None or knobs.backfill_mode(config) == "off" or disk.holding(state):
         return notes
     pick = backfill_pick(config, state, v, head, rows, now)[0]
     for c in candidates_after(config, state, head):
@@ -320,8 +345,8 @@ def preview(lane, kind=None):
     state = store.load_state(heal=False)
     sweep.reap(state, quiet=True)
     now = time.time()
-    cpu, level, avail = read_machine(config)
-    readings = {"cpu": cpu, "level": level, "now": now, "tick": 0.0, "avail_gb": avail, "history": history.load()}
+    cpu, level, avail, waiting = read_machine(config)
+    readings = {"cpu": cpu, "level": level, "now": now, "tick": 0.0, "avail_gb": avail, "disk_waiting": waiting, "history": history.load()}
     v = view(config, state, readings, now)
     probe = {"ticket": "~new", "seq": 10 ** 12, "lane": lane, "kind": kind}
     place = line_place(config, state, probe, v.pool, v.busy, v.level, v.cores_free, v.mem, v.outside)
@@ -338,7 +363,7 @@ def need(config, entry, pool):
 
 
 def service_order(config, queue):
-    return sorted(queue, key=lambda e: (lanes.PRIO_RANK[lanes.lane_cfg(config, e["lane"])["priority"]], e["seq"]))
+    return sorted(queue, key=lambda e: (not e.get("first"), lanes.PRIO_RANK[lanes.lane_cfg(config, e["lane"])["priority"]], e["seq"]))
 
 
 def smooth_idle(state, reading, now):
@@ -388,11 +413,27 @@ def paced(state, now, tick):
     return 0 <= now - state.get("last_admit_ts", 0) < tick
 
 
-def blocked_by(config, state, entry, pool, busy=None, level=None, free=None, mem=None):
+def disk_blocker(state):
+    running = local_running(state)
+    return next((r for mark in ("first", "disk") for r in running if r.get(mark)), None)
+
+
+def turned_away(config, state, entry):
     if lanes.lane_cfg(config, entry["lane"])["door"] == "closed":
         return "door closed"
+    if entry.get("disk") and disk_blocker(state):
+        return "disk job"
+    return None
+
+
+def blocked_by(config, state, entry, pool, busy=None, level=None, free=None, mem=None):
+    away = turned_away(config, state, entry)
+    if away:
+        return away
     if not local_running(state):
         return None
+    if disk.shut(state):
+        return "disk"
     cores = need(config, entry, pool)
     if booked(state) + cores > ceiling(config, pool):
         return "ceiling"
@@ -411,7 +452,7 @@ def blocked_by(config, state, entry, pool, busy=None, level=None, free=None, mem
 def line_head(config, state, pool, busy=None, level=None, free=None, mem=None):
     for pos, e in enumerate(service_order(config, state["queue"]), 1):
         why = blocked_by(config, state, e, pool, busy, level, free, mem)
-        if why != "door closed":
+        if why not in PASSED:
             return e, why, pos
     return None, None, None
 
@@ -423,10 +464,11 @@ def wait_reasons(config, state, pool, busy=None, level=None, free=None, mem=None
         cores = need(config, e, pool)
         own = blocked_by(config, state, e, pool, busy, level, free, mem)
         from_outside = None
-        if own == "door closed" or e is head:
+        if own in PASSED or e is head:
             behind = None
             gb = None if mem is None else mem_need(config, e, cores, mem)[0]
-            text = say.wait_text(own, cores, free, busy, knobs.busy_limit(config), level, knobs.start_fraction(config), gb, None if mem is None else mem.free)
+            text = say.wait_text(own, cores, free, busy, knobs.busy_limit(config), level, knobs.start_fraction(config), gb, None if mem is None else mem.free,
+                                 state.get("disk"), disk_blocker(state))
             if own == "cores" and outside is not None and outside >= max(1.0, cores * knobs.start_fraction(config) - free):
                 from_outside = outside
                 text += "; %s" % say.outside_text(outside)
@@ -445,7 +487,7 @@ def mem_needs(config, state, pool, mem):
 
 def line_place(config, state, entry, pool, busy=None, level=None, free=None, mem=None, outside=None):
     queue = [q for q in state["queue"] if q["ticket"] != entry["ticket"]] + [entry]
-    order = [e for e in service_order(config, queue) if e is entry or lanes.lane_cfg(config, e["lane"])["door"] != "closed"]
+    order = [e for e in service_order(config, queue) if e is entry or not turned_away(config, state, e)]
     ahead = order[:[i for i, e in enumerate(order) if e is entry][0]]
     reasons = wait_reasons(config, dict(state, queue=queue), pool, busy, level, free, mem, outside)
     wait = reasons[entry["ticket"]]
@@ -458,6 +500,6 @@ def peer_blocked_by(peer, cores):
     gate = peer["gate"]
     config = {"lanes": {}, "start_fraction": gate["start_fraction"], "ceiling_factor": gate["ceiling_factor"],
               "load_gate": gate["load_limit"], "memory_gate": gate["memory_limit"]}
-    state = {"running": [{"cores": peer["cores_in_use"]}] if peer["running"] else []}
+    state = {"running": [{"cores": peer["cores_in_use"]}] if peer["running"] else [], "disk": {"shut": gate.get("disk_holding", False)}}
     return blocked_by(config, state, {"lane": "-", "asked": cores}, peer["pool"],
                       100.0 * peer["cores_busy"] / peer["logical_cpus"], gate["memory_level"], peer["cores_free"])

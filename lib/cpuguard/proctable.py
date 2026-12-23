@@ -307,6 +307,13 @@ def ps_times(pids):
     return times
 
 
+def read_states():
+    out = subprocess.run([PS, "-axo", "state="], capture_output=True, text=True, timeout=2)
+    if out.returncode != 0 or not out.stdout.strip():
+        raise errors.GuardError("ps failed: %s" % out.stderr.strip()[:200])
+    return out.stdout.split()
+
+
 def parse_lsof(text):
     res, pid = {}, None
     for line in text.splitlines():

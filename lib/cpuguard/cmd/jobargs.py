@@ -1,6 +1,6 @@
 import argparse
 
-from cpuguard import lanes
+from cpuguard import admission, lanes, log
 from cpuguard.cmd import argtypes
 
 
@@ -19,6 +19,24 @@ def add_size(parser):
 
 def add_sofia(parser):
     parser.add_argument("--sofia", type=argtypes.sofia_mode, default=None, metavar="yes|no|auto", help="yes = may run on Sofia, no = stays here, auto = follow the lane, then the default (default: $CPU_GUARD_SOFIA, else auto)")
+
+
+FIRST_HELP = "Go first: ahead of all lanes; disk jobs wait; never to Sofia"
+DISK_HELP = "Fills or mounts disks: one at a time, not beside a --first job"
+
+
+def add_marks(parser):
+    parser.add_argument("--disk", action="store_true", help=DISK_HELP)
+    parser.add_argument("--first", action="store_true", help=FIRST_HELP)
+
+
+def marks(args):
+    return admission.marks(vars(args))
+
+
+def unheld_marks(args, command):
+    for mark in marks(args):
+        log.warn("%s: --%s does nothing here, this shell already holds a slot" % (command, mark))
 
 
 def sofia_flag(args):

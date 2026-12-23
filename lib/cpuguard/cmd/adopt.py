@@ -1,5 +1,5 @@
 from cpuguard import home, keeper, knobs, lanes, log, proctable, say, slots, store
-from cpuguard.cmd import argtypes
+from cpuguard.cmd import argtypes, jobargs
 
 
 NAME = "adopt"
@@ -11,6 +11,7 @@ def add(subparsers):
     ad.add_argument("pid", type=argtypes.holder_arg, metavar="PID", help="Process id of the running job")
     ad.add_argument("--lane", required=True, help="Lane it counts against")
     ad.add_argument("--label", help="What the job is")
+    ad.add_argument("--first", action="store_true", help=jobargs.FIRST_HELP)
 
 
 def run(args, tail):
@@ -32,10 +33,10 @@ def run(args, tail):
         need = lanes.lane_need(config, args.lane, pool)
         state["seq"] += 1
         ticket = "t-%d" % state["seq"]
-        adopted = slots.running_entry(ticket, state["seq"], args.lane, "", lanes.clean_label(args.label or "pid %d" % args.pid), need, [args.pid], 0.0, adopted=True)
+        adopted = slots.running_entry(ticket, state["seq"], args.lane, "", lanes.clean_label(args.label or "pid %d" % args.pid), need, [args.pid], 0.0, adopted=True, marks=jobargs.marks(args))
         state["running"].append(adopted)
         store.atomic_write(home.path_of("state.json"), state)
-        log.info("adopt %s lane=%s pid=%d cores=%d running=%d" % (ticket, args.lane, args.pid, need, len(state["running"])))
+        log.info("adopt %s lane=%s pid=%d cores=%d running=%d%s" % (ticket, args.lane, args.pid, need, len(state["running"]), " --first" if args.first else ""))
     keeper.launch(adopted)
     say.out("%s\n" % ticket)
     return 0

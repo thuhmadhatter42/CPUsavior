@@ -3,7 +3,7 @@ import errno
 import os
 import sys
 
-from cpuguard import log, machine
+from cpuguard import disk, log, machine
 
 
 AHEAD_NAMED = 5
@@ -18,7 +18,25 @@ def n_gb(gb):
     return "%g GB" % round(gb, 1)
 
 
-def wait_text(why, need, free, busy, limit, level, fraction, mem_need=None, mem_free=None):
+def disk_text(rec):
+    normal = "not learned yet" if rec["normal"] is None else "%g" % rec["normal"]
+    at = datetime.datetime.fromtimestamp(disk.let_by(rec)).strftime("%H:%M")
+    return "disk: %d programs waiting on disk, normal here %s, waits above %g, lets one job in at %s at the latest" % (rec["n"], normal, rec["limit"], at)
+
+
+def disk_job_text(other):
+    if other.get("first"):
+        why = "%s, goes first" % other["label"][:40] if other["label"] else "goes first"
+    else:
+        why = "also a disk job"
+    return "disk job: waits for %s %s (%s)" % (other["ticket"], other["lane"], why)
+
+
+def wait_text(why, need, free, busy, limit, level, fraction, mem_need=None, mem_free=None, held=None, other=None):
+    if why == "disk":
+        return disk_text(held)
+    if why == "disk job":
+        return disk_job_text(other)
     if why == "ceiling":
         return "ceiling reached, needs %s" % n_cores(need)
     if why == "cores":
@@ -64,6 +82,8 @@ def place_text(place, lead):
     if holds["why"] == "cores":
         if holds["outside"] is not None:
             text += "; %s" % outside_text(holds["outside"])
+    elif holds["why"] == "disk job":
+        text += "; %s" % holds["reason"]
     elif holds["why"] != "ready":
         text += "; %s: %s" % ("the line waits on %s" % behind if behind else "waiting", holds["reason"])
     return text

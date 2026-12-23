@@ -33,9 +33,11 @@ def enter_assessment(config, lane, flag):
     return stay(why if not go else "enter holds a shell: its commands run on this Mac", flag)
 
 
-def assess(config, lane, argv, cwd, flag, returns):
+def assess(config, lane, argv, cwd, flag, returns, marks=()):
     if not knobs.link_settings(config)["enabled"]:
         return stay("Sofia is switched off (link sofia off)", flag)
+    for mark in marks:
+        return stay("a --%s job stays on this Mac, where its disks and its line are" % mark, flag)
     links = enabled_links(config)
     if not links:
         return stay("no linked Mac", flag)

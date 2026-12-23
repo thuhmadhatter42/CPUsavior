@@ -235,6 +235,7 @@ class GuardCase(unittest.TestCase):
         self.env["CPU_GUARD_FAKE_CPU"] = "0,0,100"
         self.env["CPU_GUARD_FAKE_MEMORY"] = "1"
         self.env["CPU_GUARD_FAKE_MEM_AVAIL"] = "500"
+        self.env["CPU_GUARD_FAKE_DISK_WAIT"] = "0"
         self.env["PATH"] = py_bin_dir() + os.pathsep + self.env.get("PATH", "")
         self.env["HOME"] = os.environ.get("HOME", "")
         self.procs = []

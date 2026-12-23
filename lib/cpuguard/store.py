@@ -81,7 +81,7 @@ def default_config():
 
 
 def default_state():
-    return {"version": 1, "seq": 0, "running": [], "queue": [], "cpu_idle": None, "last_admit_ts": 0,
+    return {"version": 1, "seq": 0, "running": [], "queue": [], "cpu_idle": None, "last_admit_ts": 0, "disk": None,
             "mem_avail": None, "backfill_delay": None, "head_ready": None, "backfill_strikes": {}, "meter": {"streaks": {}, "reniced": []}}
 
 
@@ -136,6 +136,23 @@ def _is_fraction(v):
 def _is_window(v):
     return (isinstance(v, dict) and is_number(v.get("from")) and is_number(v.get("at")) and isinstance(v.get("high"), list) and bool(v["high"])
             and all(isinstance(p, list) and len(p) == 2 and is_number(p[0]) and _is_gb(p[1]) for p in v["high"]))
+
+
+def _is_hour(v):
+    return (isinstance(v, list) and len(v) == 3 and isinstance(v[0], int) and _list_of(_is_gb)(v[1]) and _list_of(_is_gb)(v[2]))
+
+
+def _is_past_hour(v):
+    return isinstance(v, list) and len(v) == 3 and isinstance(v[0], int) and all(_nullable(_is_gb)(x) for x in v[1:])
+
+
+_is_time = _nullable(is_number)
+_is_flag = lambda v: isinstance(v, bool)
+
+
+_is_disk = _object_of(**{"at": _is_time, "recent": _list_of(_is_gb), "n": _nullable(_is_gb), "normal": _nullable(_is_gb), "limit": _is_gb,
+                         "holding": _is_flag, "since": _is_time, "from": _is_time, "shut": _is_flag, "told": _is_time, "lasting": _is_flag,
+                         "sampled": _is_time, "hour": _nullable(_is_hour), "hours": _list_of(_is_past_hour)})
 
 
 MEM_SOURCES = ("asked", "lane", "learned", "default")
@@ -209,6 +226,7 @@ def is_pid(v):
 _ENTRY = {"ticket": str, "lane": str, "who": str, "label": str, "since": str, "seq": int}
 _FIELDS = {"running": dict(_ENTRY, cores=int, pids=list), "queue": dict(_ENTRY, holder=int, waiter=int)}
 _STATE_OPTIONAL = {
+    "disk": _nullable(_is_disk),
     "mem_avail": _nullable(_object_of(gb=_is_gb, at=is_number)),
     "backfill_delay": _nullable(_object_of(head=_is_text, since=is_number)),
     "head_ready": _nullable(_object_of(ticket=_is_text, since=is_number, told=lambda v: isinstance(v, bool))),
@@ -249,6 +267,8 @@ _ENTRY_OPTIONAL = {
         "rule": _one_of("a", "b"),
         "struck": lambda v: isinstance(v, bool),
         "delayed_s": _is_gb,
+        "disk": _is_flag,
+        "first": _is_flag,
     },
     "queue": {
         "offload": _is_text,
@@ -256,6 +276,8 @@ _ENTRY_OPTIONAL = {
         "mem_asked": _nullable(lambda v: is_number(v) and v > 0),
         "route": _one_of(*ROUTES),
         "returns": _list_of(_is_text),
+        "disk": _is_flag,
+        "first": _is_flag,
     },
 }
 

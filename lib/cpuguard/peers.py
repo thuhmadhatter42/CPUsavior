@@ -104,7 +104,8 @@ def parse(name, host, text):
             "ram_gb": status["mem_total_gb"], "ram_avail_gb": status["mem_avail_gb"], "disk_free_gb": round(disk_kb / float(1 << 20), 1),
             "rsync": s.get("rsync") or None, "perl": bool(s.get("perl")), "trash": s.get("trash") or None,
             "gate": {"start_fraction": status.get("start_fraction", knobs.START_FRACTION_DEFAULT), "ceiling_factor": status.get("ceiling_factor", knobs.CEILING_FACTOR_DEFAULT),
-                     "load_limit": status.get("load_limit"), "memory_limit": status.get("memory_limit", knobs.MEMORY_GATE_DEFAULT), "memory_level": status["memory"]["level"]},
+                     "load_limit": status.get("load_limit"), "memory_limit": status.get("memory_limit", knobs.MEMORY_GATE_DEFAULT), "memory_level": status["memory"]["level"],
+                     "disk_holding": bool(status.get("disk_holding", False))},
             "unusable": None}
     if status.get("app") is None:
         peer["unusable"] = "needs a newer CPU Savior on %s" % name

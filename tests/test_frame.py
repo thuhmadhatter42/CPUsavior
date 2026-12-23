@@ -187,7 +187,7 @@ class SchemaFreeze(GuardCase):
         self.assertAlmostEqual(sum(sample["classes"].values()), sample["logical_cpus"], places=6)
 
     def test_the_status_frame_lists_its_parts_and_each_part_returns_its_keys(self):
-        self.assertEqual([p.__name__ for p in cg.status.STATUS_PARTS], ["machine_part", "pool_part", "ram_part", "lanes_part", "keeper_part", "running_part", "queue_part", "peers_part", "meter_part"])
+        self.assertEqual([p.__name__ for p in cg.status.STATUS_PARTS], ["machine_part", "pool_part", "ram_part", "disk_part", "lanes_part", "keeper_part", "running_part", "queue_part", "peers_part", "meter_part"])
         s = self.status()
         for key in ("version", "host", "cpu", "memory", "pool", "ceiling", "lanes", "running", "queue"):
             self.assertIn(key, s)

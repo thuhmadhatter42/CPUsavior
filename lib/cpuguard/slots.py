@@ -9,9 +9,10 @@ from cpuguard import admission, claim, errors, history, home, keeper, knobs, lan
 reap = sweep.reap
 
 
-def running_entry(ticket, seq, lane, who, label, cores, pids, waited, adopted=False, asked=None, kind=None, mem=None, how=None, rule=None, est_end=None, delayed_s=0.0, peak_by_s=None):
+def running_entry(ticket, seq, lane, who, label, cores, pids, waited, adopted=False, asked=None, kind=None, mem=None, how=None, rule=None, est_end=None, delayed_s=0.0, peak_by_s=None, marks=None):
     run = {"ticket": ticket, "seq": seq, "lane": lane, "who": who or "", "label": label or "", "cores": cores, "pids": pids,
            "since": say.now_iso(), "since_ts": time.time(), "waited": waited, "adopted": adopted}
+    run.update(marks or {})
     if asked:
         run["asked"] = asked
     if kind:
@@ -30,7 +31,7 @@ def running_entry(ticket, seq, lane, who, label, cores, pids, waited, adopted=Fa
     return run
 
 
-def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, kind=None, assessment=None, kept=None):
+def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, kind=None, assessment=None, kept=None, marks=None):
     label = lanes.clean_label(label)
     if not resume and not savior.present():
         return None
@@ -55,7 +56,7 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                             raise errors.GuardError("resume: %s is not in the line under waiter %d" % (resume, me))
                         t0 = mine[0]["since_ts"]
                         lane, who, label, holder, asked = mine[0]["lane"], mine[0]["who"], mine[0]["label"], mine[0]["holder"], mine[0].get("asked")
-                        mem_asked, kind = mine[0].get("mem_asked"), mine[0].get("kind")
+                        mem_asked, kind, marks = mine[0].get("mem_asked"), mine[0].get("kind"), admission.marks(mine[0])
                         proof = claim.waiting(resume)
                         log.info("resumed %s lane=%s waiter=%d on the new code" % (resume, lane, me))
                     else:
@@ -74,11 +75,13 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                             entry["mem_asked"] = mem_asked
                         if kind:
                             entry["kind"] = kind
+                        entry.update(marks or {})
                         if assessment is not None:
                             entry.update(route=assessment["route"], offload=assessment["offload"], returns=assessment["returns"])
                         state["queue"].append(entry)
                         proof = claim.waiting(joining)
-                        log.info("queued %s lane=%s who=%s label=%r holder=%s asked=%s mem=%s kind=%s" % (joining, lane, who, label, holder, asked or "lane", mem_asked or "auto", kind or "-"))
+                        log.info("queued %s lane=%s who=%s label=%r holder=%s asked=%s mem=%s kind=%s%s" % (joining, lane, who, label, holder, asked or "lane", mem_asked or "auto", kind or "-",
+                                                                                                        "".join(" --" + m for m in marks or ())))
                     store.atomic_write(home.path_of("state.json"), state)
                     if not resume:
                         ticket = joining
@@ -106,12 +109,12 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                         stamp = now_stamp
                     proof = claim.waiting(ticket)
                 seen = now_stamp
-            reading, level, avail = admission.read_machine(config)
+            reading, level, avail, waiting = admission.read_machine(config)
             rows = history.load()
             mine_peers, offload_note = offload.candidates(config, assessment, time.time() - t0)
             if mine_peers:
                 mine_peers = offload.confirm(config, store.load_state(heal=False), ticket, assessment, mine_peers,
-                                             {"cpu": reading, "level": level, "now": time.time(), "avail_gb": avail, "history": rows})
+                                             {"cpu": reading, "level": level, "now": time.time(), "avail_gb": avail, "disk_waiting": waiting, "history": rows})
             try:
                 with store.locked():
                     config = store.load_config()
@@ -124,11 +127,9 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                         raise errors.GuardError("ticket %s vanished from the line" % ticket)
                     now = time.time()
                     usage.measure(state, now)
-                    decision = admission.decide(config, state, {"cpu": reading, "level": level, "now": now, "tick": poll, "avail_gb": avail, "history": rows}, ticket)
+                    decision = admission.decide(config, state, {"cpu": reading, "level": level, "now": now, "tick": poll, "avail_gb": avail, "disk_waiting": waiting, "history": rows}, ticket)
                     view = decision.view
-                    state["cpu_idle"] = {"idle": round(view.idle, 2), "at": now}
-                    if view.mem_avail_gb is not None:
-                        state["mem_avail"] = {"gb": round(view.mem_avail_gb, 3), "at": now}
+                    admission.keep_readings(state, view, now)
                     for note in admission.settle(state, decision, now):
                         log.info(note)
                     if decision.admit == ticket:
@@ -137,14 +138,15 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                         state["queue"] = [q for q in state["queue"] if q["ticket"] != ticket]
                         run = running_entry(ticket, mine[0]["seq"], lane, who, label, need, [holder], round(time.time() - t0, 2), asked=asked, kind=kind, mem=mem,
                                             how=decision.how, rule=decision.rule, est_end=decision.est_end, delayed_s=decision.delayed_s,
-                                            peak_by_s=history.learned_peak_s(rows).get(history.key_of(lane, kind)))
+                                            peak_by_s=history.learned_peak_s(rows).get(history.key_of(lane, kind)), marks=admission.marks(mine[0]))
                         state["running"].append(run)
                         state["last_admit_ts"] = now
                         store.atomic_write(home.path_of("state.json"), state)
                         claim.forget(ticket)
-                        log.info("admit %s lane=%s cores=%d mem=%.1fGB(%s) how=%s%s waited=%.1fs free=%.1f ramfree=%s idle=%.1f%% raw=%.1f%% booked=%.1f/%d running=%d" % (
+                        log.info("admit %s lane=%s cores=%d mem=%.1fGB(%s) how=%s%s waited=%.1fs free=%.1f ramfree=%s idle=%.1f%% raw=%.1f%% booked=%.1f/%d running=%d disk=%s/%g" % (
                             ticket, lane, need, mem[0], mem[1], decision.how, "/" + decision.rule if decision.rule else "", now - t0, view.cores_free, "?" if view.mem_free_gb is None else "%.1f" % view.mem_free_gb, view.idle, reading["idle"],
-                            admission.booked(state), admission.ceiling(config, view.pool), len(state["running"])))
+                            admission.booked(state), admission.ceiling(config, view.pool), len(state["running"]),
+                            "?" if state["disk"]["n"] is None else state["disk"]["n"], state["disk"]["limit"]))
                         granted = run
                         continue
                     routed = offload.route(config, state, ticket, mine_peers, now, decision.view)

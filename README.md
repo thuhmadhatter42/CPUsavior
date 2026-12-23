@@ -92,7 +92,7 @@ must not retry.
   thread on the Mac. On 2026-12-12 20:38 it read 176 with the CPU about 75% busy and 6 cores free, and the
   gate (limit 11) held a 4-core job for 15 minutes. A `load_limit` left in `config.json` is dropped on the
   next CLI read, logged (`config: retired load_limit=...`).
-  Each waiting job's `blocked_by` is one of `door closed`, `cores` (also sent for a reached ceiling), `ram`, `load`, `memory`, or `ready` (nothing holds it: it goes in at
+  Each waiting job's `blocked_by` is one of `door closed`, `disk job`, `disk`, `cores` (also sent for a reached ceiling), `ram`, `load`, `memory`, or `ready` (nothing holds it: it goes in at
   its next poll; `lane busy` is never sent since 0.1.9). A job behind a blocked head shows the head's reason. `reason` says it
   with numbers, the deciding fact first so a cut-off line keeps it: `1.6 free, needs 2 to start (4 cores)`,
   `ceiling reached, needs 4 cores`, `memory pressure warn`, `door closed`, `behind thekitchen (t-1096, #1)`.
@@ -149,6 +149,21 @@ must not retry.
   it timed out, the waiter failed open and ran ungated, out of line and over the pool. Setting changes apply to the next admission only.
   Why (2026-12-14 17:41): pool 8, two jobs booked 4 cores each while each used 0.8 of a core, the Mac 58% idle, and
   11 jobs waited 20-44 minutes on "lane busy".
+- **Disk hold** (0.1.18). Programs stuck waiting on disk use no CPU, so the free-core check cannot see a disk jam. Every poll counts the
+  processes whose `ps -axo state=` starts with `U` (`disk.waiting`), smoothed as the median of the last three readings taken at least 1.5 s apart
+  (one spike never holds; a job that arrives on the very first high reading still goes). While the count is over the limit no new job starts,
+  head or backfill (`blocked_by: "disk"`); it lets go below halfway between normal and limit. With nothing of ours running the head still goes.
+  **Normal** is this Mac's own: one figure per clock hour (25th percentile of its samples, at most one per 5 min, at least 3), the median of the
+  last 7 days, learned from 6 counted hours on. **Limit** = max(3 x normal, normal + 24); until learned, 2 x logical CPUs. Samples taken while
+  holding are set aside, so a jam cannot raise its own normal; only a hold 24 h unbroken is a lasting change, and then the set-aside hours
+  become the history. After 10 min of holding one job (the head, by the normal gates) is let in, then the 10 min start over; no backfill
+  while holding. A count that cannot be read holds nothing. A linked Mac that reports `disk_holding` takes nothing beside its running jobs.
+  Nothing is ever killed, paused or lowered.
+- **`--disk`** (`run`, `enter`): the job fills or mounts disks. One at a time, and never started beside a running `--first` job
+  (`blocked_by: "disk job"`). The line passes a held disk job as it passes a closed lane; it keeps its place.
+- **`--first`** (`run`, `enter`, `adopt`): ahead of every lane priority, still through the gates; while it runs, disk jobs wait. Several may
+  run together. A `--first` job does not wait for a disk job already running. Both flags live on the entry, so they end with it.
+  `--disk` and `--first` jobs never go to a linked Mac.
 - **Where you stand**: `enter` / `run` print `CPU Savior: you're #3 in line for 4 cores (2 jobs ahead: t-1096 thekitchen,
   t-1097 thekitchen); 1.6 free now. t-1098, lane Artemis. You're in line; don't retry.` again at once when the place changes, and at
   most every 30 s for a new blocker or an outside-the-line figure that appears or moves by a whole core, and `CPU Savior: you're in — t-1098, lane Artemis, 4 cores, waited 3m10s.` The door's deny
@@ -201,6 +216,10 @@ runs or waits here. A job already on its way there is not run there and is run h
 repo and app kit: `../lib/cpuguard`), registers itself and its `__version__` with `home.set_entry`, and calls `main.main`. Every module
 below is `lib/cpuguard/<file>`; modules call each other as `module.fn()`, never `from module import fn`, so a test patches one place.
 
+Signal path, disk: `admission.read_machine` -> `disk.waiting` (`proctable.read_states`) -> `admission.view` -> `disk.judge` (`state.disk`) ->
+`blocked_by` (`turned_away`, then the hold) -> `settle` (`disk.let_in`) -> `admission.keep_readings` (`disk.tell`); `say.disk_text` /
+`say.disk_job_text` -> the waiting line and status.
+
 Signal path: Bash call -> door `analyze` (tokenize -> `classify`, `shell_c_text` for `sh -c`) -> deny with `enter` (the door reads the
 line through `admission.preview`) -> `cmd/enter` or `cmd/run` -> `slots.acquire` (queue -> each poll: one `machine.cpu_reading`,
 `knobs.gate_memory` only when the memory gate is on -> under the lock `admission.decide` = `view` (`smooth_idle`, `free_cores`, `ceiling`,
@@ -234,10 +253,11 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | machine | machine.py | `sysctl_int`, `logical_cpus`, `ram_gb`, `cpu_ticks`, `cpu_reading`, `cpu_busy`, `memory_reading`, `mem_avail_gb`, `vm_pages`, `load_avg`, `host_name` | the one CPU reading (host_statistics, 0.25 s window), the one pressure reading, the one available-RAM reading (host_statistics64: free + inactive + purgeable pages), the one libSystem handle |
 | knobs | knobs.py | `pool_size`, `auto_pool`, `busy_limit`, `memory_holds`, `gate_memory`, `start_fraction`, `ceiling_factor`, `mem_reserve_gb`, `backfill_mode` | pool, reserve, load gate, memory gate, start fraction, ceiling, RAM kept for J, backfill mode: the settings admission reads |
 | lanes | lanes.py | `lane_cfg`, `ensure_lane`, `lane_need`, `lane_option`, `derive_lane`, `resolve_lane`, `clean_label` | a lane's settings and optional fields; the lane of a folder; a job's size from its lane |
-| admission | admission.py | `need`, `mem_need`, `mem_booked`, `charge`, `past_peak_use`, `headroom`, `view`, `View`, `decide`, `settle`, `preview`, `blocked_by`, `line_head`, `wait_reasons`, `mem_needs`, `line_place`, `shadow`, `fits_beside`, `holds_head`, `backfill_pick`, `beside_notes`, `head_eta`, `first_fit_after`, `smooth_idle`, `smooth_mem`, `free_cores`, `ceiling`, `booked`, `paced` | who goes in next (the head, a job passed over a stalled head, or a backfill that cannot delay the head), why the rest wait, where a job stands |
+| admission | admission.py | `need`, `mem_need`, `mem_booked`, `charge`, `past_peak_use`, `headroom`, `view`, `View`, `decide`, `settle`, `preview`, `blocked_by`, `line_head`, `wait_reasons`, `mem_needs`, `line_place`, `shadow`, `fits_beside`, `holds_head`, `backfill_pick`, `beside_notes`, `head_eta`, `first_fit_after`, `read_disk`, `marks`, `keep_readings`, `disk_blocker`, `turned_away`, `smooth_idle`, `smooth_mem`, `free_cores`, `ceiling`, `booked`, `paced` | who goes in next (the head, a job passed over a stalled head, or a backfill that cannot delay the head), why the rest wait, where a job stands |
+| disk | disk.py | `waiting`, `judge`, `tell`, `let_in`, `holding`, `shut`, `let_by` | programs waiting on disk, this Mac's normal and limit, whether new jobs are held |
 | history | history.py | `record`, `load`, `estimates`, `learned_mem`, `learned_peak_s`, `trim` | one line per finished job in `history.jsonl`; what a lane and kind usually take in time and RAM, and by when they peak |
 | words | say.py | `n_cores`, `n_gb`, `wait_text`, `place_text`, `admit_text`, `fmt_dur`, `now_iso`, `put`, `tell`, `out`, `Relay` | every sentence people read: the one message, durations, the one writer to stdout and stderr, a closed one cannot end the wait |
-| processes | proctable.py | `libproc`, `live_pids`, `all_pids`, `exe_path`, `procargs`, `exec_path`, `env_session`, `uid_of`, `table`, `rusage`, `default_holder`, `parse_ps`, `read_ps`, `read_cwds`, `read_uids`, `read_sessions`, `cpu_times`, `held_tree`, `is_agent_row`, `is_runtime_row` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers, uids, Claude session files and the session id a process inherited, exact CPU time per pid (`proc_pid_rusage`) |
+| processes | proctable.py | `libproc`, `live_pids`, `all_pids`, `exe_path`, `procargs`, `exec_path`, `env_session`, `uid_of`, `table`, `rusage`, `default_holder`, `parse_ps`, `read_states`, `read_ps`, `read_cwds`, `read_uids`, `read_sessions`, `cpu_times`, `held_tree`, `is_agent_row`, `is_runtime_row` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers, uids, Claude session files and the session id a process inherited, exact CPU time per pid (`proc_pid_rusage`) |
 | meter | meter.py | `read_rows`, `measure`, `classify`, `owners`, `tally`, `top_of`, `is_protected`, `tick`, `report`, `set_nice` | every process's CPU, named by who started it (in line, agent, Claude itself, J's apps, system, other); the one place that lowers a priority (nice 10, never a signal) |
 | use | usage.py | `job_cores_used`, `ps_cores`, `sample_job`, `sample_run`, `measure`, `mem_window`, `recent_peak`, `cpu_update` | the cores each running job really uses; its RAM footprint now and at peak |
 | reload | reload.py | `code_stamp`, `module_files`, `reexec`, `resume_argv`, `remember_argv` | a waiter moves onto newly installed code (entry, release pointer or any module file) with its ticket and place |
@@ -292,7 +312,8 @@ cpu-guard link add NAME --host H | rm NAME | ls | check NAME | refresh [NAME]   
 cpu-guard link sofia on|off                                       the global switch
 cpu-guard link set-default on|off                                 do eligible jobs go to Sofia unless told no (default on)
 cpu-guard link set-cap N                                          hard cap, 1-75 percent of her cores and RAM, her own work counted (default 75)
-cpu-guard adopt PID --lane L [--label T]                          count a running process against the pool
+cpu-guard adopt PID --lane L [--label T] [--first]                count a running process against the pool
+cpu-guard run|enter [--disk] [--first] ...                        --disk: fills or mounts disks, one at a time; --first: goes first
 cpu-guard procs [--json]                                          every process linked to the agent that started it
 cpu-guard meter tick [--json] [--dry-run]                         sample the Mac, name the users, lower hot agent processes
 cpu-guard meter set [--renice on|off] [--cores X] [--after S]     the renice knob (default on, 0.8 cores, 60 s)

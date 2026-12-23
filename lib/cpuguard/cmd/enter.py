@@ -14,6 +14,7 @@ def add(subparsers):
     e.add_argument("--holder", type=argtypes.holder_arg, help="Shell pid that owns the slot")
     jobargs.add_size(e)
     jobargs.add_sofia(e)
+    jobargs.add_marks(e)
 
 
 def enter_assessment(lane, args):
@@ -26,12 +27,13 @@ def enter_assessment(lane, args):
 
 def run(args, tail):
     if os.environ.get("CPU_GUARD_HELD") == "1":
+        jobargs.unheld_marks(args, "enter")
         return 0
     slots.install_signal_raiser()
     try:
         lane = lanes.resolve_lane(args.lane)
         holder = args.holder or (0 if args.resume_ticket else proctable.default_holder())
-        granted = slots.acquire(lane, args.who or "", args.label or "", holder, args.cores, args.resume_ticket, args.mem, args.kind, enter_assessment(lane, args))
+        granted = slots.acquire(lane, args.who or "", args.label or "", holder, args.cores, args.resume_ticket, args.mem, args.kind, enter_assessment(lane, args), marks=jobargs.marks(args))
         if granted is None:
             return 0
         exports = "export CPU_GUARD_TICKET=%s " % granted["ticket"] + " ".join("%s=%s" % (k, shlex.quote(v)) for k, v in slots.caps_env(granted["cores"], keeper.fifo_of(granted)))
