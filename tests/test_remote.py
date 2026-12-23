@@ -1163,6 +1163,11 @@ class OrphanedChild(StreamCase):
         self.assertTrue(self.alive(orphan))
         self.reap(orphan)
 
+    def test_the_first_program_on_the_connection_stays_until_the_output_is_done(self):
+        out = Recorder()
+        self.assertEqual(self.stream("for i in 1 2 3 4 5 6; do echo tick $i; sleep 0.5; done; exit 7", out), 7)
+        self.assertEqual(out.text().count(b"tick"), 6)
+
     def test_output_is_live_stdout_and_stderr_stay_apart_and_big_output_arrives_whole(self):
         out = Recorder()
         started = time.time()
