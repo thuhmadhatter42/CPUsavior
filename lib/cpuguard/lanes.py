@@ -36,6 +36,10 @@ def lane_need(config, lane, pool):
     return max(1, min(lane_cfg(config, lane)["cores"], pool))
 
 
+def cores_changed(config, run, pool):
+    return not run.get("asked") and not run.get("remote") and lane_need(config, run["lane"], pool) != run["cores"]
+
+
 def git_common_dir(cwd):
     if not os.path.isdir(cwd):
         return None

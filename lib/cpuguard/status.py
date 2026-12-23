@@ -63,7 +63,7 @@ def running_core(ctx, r):
     config, pool = ctx["config"], ctx["pool"]
     return {"ticket": r["ticket"], "lane": r["lane"], "who": r["who"], "label": r["label"], "cores": r["cores"],
             "lane_cores": lanes.lane_cfg(config, r["lane"])["cores"], "asked": r.get("asked"),
-            "cores_changed": not r.get("asked") and lanes.lane_need(config, r["lane"], pool) != r["cores"],
+            "cores_changed": lanes.cores_changed(config, r, pool),
             "adopted": r.get("adopted", False), "pids": r["pids"], "since": r["since"],
             "cores_used": ctx["used"][r["ticket"]], "starting": r["ticket"] in ctx["starting"]}
 

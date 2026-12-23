@@ -220,12 +220,13 @@ struct GuardStatus: Decodable, Equatable {
         var remote: Remote?
         var estEnd: String?
         var jobserver: Bool?
+        var coresChanged: Bool?
         var id: String { ticket }
 
         enum CodingKeys: String, CodingKey {
             case ticket, lane, who, label, cores, pids, since, starting, kind, how, keeper, host, remote, jobserver
             case coresUsed = "cores_used", memNeedGB = "mem_need_gb", memSource = "mem_source", memNowGB = "mem_now_gb"
-            case memPeakGB = "mem_peak_gb", keeperWhy = "keeper_why", estEnd = "est_end"
+            case memPeakGB = "mem_peak_gb", keeperWhy = "keeper_why", estEnd = "est_end", coresChanged = "cores_changed"
         }
         init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self)
@@ -250,6 +251,7 @@ struct GuardStatus: Decodable, Equatable {
             remote = try c.decodeIfPresent(Remote.self, forKey: .remote)
             estEnd = try c.decodeIfPresent(String.self, forKey: .estEnd)
             jobserver = try c.decodeIfPresent(Bool.self, forKey: .jobserver)
+            coresChanged = try c.decodeIfPresent(Bool.self, forKey: .coresChanged)
         }
 
         var useText: String? {

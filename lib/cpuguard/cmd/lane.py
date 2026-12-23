@@ -56,9 +56,8 @@ def run(args, tail):
         log.info("lane set %s cores=%s priority=%s door=%s" % (args.name, lane.get("cores"), lane.get("priority"), lane.get("door")))
         pool = knobs.pool_size(config)
         for r in store.load_state()["running"]:
-            nxt = lanes.lane_need(config, args.name, pool)
-            if r["lane"] == args.name and not r.get("asked") and nxt != r["cores"]:
-                msg = "lane %s: %s keeps %d cores until it ends; its next run gets %d" % (args.name, r["ticket"], r["cores"], nxt)
+            if r["lane"] == args.name and lanes.cores_changed(config, r, pool):
+                msg = "lane %s: %s keeps %d cores until it ends; its next run gets %d" % (args.name, r["ticket"], r["cores"], lanes.lane_need(config, args.name, pool))
                 log.info(msg)
                 say.out(msg + "\n")
     return 0

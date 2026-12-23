@@ -1,4 +1,5 @@
 import json
+import os
 import time
 import unittest
 
@@ -39,6 +40,26 @@ class RunningLaneCores(CoresCase):
         self.assertIn("CPU_GUARD_JOBS=2", r.stdout)
         run = self.status()["running"][0]
         self.assertEqual((run["cores"], run["lane_cores"], run["cores_changed"]), (2, 2, False))
+
+
+class RoutedJobCores(CoresCase):
+    def test_a_job_sent_to_the_linked_mac_is_never_marked_changed(self):
+        h, r = self.enter("artemis")
+        self.assertIn("CPU_GUARD_TICKET=t-1", r.stdout, r.stderr)
+        path = os.path.join(self.home, "state.json")
+        with open(path) as f:
+            st = json.load(f)
+        st["running"][0].update(cores=0, host="sofia", how="peer",
+                                remote={"peer": "sofia", "cores": 4, "mem_gb": 8.0, "mem_source": "default", "phase": "running", "tmp": None, "rc": None})
+        with open(path, "w") as f:
+            json.dump(st, f)
+        r = self.cli("lane", "set", "artemis", "--cores", "2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("keeps", r.stdout)
+        self.assertNotIn("keeps", self.log_text())
+        run = self.status()["running"][0]
+        self.assertEqual((run["ticket"], run["cores"], run["cores_changed"]), ("t-1", 0, False))
+        self.assertNotIn("next run", self.cli("status").stdout)
 
 
 class Adopt(CoresCase):

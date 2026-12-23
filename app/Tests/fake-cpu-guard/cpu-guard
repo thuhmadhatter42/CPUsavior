@@ -201,6 +201,9 @@ def main(argv):
             val = rest.pop(0)
             if flag == "--cores":
                 lane["cores"] = int(val)
+                for r in s["running"]:
+                    if r["lane"] == name:
+                        r["cores_changed"] = not r.get("asked") and min(int(val), s["pool"]) != r["cores"]
             elif flag == "--mem":
                 lane["mem_gb"] = None if val == "auto" else float(val)
             elif flag == "--sofia" and val in ("auto", "yes", "no"):

@@ -132,6 +132,18 @@ enum JobText {
         "Its cores come back by a timer, not the instant it ends" + (job.keeperWhy.map { ": \($0)." } ?? ".")
     }
 
+    static func chipWords(_ job: GuardStatus.RunningJob, status: GuardStatus?, namesMac: Bool) -> [String] {
+        var out: [String] = []
+        if let r = job.remote {
+            out.append("on " + remoteChip(r).replacingOccurrences(of: " · ", with: ", "))
+        } else if namesMac, let mac = chip(for: job, status: status) {
+            out.append("on " + mac.text)
+        }
+        if besideTheLine(job) { out.append("beside the line") }
+        if let k = keeperChip(job) { out.append(k) }
+        return out
+    }
+
     static func chip(for job: GuardStatus.RunningJob, status: GuardStatus?) -> MacChip? {
         guard let status else { return nil }
         if let h = job.host, !h.isEmpty, h != status.host {

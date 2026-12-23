@@ -57,16 +57,39 @@ final class WorkRowsTests: DecodingTestCase {
         XCTAssertTrue(hidden.isEmpty)
     }
 
-    func testTheChangedBadgeRule() throws {
-        let job = try XCTUnwrap(try status().running.first)
-        XCTAssertEqual(job.cores, 4)
-        XCTAssertFalse(WorkRows.changedSinceStart(job, laneCores: 4, pool: 8))
-        XCTAssertTrue(WorkRows.changedSinceStart(job, laneCores: 6, pool: 8), "cores raised after it went in")
-        XCTAssertTrue(WorkRows.changedSinceStart(job, laneCores: 2, pool: 8))
-        XCTAssertFalse(WorkRows.changedSinceStart(job, laneCores: 12, pool: 4), "the engine caps at the pool: it got all it could")
-        XCTAssertTrue(WorkRows.changedSinceStart(job, laneCores: 12, pool: 6), "the pool grew: its next run gets 6")
-        XCTAssertFalse(WorkRows.changedSinceStart(job, laneCores: nil, pool: 8), "lane cores not known: no badge on a guess")
-        XCTAssertEqual(WorkRows.admittedCores(laneCores: 0, pool: 8), 1)
+    private func running(_ extra: String) throws -> GuardStatus.RunningJob {
+        let json = #"{"version":"0.1.14","host":"h","pool":8,"cores_in_use":2,"load":[1,1,1],"lanes":[],"queue":[],"running":[{"ticket":"t-1","lane":"a","who":"","label":"","cores":2,"pids":[1],"since":"2026-12-12T10:00:00-08:00"\#(extra)}]}"#
+        return try XCTUnwrap(try Decoded.status(Data(json.utf8)).running.first)
+    }
+
+    func testTheEngineSaysWhetherSettingsChanged() throws {
+        XCTAssertEqual(try running(#","cores_changed":true"#).coresChanged, true)
+        XCTAssertEqual(try running(#","lane_cores":4,"asked":2,"cores_changed":false"#).coresChanged, false)
+        XCTAssertNil(try running("").coresChanged)
+    }
+
+    func testAFurtherLineAlwaysNamesItsJobAndNeverTwice() throws {
+        var job = try running("")
+        XCTAssertEqual(WorkRows.furtherFacts(job, shown: ["use", "cpu", "time"]), ["ticket", "use", "time"])
+        XCTAssertEqual(WorkRows.furtherFacts(job, shown: ["use", "label", "ticket"]), ["use", "label", "ticket"])
+        job.label = "unit tests"
+        XCTAssertEqual(WorkRows.furtherFacts(job, shown: ["use", "memory", "procs"]), ["label", "use"])
+        XCTAssertEqual(WorkRows.furtherFacts(job, shown: ["use", "label", "ticket"]), ["use", "label", "ticket"])
+    }
+
+    func testTheSpokenWordsSayWhatTheChipsSay() throws {
+        XCTAssertEqual(JobText.chipWords(try running(""), status: nil, namesMac: true), [])
+        let away = try running(#","how":"backfill","keeper":"polling","remote":{"peer":"sofia","cores":2,"phase":"returning"}"#)
+        XCTAssertEqual(JobText.chipWords(away, status: nil, namesMac: false), ["on Sofia, copying back", "beside the line", "polling"])
+    }
+
+    func testFactsThatDoNotFitAreCutShortOrDroppedLastFirst() {
+        let items: [(ideal: CGFloat, floor: CGFloat?)] = [(0, nil), (100, 60), (40, nil), (120, 60), (10, nil)]
+        XCTAssertEqual(Fit.widths(items, in: 400, spacing: 8), [nil, 100, 40, 120, 10])
+        XCTAssertEqual(Fit.widths(items, in: 230, spacing: 8), [nil, 100, 40, 74, nil])
+        XCTAssertEqual(Fit.widths(items, in: 180, spacing: 8), [nil, 100, 40, nil, nil], "what follows a dropped fact is dropped too")
+        XCTAssertEqual(Fit.widths(items, in: 70, spacing: 8), [nil, 70, nil, nil, nil])
+        XCTAssertEqual(Fit.widths(items, in: 50, spacing: 8), [nil, nil, nil, nil, nil])
     }
 
     func testShortElapsed() {
@@ -147,7 +170,11 @@ final class WorkRowsTests: DecodingTestCase {
     func testEveryRunningJobOfALaneIsKeptAndNothingIsLogged() throws {
         let lane = "many-\(UUID().uuidString)"
         let s = try status(running: [(lane, "t-12", late), (lane, "t-9", early), (lane, "t-10", early)], queue: [(lane, "t-13", 1)])
+        AppLog.shared.info("rows", "before \(lane)")
+        let before = try String(contentsOf: AppLog.shared.fileURL)
+        XCTAssertTrue(before.contains("before \(lane)"), "the log is readable and written at once")
         let rows = WorkRows.build(status: s, agents: []).rows
+        XCTAssertEqual(try String(contentsOf: AppLog.shared.fileURL), before)
         XCTAssertEqual(rows.map(\.id), [lane])
         XCTAssertEqual(rows[0].running.map(\.ticket), ["t-9", "t-10", "t-12"], "oldest first, same start by ticket number")
         XCTAssertEqual(rows[0].lead?.ticket, "t-9")
@@ -155,8 +182,6 @@ final class WorkRowsTests: DecodingTestCase {
         XCTAssertEqual(rows[0].activity, .working)
         XCTAssertNil(rows[0].head)
         XCTAssertEqual(rows[0].extraJobs.map(\.ticket), ["t-13"])
-        let log = (try? String(contentsOf: AppLog.shared.fileURL)) ?? ""
-        XCTAssertFalse(log.contains("lane \(lane) has two running jobs"))
     }
 
     func testALaneSortsByItsOldestRunningJob() throws {

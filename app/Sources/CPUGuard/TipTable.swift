@@ -11,7 +11,7 @@ extension HouseTips {
     static let poolAuto = HouseTip("AUTO", "Pool worked out from this Mac's cores and memory.")
     static let gateThis = HouseTip("GATE THIS", "Future runs wait in line. Running ones keep going.")
     static let load = HouseTip("LOAD", "Load average over 1, 5 and 15 minutes.")
-    static let agent = HouseTip("ROW", "Show or hide its job and biggest processes.")
+    static let agent = HouseTip("ROW", "Show or hide its jobs and biggest processes.")
     static let inLog = HouseTip("DETAILS", "The whole message is in the log: Help, Show Log.")
     static let guardCores = HouseTip("GUARD", "Cores the guarded jobs really use now, of the pool.")
     static let lanesPanel = HouseTip("LANES AND POOL", "Idle lanes and the pool, with their settings.")

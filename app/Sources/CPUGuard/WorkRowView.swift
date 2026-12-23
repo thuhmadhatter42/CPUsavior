@@ -14,11 +14,6 @@ struct WorkRowView: View {
 
     private var hot: Bool { row.agents.contains { agents.hot.contains($0.id) } }
     private var rowHeight: CGFloat { store.shows("roomy") ? 36 : 28 }
-    private func changed(_ job: GuardStatus.RunningJob) -> Bool {
-        guard job.remote == nil else { return false }
-        return WorkRows.changedSinceStart(job, laneCores: model.cores(named: row.lane), pool: model.pool)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             line.frame(height: rowHeight)
@@ -50,11 +45,8 @@ struct WorkRowView: View {
                         .lineLimit(1).truncationMode(.middle)
                         .layoutPriority(3)
                     if hot { HotBadge() }
-                    if let j = row.lead, changed(j) { ChangedBadge() }
-                    if let j = row.lead { JobChips(job: j, status: model.status) }
-                    if let h = row.head { WhyLabel(job: h, reason: JobText.headReason(model.status, h, now: model.now)) }
-                    ForEach(store.order.filter(store.shows), id: \.self) { fact($0, row.lead) }
-                    Spacer(minLength: 4)
+                    if row.lead?.coresChanged == true { ChangedBadge() }
+                    FitRow(items: lineItems)
                 }
                 .contentShape(Rectangle())
             }
@@ -69,21 +61,44 @@ struct WorkRowView: View {
     private func runningLine(_ job: GuardStatus.RunningJob) -> some View {
         HStack(spacing: 8) {
             ActivityRing(state: .working).frame(width: 12).padding(.leading, -4)
-            if changed(job) { ChangedBadge() }
-            JobChips(job: job, status: model.status)
-            ForEach(store.order.filter { store.shows($0) && !Self.laneFacts.contains($0) }, id: \.self) { fact($0, job) }
-            Spacer(minLength: 4)
+            if job.coresChanged == true { ChangedBadge() }
+            FitRow(items: chipItems(job) + WorkRows.furtherFacts(job, shown: store.order.filter(store.shows)).map { factItem($0, job) })
         }
         .frame(height: 22)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(spokenJob(job))
     }
 
+    private var lineItems: [FitItem] {
+        var items: [FitItem] = []
+        if let j = row.lead { items += chipItems(j) }
+        if let h = row.head {
+            items.append(FitItem("why", floor: 60) { WhyLabel(job: h, reason: JobText.headReason(model.status, h, now: model.now)) })
+        }
+        return items + store.order.filter(store.shows).map { factItem($0, row.lead) }
+    }
+
+    private func chipItems(_ job: GuardStatus.RunningJob) -> [FitItem] {
+        JobChip.Kind.allCases.map { kind in
+            FitItem(kind.rawValue, floor: kind == .polling ? nil : 60) { JobChip(kind: kind, job: job, status: model.status) }
+        }
+    }
+
+    private func factItem(_ id: String, _ job: GuardStatus.RunningJob?) -> FitItem {
+        let cuts = id == "label" || id == "use"
+        return FitItem(id, floor: cuts ? 60 : nil, cap: id == "label" ? 160 : nil) { fact(id, job) }
+    }
+
+    private func spokenChips(_ job: GuardStatus.RunningJob) -> String {
+        JobText.chipWords(job, status: model.status, namesMac: store.shows("mac")).map { ", " + $0 }.joined()
+    }
+
     private func spokenJob(_ job: GuardStatus.RunningJob) -> String {
         var s = "\(row.name), also running \(job.ticket)"
         if !job.label.isEmpty { s += ", \(job.label)" }
+        s += spokenChips(job)
         if let words = job.useWords { s += ", \(words)" }
-        if changed(job) { s += ", settings changed since it started" }
+        if job.coresChanged == true { s += ", settings changed since it started" }
         return s
     }
 
@@ -92,13 +107,12 @@ struct WorkRowView: View {
         s += ", \(row.activity.words)"
         if row.running.count > 1 { s += ", \(Shown.count(row.running.count)) jobs" }
         if let h = row.head { s += ", number \(h.position), \(model.status?.reason(h) ?? h.why)" }
+        if let j = row.lead { s += spokenChips(j) }
         if let words = row.lead?.useWords { s += ", \(words)" }
         if hot { s += ", hot" }
-        if let j = row.lead, changed(j) { s += ", settings changed since it started" }
+        if row.lead?.coresChanged == true { s += ", settings changed since it started" }
         return s
     }
-
-    private static let laneFacts: Set<String> = ["cpu", "memory", "procs"]
 
     @ViewBuilder private func fact(_ id: String, _ job: GuardStatus.RunningJob?) -> some View {
         switch id {
@@ -131,7 +145,7 @@ struct WorkRowView: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 4) {
-            ForEach(row.running) { runningDetails($0) }
+            ForEach(row.running) { runningDetails($0, named: row.running.count > 1) }
             if let h = row.head {
                 DetailLine(label: "Waiting", value: h.label.isEmpty ? "–" : h.label)
                 if let held = JobText.heldUp(model.status, h) { DetailLine(label: "Held up", value: held) }
@@ -149,7 +163,8 @@ struct WorkRowView: View {
         }
     }
 
-    @ViewBuilder private func runningDetails(_ j: GuardStatus.RunningJob) -> some View {
+    @ViewBuilder private func runningDetails(_ j: GuardStatus.RunningJob, named: Bool) -> some View {
+        if named { DetailLine(label: "Ticket", value: j.ticket) }
         DetailLine(label: "Running", value: j.label.isEmpty ? "–" : j.label)
         DetailLine(label: "Started with", value: "\(j.remote?.cores ?? j.cores) cores")
         if j.remote == nil, let use = j.useText { DetailLine(label: "Using now", value: use + (j.starting == true ? ", starting" : "")) }

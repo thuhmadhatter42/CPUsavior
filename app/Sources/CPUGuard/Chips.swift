@@ -55,20 +55,23 @@ struct MacFact: View {
     }
 }
 
-struct JobChips: View {
+struct JobChip: View {
+    enum Kind: String, CaseIterable { case remote, polling, beside }
+
+    let kind: Kind
     let job: GuardStatus.RunningJob
     let status: GuardStatus?
 
     var body: some View {
-        if let r = job.remote, let chip = JobText.chip(for: job, status: status) {
+        if kind == .remote, let r = job.remote, let chip = JobText.chip(for: job, status: status) {
             StateChip(text: JobText.remoteChip(r), symbol: "arrow.up.right", tone: .accent)
                 .tip(HouseTips.mac("Runs on \(chip.text): \(JobText.phase(r))" + (JobText.timing(r).map { ", \($0)" } ?? "") + "."))
                 .layoutPriority(2)
         }
-        if JobText.besideTheLine(job) {
+        if kind == .beside && JobText.besideTheLine(job) {
             StateChip(text: "beside the line", symbol: "arrow.triangle.merge", tone: .quiet).tip(HouseTips.besideLine).layoutPriority(2)
         }
-        if let k = JobText.keeperChip(job) {
+        if kind == .polling, let k = JobText.keeperChip(job) {
             StateChip(text: k, symbol: "exclamationmark.triangle.fill", tone: .alarm).fixedSize()
                 .tip(HouseTips.keeperPolling(JobText.keeperWords(job))).layoutPriority(2)
         }

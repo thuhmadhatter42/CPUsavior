@@ -96,10 +96,11 @@ enum WorkRows {
         }
     }
 
-    static func admittedCores(laneCores: Int, pool: Int) -> Int { max(1, pool > 0 ? min(laneCores, pool) : laneCores) }
+    static let laneFacts: Set<String> = ["cpu", "memory", "procs"]
 
-    static func changedSinceStart(_ job: GuardStatus.RunningJob, laneCores: Int?, pool: Int) -> Bool {
-        guard let laneCores else { return false }
-        return job.cores != admittedCores(laneCores: laneCores, pool: pool)
+    static func furtherFacts(_ job: GuardStatus.RunningJob, shown: [String]) -> [String] {
+        let which = job.label.isEmpty ? "ticket" : "label"
+        let facts = shown.filter { !laneFacts.contains($0) }
+        return facts.contains(which) ? facts : [which] + facts
     }
 }

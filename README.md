@@ -492,10 +492,11 @@ every failure -> AppLog -> Report attaches the log
 | machine | `MachineStats.swift` | `CPULoad.between`, `MemoryStats.make`, `NetRate.between`, `MachineText` | ticks to shares, VM pages to Activity Monitor's split, 32-bit counters to rates (wrap-safe), abbreviated text |
 | machine | `MachineModel.swift` | `MachineModel` | keep the last readings; log each source's failure once and its recovery |
 | rows | `WorkRows.swift` | `WorkRows.build` | status + agents -> one row per lane with every running job of it oldest first, idle lanes apart |
-| rows | `WorkRows.swift` | `WorkRows.changedSinceStart` | a running job's cores differ from what its lane would give now (lane cores capped at the pool) |
+| rows | `WorkRows.swift` | `WorkRows.furtherFacts` | the facts a further running job's line shows: always its name or ticket |
 | view | `PopoverView.swift` | `PopoverView`, `Header`, `GuardStrip`, `Footer`, `PresetChips` | the popover's frame, 380 pt, Axiom layout |
 | view | `Rings.swift` | `RingsStrip`, `RingGauge`, `MemoryDetail`, `CPUDetail`, `NetworkDetail`, `HoverCard` | the three rings, their hover details, the one hover mechanism |
 | view | `WorkRowView.swift` | `WorkRowView`, `LaneControls`, `CoreStepper`, `PriorityMenu`, `DoorButton`, `ChangedBadge`, `LanesPanel`, `PoolRow` | one lane's row with its settings on it and a line for each further running job; idle lanes and the pool behind the footer |
+| view | `FitRow.swift` | `FitRow`, `Fit.widths` | facts in order of importance into the room a line has: the first that does not fit is cut short or dropped, with all after it |
 | view | `AgentsView.swift` | `AgentDetails`, `HotBadge`, `OtherRow`, `StaleNote`, `PoolAutoButton` | an agent's process groups and Gate this; busy processes no agent started |
 | look | `Look.swift` | `Look` | the house black palette (Axiom layout), type helpers and the one pill shape |
 | prefs | `Prefs.swift` | `AppPrefs`, `Ring`, `RingTint` | refresh rate and ring colours, saved; pressure colours |

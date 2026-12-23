@@ -328,7 +328,7 @@
           },
           "cores_changed": {
             "type": "boolean",
-            "description": "True when the lane's next run would get a different count than this job holds (lane cores or pool changed while it runs). Applies on the next run; the running job is never touched. Always false for a job that asked for its own cores. Added 0.1.7."
+            "description": "True when the lane's next run would get a different count than this job holds (lane cores or pool changed while it runs). Applies on the next run; the running job is never touched. Always false for a job that asked for its own cores, and for a job sent to the linked Mac. Added 0.1.7."
           },
           "adopted": {
             "type": "boolean",
