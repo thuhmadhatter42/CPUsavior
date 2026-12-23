@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import collections
 import fnmatch
+import functools
 import importlib.machinery
 import importlib.util
 import json
@@ -8,6 +9,7 @@ import os
 import re
 import shlex
 import signal
+import subprocess
 import sys
 import time
 
@@ -30,33 +32,133 @@ class Tok(object):
         return "Tok(%d,%d,%r)" % (self.start, self.end, self.val)
 
 
+HEREDOC_END = " \t\n;&|()<>"
+
+
+def heredoc_head(s, i):
+    n = len(s)
+    j = i + 2
+    strip = s[j:j + 1] == "-"
+    j += strip
+    while j < n and s[j] in " \t":
+        j += 1
+    if j < n and s[j] in "'\"":
+        k = s.find(s[j], j + 1)
+        k = n if k == -1 else k
+        return (s[j + 1:k], strip), min(k + 1, n)
+    k = j
+    while k < n and s[k] not in HEREDOC_END:
+        k += 1
+    return (s[j:k].lstrip("\\"), strip), k
+
+
+def opens_heredoc(s, i):
+    return s[i:i + 2] == "<<" and s[i:i + 3] != "<<<"
+
+
+@functools.lru_cache(maxsize=4096)
 def _balanced(s, i):
     depth = 0
     n = len(s)
     j = i
+    pending = []
+    arithmetic = s[i:i + 2] == "(("
     while j < n:
         c = s[j]
         if c == "\\":
             j += 2
-            continue
-        if c == "'":
+        elif c == "'":
             k = s.find("'", j + 1)
             j = (k + 1) if k != -1 else n
-            continue
-        if c == '"':
-            j += 1
-            while j < n and s[j] != '"':
-                j += 2 if s[j] == "\\" else 1
-            j += 1
-            continue
-        if c == "(":
-            depth += 1
+        elif s[j:j + 2] == "$'":
+            j = ansi_quoted(s, j + 2)[1]
+        elif c == '"':
+            j = double_quoted(s, j + 1)[1]
+        elif c == "#" and not arithmetic and s[j - 1] in " \t\n;(":
+            k = s.find("\n", j)
+            j = n if k == -1 else k
+        elif not arithmetic and opens_heredoc(s, j):
+            head, j = heredoc_head(s, j)
+            pending.append(head)
+        elif c == "\n" and pending:
+            j = _skip_heredocs(s, j + 1, pending)
+            pending = []
         elif c == ")":
             depth -= 1
+            j += 1
             if depth == 0:
-                return j + 1
-        j += 1
-    return n
+                return j
+        else:
+            depth += c == "("
+            j += 1
+    return None
+
+
+Char = collections.namedtuple("Char", "val start end live run")
+
+
+def raw_chars(s, start, end, run):
+    return [Char(s[p], p, p + 1, True, run) for p in range(start, end)]
+
+
+def expansion(s, i):
+    if s[i:i + 2] == "$(":
+        end = _balanced(s, i + 1)
+        if end is None:
+            return None
+        return end, None if s[i:i + 3] == "$((" else (i + 2, end - 1)
+    if s[i:i + 2] == "${":
+        end = s.find("}", i)
+        return (len(s) if end == -1 else end + 1), None
+    if s[i:i + 1] == "`":
+        end = s.find("`", i + 1)
+        return None if end == -1 else (end + 1, None if "\\" in s[i:end] else (i + 1, end))
+    return None
+
+
+def double_quoted(s, i):
+    chars, subs = [], []
+    n = len(s)
+    while i < n and s[i] != '"':
+        found = expansion(s, i) if s[i] in "$`" else None
+        if found and s[i:i + 2] != "${":
+            end, inner = found
+            chars.extend(raw_chars(s, i, end, inner is not None))
+            if inner:
+                subs.append(inner)
+            i = end
+        elif s[i] == "\\" and s[i + 1:i + 2] == "\n":
+            i += 2
+        elif s[i] == "\\" and i + 1 < n and s[i + 1] in '"\\$`':
+            chars.append(Char(s[i + 1], i, i + 2, False, False))
+            i += 2
+        else:
+            chars.append(Char(s[i], i, i + 1, s[i] in "$`", False))
+            i += 1
+    return chars, min(i + 1, n), subs
+
+
+ANSI = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
+        "\\": "\\", "'": "'", '"': '"', "?": "?"}
+ANSI_CODE = re.compile(r"\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8}))")
+
+
+def ansi_quoted(s, i):
+    chars = []
+    n = len(s)
+    while i < n and s[i] != "'":
+        val, end = s[i], i + 1
+        if val == "\\" and end < n:
+            code = ANSI_CODE.match(s, i)
+            if code:
+                digits = next(g for g in code.groups() if g)
+                number = int(digits, 8 if code.group(1) else 16)
+                val, end = chr(number) if number < 0x110000 else "\ufffd", code.end()
+            elif s[end] in ANSI:
+                val, end = ANSI[s[end]], end + 1
+        chars.append(Char(val, i, end, False, False))
+        i = end
+    return chars, min(i + 1, n)
 
 
 def _skip_heredocs(s, i, pending):
@@ -71,46 +173,45 @@ def _skip_heredocs(s, i, pending):
     return i
 
 
+class Seg(list):
+    nested = False
+
+
+def nested_segs(s, spans):
+    out = []
+    for start, end in spans:
+        for seg in tokenize(s[start:end]):
+            moved = Seg(Tok(t.start + start, t.end + start, t.val, t.raw) for t in seg)
+            moved.nested = True
+            out.append(moved)
+    return out
+
+
 def tokenize(s):
-    segs, seg = [], []
+    segs, seg, subs, buf = [], Seg(), [], []
     n = len(s)
     i = 0
-    state = {"ws": None, "buf": []}
+    word = None
     pending = []
 
-    def in_a_value():
-        if state["ws"] is not None:
-            return "".join(state["buf"]).startswith("-")
-        if not seg:
-            return False
-        flag = seg[-1].val
-        if flag in ("-j", "--jobs", "-jobs"):
-            return True
-        names = {os.path.basename(t.val) for t in seg}
-        if names & J_IN_CLUSTER and (flag in ("--jo", "--job") or re.match(r"^-[A-Za-z]*j=?$", flag)):
-            return True
-        if (flag == "--parallel" and names & {"cmake", "ctest"}) or (flag == "-p" and "go" in names):
-            return True
-        takes_procs = flag == "--max-procs" or (flag.startswith("-") and flag.endswith("P"))
-        return takes_procs and any(os.path.basename(t.val) == "xargs" for t in seg)
-
-    def begin(at):
-        if state["ws"] is None:
-            state["ws"] = at
-
     def end_word(at):
-        if state["ws"] is not None:
-            seg.append(Tok(state["ws"], at, "".join(state["buf"]), s[state["ws"]:at]))
-            state["ws"] = None
-            state["buf"] = []
+        nonlocal word
+        if word is not None:
+            seg.append(Tok(word, at, "".join(buf), s[word:at]))
+            word = None
+            del buf[:]
 
     def end_seg():
+        nonlocal seg
+        segs.extend(nested_segs(s, subs))
+        del subs[:]
         if seg:
-            segs.append(list(seg))
-            del seg[:]
+            segs.append(seg)
+            seg = Seg()
 
     while i < n:
         c = s[i]
+        found = expansion(s, i) if c in "$`" else None
         if c in " \t":
             end_word(i)
             i += 1
@@ -121,94 +222,49 @@ def tokenize(s):
             if pending:
                 i = _skip_heredocs(s, i, pending)
                 pending = []
-        elif c == "\\":
-            if i + 1 < n and s[i + 1] == "\n":
-                i += 2
-            else:
-                begin(i)
-                if i + 1 < n:
-                    state["buf"].append(s[i + 1])
-                i += 2
-        elif c == "'":
-            begin(i)
-            j = s.find("'", i + 1)
-            if j == -1:
-                j = n
-            state["buf"].append(s[i + 1:j])
-            i = j + 1
-        elif c == '"':
-            begin(i)
-            j = i + 1
-            while j < n and s[j] != '"':
-                j += 2 if s[j] == "\\" else 1
-            state["buf"].append(re.sub(r'\\(["\\$`])', r"\1", s[i + 1:j]))
-            i = j + 1
-        elif c == "$" and i + 1 < n and s[i + 1] == "'":
-            begin(i)
-            j = i + 2
-            while j < n and s[j] != "'":
-                j += 2 if s[j] == "\\" else 1
-            state["buf"].append(s[i + 2:j])
-            i = j + 1
-        elif c == "$" and i + 1 < n and s[i + 1] == "(":
-            if in_a_value() or s[i:i + 3] == "$((":
-                begin(i)
-                j = _balanced(s, i + 1)
-                state["buf"].append(s[i:j])
-                i = j
-            else:
-                end_word(i)
-                end_seg()
-                i += 2
-        elif c == "$" and i + 1 < n and s[i + 1] == "{":
-            begin(i)
-            j = s.find("}", i)
-            j = n - 1 if j == -1 else j
-            state["buf"].append(s[i:j + 1])
-            i = j + 1
-        elif c == "#" and state["ws"] is None:
+        elif c == "\\" and s[i + 1:i + 2] == "\n":
+            i += 2
+        elif c == "#" and word is None:
             j = s.find("\n", i)
             i = n if j == -1 else j
-        elif c == "<" and s[i:i + 2] == "<<" and s[i:i + 3] != "<<<":
+        elif opens_heredoc(s, i):
             end_word(i)
-            j = i + 2
-            strip = False
-            if j < n and s[j] == "-":
-                strip = True
-                j += 1
-            while j < n and s[j] in " \t":
-                j += 1
-            if j < n and s[j] in "'\"":
-                q = s[j]
-                k = s.find(q, j + 1)
-                k = n if k == -1 else k
-                delim = s[j + 1:k]
-                j = k + 1
-            else:
-                k = j
-                while k < n and s[k] not in " \t\n;&|()<>":
-                    k += 1
-                delim = s[j:k].lstrip("\\")
-                j = k
-            pending.append((delim, strip))
-            i = j
-        elif c == "&" and ((i > 0 and s[i - 1] in "<>") or (i + 1 < n and s[i + 1] == ">")):
-            begin(i)
-            state["buf"].append(c)
-            i += 1
-        elif c == "`" and in_a_value() and s.find("`", i + 1) != -1:
-            begin(i)
-            j = s.find("`", i + 1) + 1
-            state["buf"].append(s[i:j])
-            i = j
-        elif c in ";&|()`":
+            head, i = heredoc_head(s, i)
+            pending.append(head)
+        elif c in ";|()" or c == "`" and not found or c == "&" and not (s[i - 1:i] in ("<", ">") or s[i + 1:i + 2] == ">"):
             end_word(i)
             end_seg()
             i += 1
+        elif s[i:i + 2] == "$(" and not found:
+            end_word(i)
+            end_seg()
+            i += 2
         else:
-            begin(i)
-            state["buf"].append(c)
-            i += 1
+            word = i if word is None else word
+            if found:
+                j, inner = found
+                buf.append(s[i:j])
+                if inner:
+                    subs.append(inner)
+                i = j
+            elif c == "\\":
+                buf.append(s[i + 1:i + 2])
+                i += 2
+            elif c == "'":
+                j = s.find("'", i + 1)
+                j = n if j == -1 else j
+                buf.append(s[i + 1:j])
+                i = j + 1
+            elif s[i:i + 2] == "$'":
+                chars, i = ansi_quoted(s, i + 2)
+                buf.extend(ch.val for ch in chars)
+            elif c == '"':
+                chars, i, inner = double_quoted(s, i + 1)
+                buf.extend(ch.val for ch in chars)
+                subs.extend(inner)
+            else:
+                buf.append(c)
+                i += 1
     end_word(n)
     end_seg()
     return segs
@@ -639,6 +695,33 @@ def classify(seg, i, cwd="", rules=None):
     return hit
 
 
+PYTEST = ("pytest", "py.test")
+PYTEST_LIGHT = ("-h", "--help", "--version", "--collect-only", "--co")
+PYTEST_WORKERS = re.compile(r"^(-[vqsxl]*n|--numprocesses(?==|$))=?(.*)$")
+
+
+def pytest_module(args):
+    k = 0
+    while k < len(args) and args[k].startswith("-"):
+        if args[k] == "-m":
+            return k + 2 if args[k + 1:k + 2] == ["pytest"] else None
+        if args[k].startswith("-m"):
+            return k + 1 if args[k] == "-mpytest" else None
+        k += 2 if args[k] in VALUE_FLAGS["python"] else 1
+    return None
+
+
+def many_workers(args):
+    if any(a in PYTEST_LIGHT for a in args):
+        return False
+    count = "1"
+    for k, a in enumerate(args):
+        m = PYTEST_WORKERS.match(a)
+        if m:
+            count = m.group(2) or "".join(args[k + 1:k + 2])
+    return count not in ("", "0", "1")
+
+
 def _builtin(kind, tool, sub):
     return Hit(kind, tool, sub, None)
 
@@ -660,6 +743,11 @@ def _classify_builtin(seg, i, cwd=""):
         k = shell_script(args)
         if k is not None and fnmatch.fnmatch(os.path.basename(args[k]), "build*.sh"):
             return _builtin("script", i + 1 + k, i + 1 + k)
+    if name in PYTEST or PYTHON.match(name):
+        k = 0 if name in PYTEST else pytest_module(args)
+        if k is None or not many_workers(args[k:]):
+            return None
+        return _builtin("pytest", i + k, i + k)
     if name in ("make", "gmake"):
         return None if light_call(name, args) else _builtin("make", i, i)
     if name in ("ninja", "waf", "xcodebuild", "ctest"):
@@ -686,7 +774,17 @@ DEFAULT_JOBS = 4
 CLI_CALL = re.compile(r"""cpu-guard['"]? (?:enter|run)\b""")
 
 
+VARIABLE = re.compile(r"^\$(?:\{([A-Za-z_]\w*|\d)\}|([A-Za-z_]\w*|\d))$")
+
+
+def variable(written):
+    m = VARIABLE.match(written or "")
+    return m and (m.group(1) or m.group(2))
+
+
 def jobs_text(written, lane_cores):
+    if variable(written):
+        return variable_at_most(variable(written), granted_or(int(lane_cores), lane_cores))
     if not (written and written.isdigit() and int(written)):
         return '"${CPU_GUARD_JOBS:-%s}"' % lane_cores
     n = int(written)
@@ -701,60 +799,86 @@ def at_most(granted, n):
     return '"$((%s<%d?%s:%d))"' % (granted, n, granted, n)
 
 
-def unquoted(raw):
-    chars, i, n, piece, plain = [], 0, len(raw), 0, False
+def variable_at_most(name, granted):
+    typed = '"${%s:-}"' % name
+    return '"$([ %s -gt 0 ] 2>/dev/null && [ %s -lt "%s" ] && echo %s || echo "%s")"' % (typed, typed, granted, typed, granted)
+
+
+Piece = collections.namedtuple("Piece", "quote chars")
+
+
+def pieces_of(raw):
+    out = []
+    i, n = 0, len(raw)
     while i < n:
-        c = raw[i]
-        if c in "'\"" or raw[i:i + 2] == "$'":
-            quote = "$'" if c == "$" else c
-            j = i + len(quote)
-            piece += 1
-            plain = False
-            while j < n and raw[j] != quote[-1]:
-                step = 1
-                if raw[j] == "\\" and quote != "'":
-                    if quote == "$'":
-                        return None
-                    if raw[j + 1:j + 2] and raw[j + 1] in '"\\$`':
-                        step = 2
-                chars.append((raw[j + step - 1], j, j + step, quote, piece))
-                j += step
+        if raw[i] == "'":
+            j = raw.find("'", i + 1)
+            j = n if j == -1 else j
+            out.append(Piece("'", [Char(raw[p], p, p + 1, False, False) for p in range(i + 1, j)]))
             i = j + 1
-        elif c == "\\":
-            piece += 1
-            plain = False
+        elif raw[i:i + 2] == "$'":
+            chars, i = ansi_quoted(raw, i + 2)
+            out.append(Piece("$'", chars))
+        elif raw[i] == '"':
+            chars, i, _ = double_quoted(raw, i + 1)
+            out.append(Piece('"', chars))
+        elif raw[i] == "\\":
             if raw[i + 1:i + 2] not in ("", "\n"):
-                chars.append((raw[i + 1], i, i + 2, "\\", piece))
+                out.append(Piece("\\", [Char(raw[i + 1], i, i + 2, False, False)]))
             i += 2
         else:
-            if not plain:
-                piece += 1
-                plain = True
-            chars.append((c, i, i + 1, "", piece))
-            i += 1
-    return chars
+            if not out or out[-1].quote:
+                out.append(Piece("", []))
+            found = expansion(raw, i) if raw[i] in "$`" else None
+            end = found[0] if found else i + 1
+            out[-1].chars.extend(raw_chars(raw, i, end, bool(found and found[1])) if found or raw[i] in "$`*?[{~"
+                                 else [Char(raw[i], i, end, False, False)])
+            i = end
+    return out
 
 
-def requote(tok, edits):
-    chars = unquoted(tok.raw)
-    if chars is None or "".join(c[0] for c in chars) != tok.val:
+def for_the_inner_shell(quote, text, live):
+    if quote == '"':
+        text = re.sub(r'(["\\$`])', r"\\\1", text)
+        return re.sub(r"\\(\$\{\w+:-\})", r"\1", text) if live else text
+    return text if quote in ("'", "$'") and "'" not in text and not (quote == "$'" and "\\" in text) else None
+
+
+def for_this_shell(quote, text, live):
+    if quote == '"':
+        return text[1:-1] if text[:1] == '"' else text
+    return {"": text, "'": "'%s'" % text, "$'": "'%s$'" % text}.get(quote)
+
+
+def respell(tok, edits, spell, keep=0):
+    pieces = pieces_of(tok.raw)
+    flat = [(c, k) for k, p in enumerate(pieces) for c in p.chars]
+    if "".join(c.val for c, _ in flat) != tok.val:
         return None
+    edits = outermost([e for e in edits if spell is for_this_shell or not any(c.run for c, _ in flat[e[0]:e[1]] or flat[max(0, e[0] - 1):e[0]])])
     out = []
     for a, b, text in edits:
-        cs = chars[a:b] if b > a else chars[a - 1:a] if a else chars[:1]
-        if not cs or cs[0][3] not in ("'", '"', "$'") or len({c[4] for c in cs}) != 1:
-            return None
-        quote = cs[0][3]
-        if quote == '"':
-            text = re.sub(r'(["\\$`])', r"\\\1", text)
-        elif "'" in text or (quote == "$'" and "\\" in text):
-            return None
-        if b > a:
-            start, end = cs[0][1], cs[-1][2]
-        else:
-            start = end = cs[0][2] if a else cs[0][1]
+        span = flat[a:b] if b > a else flat[a - 1:a] if a else flat[:1]
+        if not span or len({k for _, k in span}) != 1:
+            break
+        text = spell(pieces[span[0][1]].quote, text, any(c.live for c, _ in span))
+        if text is None:
+            break
+        first, last = span[0][0], span[-1][0]
+        start, end = (first.start, last.end) if b > a else (first.end,) * 2 if a else (first.start,) * 2
         out.append((tok.start + start, tok.start + end, text))
-    return out
+    else:
+        return out
+    replaced = {p for a, b, _ in edits for p in range(a, b)}
+    if any(c.live for p, (c, _) in enumerate(flat) if p not in replaced or spell is for_the_inner_shell):
+        return None
+    if spell is for_the_inner_shell:
+        return [(tok.start, tok.end, shlex.quote(apply_edits(tok.val, edits)))]
+    text, at = tok.val[:keep], keep
+    for a, b, new in edits:
+        text += (shlex.quote(tok.val[at:a]) if a > at else "") + new
+        at = b
+    return [(tok.start, tok.end, text + (shlex.quote(tok.val[at:]) if at < len(tok.val) else ""))]
 
 
 def inner_edits(seg, cwd, lane_cores):
@@ -767,17 +891,78 @@ def inner_edits(seg, cwd, lane_cores):
         return []
     tok = seg[i + 1 + k]
     segs, hits = analyze(tok.val, read_rules(_rules_log))
-    edits = []
-    for si, hit, _ in hits:
-        edits.extend(build_edits(segs[si], hit, effective_cwd(segs, si, cwd), lane_cores))
-    moved = requote(tok, edits)
+    moved = respell(tok, command_edits(segs, hits, cwd, lane_cores), for_the_inner_shell)
     if moved is None:
         cli_module().log.warn("door: %s -c text cannot be rewritten safely; gated, but a job count inside it is not capped: %r" % (name, tok.val[:200]))
         return []
     return moved
 
 
-NO_EDIT_KINDS = ("browser", "tsc", "custom")
+COUNT_SETTINGS = ("JOBS", "CMAKE_BUILD_PARALLEL_LEVEL", "CTEST_PARALLEL_LEVEL", "CARGO_BUILD_JOBS")
+FLAG_SETTINGS = ("MAKEFLAGS", "GNUMAKEFLAGS")
+FLAG_COUNT = re.compile(r"(?:^|(?<=\s))(?:-[A-Za-z]*?j[ \t]*|--jobs(?:=|[ \t]+|$))(\d+|\$\([^()]*\)|\$\{\w+\}|\$\w+|`[^`]*`|)(?=\s|$)")
+EXPORTS = ("export", "declare", "typeset", "local", "readonly")
+
+
+def typed_settings(seg, makes):
+    i, _ = strip_prefix(seg)
+    takes_all = i < len(seg) and (makes or seg[i].val in EXPORTS)
+    for t in seg if takes_all else seg[:i]:
+        m = ASSIGN.match(t.val)
+        if m and m.group(1) in COUNT_SETTINGS + FLAG_SETTINGS:
+            yield t, m
+
+
+def setting_edits(seg, makes, lane_cores):
+    edits = []
+    for tok, m in typed_settings(seg, makes):
+        at = m.start(2)
+        if m.group(1) in FLAG_SETTINGS:
+            spans = [(at + c.start(1), at + c.end(1), c.group(1)) for c in FLAG_COUNT.finditer(m.group(2))]
+        else:
+            spans = [(at, m.end(2), m.group(2))] if JVAL.match(m.group(2)) else []
+        moved = respell(tok, [(a, b, jobs_text(written, lane_cores)) for a, b, written in spans], for_this_shell, keep=at)
+        if moved is None:
+            cli_module().log.warn("door: %s cannot be rewritten safely; gated, but its job count is not capped" % tok.raw[:200])
+        edits.extend(moved or [])
+    return edits
+
+
+def outermost(edits):
+    kept, reach = [], 0
+    for e in sorted(edits, key=lambda e: (e[0], e[0] != e[1], -e[1])):
+        if e[0] >= reach:
+            kept.append(e)
+            reach = e[1]
+    return kept
+
+
+def command_edits(segs, hits, cwd, lane_cores):
+    edits = []
+    makes = {si for si, hit, _ in hits if hit.kind == "make"}
+    for si, hit, _ in hits:
+        edits.extend(build_edits(segs[si], hit, effective_cwd(segs, si, cwd), lane_cores))
+    for si, seg in enumerate(segs if hits else ()):
+        edits.extend(setting_edits(seg, si in makes, lane_cores))
+    return outermost(edits)
+
+
+def fit_argv(argv, env, cwd):
+    cmd = shlex.join(argv)
+    segs, hits = analyze(cmd, read_rules(_rules_log))
+    if not hits:
+        i, _ = strip_prefix(segs[0])
+        if i >= len(segs[0]):
+            return list(argv)
+        hits = [(0, Hit("custom", i, i, None), {})]
+    edits = command_edits(segs, hits, cwd, env["CPU_GUARD_JOBS"])
+    if not edits:
+        return list(argv)
+    r = subprocess.run(["/bin/sh", "-c", "printf '%s\\0' " + apply_edits(cmd, edits)], env=env, capture_output=True, check=True)
+    return [os.fsdecode(a) for a in r.stdout.split(b"\0")[:-1]]
+
+
+NO_EDIT_KINDS = ("browser", "tsc")
 
 
 def procs_flag(seg, at, end):
@@ -874,6 +1059,9 @@ BARE_JOBS = {"make": ("--jo", "--job", "--jobs"), "cmake": ("--parallel",), "cte
 JOB_WORDS = ("--jo", "--job", "--jobs", "-jobs", "--parallel")
 ENDS_OPTIONS = ("make", "cargo", "swift", "go")
 NEGATIVE = re.compile(r"^(-\d+|default)$")
+WORKER_FLAGS = {"pytest": ("-n", "--numprocesses", "--maxprocesses"), "swift": ("--num-workers",),
+                "xcodebuild": ("-parallel-testing-worker-count", "-maximum-parallel-testing-workers",
+                               "-maximum-concurrent-test-simulator-destinations", "-maximum-concurrent-test-device-destinations")}
 
 
 def split_j(v, kind):
@@ -893,13 +1081,17 @@ def split_j(v, kind):
 
 
 def is_count(v, kind):
-    return bool(JVAL.match(v) or kind == "cargo" and NEGATIVE.match(v))
+    if kind == "custom":
+        return v.isdigit()
+    return bool(kind == "pytest" and v in ("auto", "logical") or JVAL.match(v) or kind == "cargo" and NEGATIVE.match(v))
 
 
 def jobs_edits(seg, hit, cwd, each, lane_cores, bare):
     def jobs(written=None):
         if not each:
             return jobs_text(written, lane_cores)
+        if variable(written):
+            return variable_at_most(variable(written), each.strip('"'))
         if not (written and written.isdigit() and int(written)):
             return each
         n = int(written)
@@ -909,9 +1101,7 @@ def jobs_edits(seg, hit, cwd, each, lane_cores, bare):
     edits = []
     grants = cli_module().grants
     inject = grants.grant_flags(kind, grants.version_of(kind, seg[tool].val, cwd), jobs(), bare)
-    if kind == "go":
-        inject = ("-p", jobs())
-    elif kind == "ninja" and not inject:
+    if kind == "ninja" and not inject:
         inject = ('$([ -n "$CPU_GUARD_JOBSERVER" ] || echo -j%s)' % jobs(),)
     found = False
     native = kind
@@ -927,6 +1117,19 @@ def jobs_edits(seg, hit, cwd, each, lane_cores, bare):
             native = "make"
         elif v == "--" and native in ENDS_OPTIONS or v == "-args" and native == "go":
             break
+        elif native == "pytest" and PYTEST_WORKERS.match(v) and v not in WORKER_FLAGS["pytest"]:
+            m = PYTEST_WORKERS.match(v)
+            if m.group(2):
+                edits.append((seg[k].start, seg[k].end, v[:m.start(2)] + jobs(m.group(2))))
+            elif counted:
+                edits.append((seg[k].start, nxt.end, v + " " + jobs(nxt.val)))
+                k += 1
+        elif flag in WORKER_FLAGS.get(native, ()):
+            if eq:
+                edits.append((seg[k].start, seg[k].end, flag + "=" + jobs(written)))
+            elif counted:
+                edits.append((seg[k].start, nxt.end, v + " " + jobs(nxt.val)))
+                k += 1
         elif short and short[1] and is_count(short[1], native):
             edits.append((seg[k].start, seg[k].end, short[0] + jobs(short[1])))
             found = True
@@ -934,7 +1137,7 @@ def jobs_edits(seg, hit, cwd, each, lane_cores, bare):
             if counted:
                 edits.append((seg[k].start, nxt.end, short[0] + " " + jobs(nxt.val)))
                 k += 1
-            else:
+            elif native != "custom":
                 edits.append((seg[k].start, seg[k].end, short[0] + " " + jobs()))
             found = True
         elif go_p:
@@ -951,7 +1154,7 @@ def jobs_edits(seg, hit, cwd, each, lane_cores, bare):
         elif v in BARE_JOBS.get(native, ()):
             edits.append((seg[k].start, seg[k].end, v + " " + jobs()))
             found = True
-        elif eq and flag in JOB_WORDS:
+        elif eq and flag in JOB_WORDS and (native != "custom" or is_count(written, native)):
             edits.append((seg[k].start, seg[k].end, flag + "=" + jobs(written)))
             found = True
         k += 1
@@ -964,14 +1167,16 @@ def jobs_edits(seg, hit, cwd, each, lane_cores, bare):
 
 
 def apply_edits(cmd, edits):
-    for a, b, t in sorted(edits, key=lambda e: e[0], reverse=True):
-        cmd = cmd[:a] + t + cmd[b:]
-    return cmd
+    out, at = [], 0
+    for a, b, text in sorted(edits, key=lambda e: (e[0], e[1])):
+        out.extend((cmd[at:a], text))
+        at = b
+    return "".join(out) + cmd[at:]
 
 
 def follow_cd(seg, cwd):
     i, _ = strip_prefix(seg)
-    if not (i + 1 < len(seg) and seg[i].val in ("cd", "pushd")):
+    if seg.nested or not (i + 1 < len(seg) and seg[i].val in ("cd", "pushd")):
         return cwd
     t = os.path.expandvars(os.path.expanduser(seg[i + 1].val))
     if t.startswith("-") or re.search(r"[$`*?]", t):
@@ -1143,10 +1348,7 @@ def run():
             line = None
 
         lane_cores = line["place"]["needs"] if line else DEFAULT_JOBS
-        edits = []
-        for hsi, h, _ in hits:
-            edits.extend(build_edits(segs[hsi], h, effective_cwd(segs, hsi, session_cwd), lane_cores))
-        rewritten = apply_edits(cmd, edits)
+        rewritten = apply_edits(cmd, command_edits(segs, hits, session_cwd, lane_cores))
 
         sizes = size_flags(line, hit.kind)
         try:

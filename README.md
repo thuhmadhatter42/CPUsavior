@@ -18,7 +18,7 @@ command segment (so `cd x && make` counts, `echo "make sure"` and `git commit -m
 `make` `gmake` `ninja` `waf` (also `python3 waf`) `xcodebuild` (not `-list`, `-version`, `-showsdks`,
 `-showBuildSettings`) `xcrun xcodebuild` `swift build|test` `cargo build|test|run|bench|install`
 `cmake --build` `ctest` `go build|test` `npm|pnpm|yarn|bun run build` `pnpm|yarn build`
-`build*.sh` scripts (incl. J Tools `build-slot.sh`), also behind `sh|bash|zsh|dash|ksh` flags (`bash -x build.sh`; `-n` only checks syntax and passes).
+`pytest` with workers (`-n N|auto`, `--numprocesses`; plain `pytest` passes), `build*.sh` scripts (incl. J Tools `build-slot.sh`), also behind `sh|bash|zsh|dash|ksh` flags (`bash -x build.sh`; `-n` only checks syntax and passes).
 
 Headless-browser jobs (incident 2026-12-08 20:37: 10 agents ran `render.py` in parallel, ~80 Chrome
 processes, load 366), after an optional `timeout [opts] DURATION` / `gtimeout` prefix:
@@ -30,16 +30,20 @@ outside real-search, `echo render.py`, `grep playwright file` pass. No -j edits 
 
 A heavy command inside `sh|bash|zsh|dash|ksh -c "..."` (any flags: `-lc`, `-o pipefail -c`, nested) is gated by
 its own kind, and its text gets the same rewrites as a plain command, inside its own quotes; `env -i` and `sudo` are
-handed the caps. `bash -c "echo make"` passes. A text that cannot be requoted (unquoted, `$'...'` with escapes, one
-job count split over two quotes) stays as typed: gated, env caps apply, and `cpu-guard.log` says it is not capped.
+handed the caps. `bash -c "echo make"` passes. A text quoted oddly (unquoted, `$'...'`, split over two quotes) is quoted
+afresh; one that also holds a value the outer shell fills in (`'make -j '$N`) stays as typed: gated, env caps apply, and
+`cpu-guard.log` says it is not capped. A build inside `$(...)` or backquotes, also within double quotes, is gated and capped too.
 
 Job counts: every spelling is held to the grant (`-j`, `-jN`, `-kj N`, `--jobs`, `--parallel`, `-jobs`, `go -p`).
 A number at or below the grant runs as typed; if `enter` prints
 nothing, the smaller of it and the lane's cores; 0 or none, the lane's cores. A ninja that joins the FIFO gets
-`-j` only when there is no jobserver. Not covered: `MAKEFLAGS=...` typed on the command, and custom rules.
+`-j` only when there is no jobserver. `-j$N` becomes the smaller of `$N` and the grant when the line runs. Also held: test
+workers (`pytest -n`, `swift test --num-workers`, `xcodebuild -parallel-testing-worker-count` and its `-maximum-...` kin) and settings
+typed on the command (`MAKEFLAGS`, `GNUMAKEFLAGS`, `JOBS`, `CARGO_BUILD_JOBS`, `CMAKE_BUILD_PARALLEL_LEVEL`, `CTEST_PARALLEL_LEVEL`).
+`cpu-guard run` uses the same code (`fit_argv` in the door), so a command behind it is held the same way.
 
 Plus **custom rules** (`cpu-guard rule add`, below): any command that matches one is gated as kind `custom`
-by the same segment logic (first command word, after `nice`, `time`, `cd x &&`, pipes), with no -j edits.
+by the same segment logic (first command word, after `nice`, `time`, `cd x &&`, pipes). A typed number (`-j 8`, `--jobs=8`) is held to the grant; nothing is ever added.
 
 Caps that survive the wrapper:
 
@@ -246,7 +250,7 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | wake | wake.py | `available`, `unavailable_why`, `proc_exit`, `vnode`, `DirWatch` | the kqueue pieces; waiters sleep on `slots/` and wake on any change |
 | slot files | slotfiles.py | `directory`, `ensure`, `path`, `tickets_on_disk`, `remove` | the one owner of `slots/T.lock .fifo .pids .gather` names |
 | counters | tally.py | `today`, `bump` | per-day counters in state (`keepers_lost`, `slot_leaks`) |
-| grants | grants.py | `grant_flags`, `version_of`, `locate` | how the grant reaches make, ninja, swift, xcodebuild, cargo, cmake: one table for the door and for `run` |
+| grants | grants.py | `grant_flags`, `version_of` | how the grant reaches make, ninja, swift, xcodebuild, cargo, cmake: one table for the door and for `run` |
 | view | status.py | `snapshot`, `STATUS_PARTS`, `RUNNING_FIELDS`, `QUEUE_FIELDS`, `render` | status JSON (cpu, reserve, real use per job and for the Mac) and text |
 | agents | procs.py | `build_procs`, `collect_procs`, `classify_proc` | every process linked to the agent that started it (schema 2: session, outside cores, hot since, lowered; classes; system and J's apps tops) |
 | rules | rules.py | `load_door`, `config_rules`, `door_path` | the door's classifier, loaded once; the custom rules |

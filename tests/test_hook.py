@@ -457,17 +457,68 @@ class Fixtures(DoorCase):
         self.assertIn("env -i ${CPU_GUARD_JOBS:+CPU_GUARD_JOBS=", line)
 
     def test_an_inner_text_that_cannot_be_requoted_stays_as_typed_and_is_logged(self):
-        for cmd in ("sh -c make\\ -j64", "bash -c 'make -j '\"64\"", "bash -c $'make -j64\\n'"):
+        for cmd in ("bash -c 'make -j '$N", "bash -c 'make -j6'\"4 $X\""):
             line, _ = self.gated(cmd)
             self.assertTrue(line.endswith("; esac && " + cmd), line)
         with open(os.path.join(self.home, "logs", "cpu-guard.log")) as f:
-            self.assertEqual(f.read().count("cannot be rewritten safely"), 3)
+            self.assertEqual(f.read().count("cannot be rewritten safely"), 2)
+
+    def test_the_odd_quoting_forms_are_capped(self):
+        for cmd, want in (("sh -c make\\ -j64", "sh -c 'make -j%s'" % capped(64)), ("bash -c 'make -j '\"64\"", "bash -c 'make -j %s'" % capped(64)),
+                          ("bash -c $'cd x\\nmake -j64\\n'", "bash -c $'cd x\\nmake -j%s\\n'" % capped(64)),
+                          ('echo "$(make -j64)"', 'echo "$(make -j%s)"' % capped(64)), ('echo "`make -j64`"', 'echo "`make -j%s`"' % capped(64)),
+                          ('X="$(cd "$(dirname "$0")" && make -j64 | tail -1)"', 'X="$(cd "$(dirname "$0")" && make -j%s | tail -1)"' % capped(64)),
+                          ("make $(flags) -j64 all", "make $(flags) -j%s all" % capped(64)),
+                          ('bash -c "echo $(make -j64)"', 'bash -c "echo $(make -j%s)"' % capped(64))):
+            line, _ = self.gated(cmd)
+            self.assertTrue(line.endswith("; esac && " + want), (cmd, line))
+
+    def test_a_text_that_only_mentions_a_build_passes(self):
+        for cmd in ("git commit -m \"$(cat <<'EOF'\ndon't (panic\nmake -j8 \"all\"\nEOF\n)\"", 'echo "$(git log) make -j8"', "echo '$(make -j8)'",
+                    'echo "\\$(make -j8)"', 'echo "$((3 + 4)) make"', "echo $'it\\'s; make -j8'", 'echo "$(ls # don\'t; make\n)"', 'X="$(echo make)"',
+                    "pytest", "pytest -n 0", "pytest -n1", "pytest tests -k n8", "python3 -m pytest -q", "pytest -n 8 --collect-only", "MAKEFLAGS=-j8 ls",
+                    'echo "$(' * 200 + "make"):
+            self.passes(cmd)
+
+    def test_settings_typed_on_the_command_are_capped(self):
+        j = '"${CPU_GUARD_JOBS:-4}"'
+        c = capped(64)
+        for cmd, want in (("MAKEFLAGS=-j64 make", "MAKEFLAGS=-j%s make" % c), ('MAKEFLAGS="-k -j 64" make', 'MAKEFLAGS="-k -j %s" make' % c[1:-1]),
+                          ("env MAKEFLAGS='-j64 -k' make", "env MAKEFLAGS='-j'%s' -k' make" % c), ("make MAKEFLAGS=-j all", "make MAKEFLAGS=-j%s all" % j),
+                          ('export MAKEFLAGS="$MAKEFLAGS -j$(nproc)"; make', 'export MAKEFLAGS="$MAKEFLAGS -j%s"; make' % j[1:-1]),
+                          ("CARGO_BUILD_JOBS=64 cargo build", "CARGO_BUILD_JOBS=%s cargo build" % c), ("JOBS=$(nproc) ./build.sh", "JOBS=%s ./build.sh" % j),
+                          ("bash -c 'MAKEFLAGS=-j64 make'", "bash -c 'MAKEFLAGS=-j%s make'" % c), ('MAKEFLAGS=-j"64" make', "MAKEFLAGS=-j%s make" % c),
+                          ('echo "MAKEFLAGS=-j64"; make', 'echo "MAKEFLAGS=-j64"; make'), ("MAKEFLAGS=-k make", "MAKEFLAGS=-k make")):
+            line, _ = self.gated(cmd)
+            self.assertTrue(line.endswith("; esac && " + want), (cmd, line))
+
+    def test_test_workers_are_capped(self):
+        j = '"${CPU_GUARD_JOBS:-4}"'
+        for cmd, want in (("pytest -n 64 tests", "pytest -n %s tests" % capped(64)), ("python3 -W ignore -m pytest -vn64", "python3 -W ignore -m pytest -vn" + capped(64)),
+                          ("py.test -n auto", "py.test -n " + j), ("pytest --numprocesses=logical", "pytest --numprocesses=" + j),
+                          ("swift test --parallel --num-workers 64", "swift test -j %s --parallel --num-workers %s" % (j, capped(64))),
+                          ("xcodebuild test -parallel-testing-worker-count 64", "xcodebuild -jobs %s test -parallel-testing-worker-count %s" % (j, capped(64))),
+                          ("xcodebuild test -maximum-parallel-testing-workers 64", "xcodebuild -jobs %s test -maximum-parallel-testing-workers %s" % (j, capped(64)))):
+            line, _ = self.gated(cmd)
+            self.assertTrue(line.endswith("; esac && " + want), (cmd, line))
+
+    def test_a_count_in_a_variable_is_held_to_the_grant_and_never_raised(self):
+        self.write("make", '#!/bin/sh\necho "$*"\n', 0o755)
+        env = dict(self.env, PATH=self.work + os.pathsep + self.env["PATH"])
+        env.pop("CPU_GUARD_JOBS", None)
+        for form in ("make -j$N", 'make -j "$N"', "make --jobs=${N}", 'bash -c "make -j$N"', "export N; bash -c 'make -j$N'"):
+            line, _ = self.gated(form)
+            tail = line.split("; esac && ", 1)[1]
+            for shell in ("sh", "bash", "zsh"):
+                for typed, want in (("3", "3"), ("64", "4"), ("", "4"), ("0", "4"), ("auto", "4"), ("3x", "4")):
+                    r = subprocess.run([shell, "-uc", "N=%s; " % typed + tail], capture_output=True, text=True, env=env, cwd=self.work, timeout=60)
+                    self.assertEqual((r.returncode, re.sub(r"\D", "", r.stdout)), (0, want), (form, shell, typed, r.stdout, r.stderr))
 
     def test_real_make_stays_at_the_grant_in_every_shell(self):
         os.makedirs(os.path.join(self.work, "peak", "run"))
         names = " ".join("t%d" % i for i in range(8))
         self.write("Makefile", 'all: %s\n%s:\n\t@d=peak/run/$@.$$$$; mkdir $$d; ls peak/run | wc -l >> peak/n; sleep 0.3; rmdir $$d\n' % (names, names))
-        for cmd, most in (("make --jobs", 4), ("make -kj64", 4), ("make -j2", 2), ("sh -c 'make -j'", 4),
+        for cmd, most in (("make --jobs", 4), ("make -kj64", 4), ("make -j2", 2), ("sh -c 'make -j'", 4), ('echo "$(make -j64)"', 4), ("MAKEFLAGS=-j64 make", 4), ("N=3; make -j$N", 3),
                           ("bash -c \"sh -c 'make -kj'\"", 4), ('sh -c "bash -c \\"make -j64\\""', 4),
                           ('env A=1 zsh -c "make --jobs && make -j2"', 4)):
             line, _ = self.gated(cmd)

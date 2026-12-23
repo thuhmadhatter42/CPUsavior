@@ -1,15 +1,13 @@
 import contextlib
 import os
-import re
 import signal
 import subprocess
 
-from cpuguard import errors, grants, home, jobserver, keeper, lanes, log, offload, qualify, remote, savior, say, slots, store
+from cpuguard import errors, home, jobserver, keeper, lanes, log, offload, qualify, remote, rules, savior, say, slots, store
 from cpuguard.cmd import jobargs, leave
 
 
 NAME = "run"
-_JVAL = re.compile(r"^\d+$")
 
 
 def add(subparsers):
@@ -21,31 +19,12 @@ def add(subparsers):
     r.add_argument("--return", dest="returns", action="append", default=[], metavar="PATH", help="With --sofia: a file or glob in the repo to copy back from Sofia (repeatable)")
 
 
-def rewrite_argv(argv, jobs):
-    tool, sub = grants.locate(argv)
-    inject = grants.grant_flags(tool, grants.version_of(tool, argv[0]), jobs)
-    out = []
-    i = 0
-    j = str(jobs)
-    found = False
-    while i < len(argv):
-        a = argv[i]
-        if re.match(r"^-j\d+$", a):
-            out.append("-j" + j)
-            found = True
-        elif a in ("-j", "--jobs", "-jobs") and i + 1 < len(argv) and _JVAL.match(argv[i + 1]):
-            out.extend([a, j])
-            found = True
-            i += 1
-        elif re.match(r"^--jobs=\d+$", a):
-            out.append("--jobs=" + j)
-            found = True
-        else:
-            out.append(a)
-        i += 1
-    if inject and not found:
-        out[sub + 1:sub + 1] = list(inject)
-    return out
+def fit_argv(argv, env):
+    try:
+        return rules.load_door().fit_argv(argv, env, os.getcwd())
+    except (errors.GuardError, OSError, subprocess.SubprocessError) as e:
+        log.error("run: the job counts in the command could not be capped (%s: %s); the environment caps still apply" % (type(e).__name__, e))
+        return list(argv)
 
 
 def assess_job(args, argv):
@@ -124,7 +103,7 @@ def execute_local(granted, argv):
         for k, v in slots.caps_env(granted["cores"], keeper.fifo_of(granted)):
             env[k] = v
         env["CPU_GUARD_TICKET"] = granted["ticket"]
-        cmd = rewrite_argv(cmd, granted["cores"])
+        cmd = fit_argv(cmd, env)
         started = lambda pid: record_child(granted, pid)
     cause = "exited"
     try:
@@ -152,7 +131,7 @@ def execute_nested(args, argv, fifo):
                 jobs = 1
             for k, v in slots.caps_env(jobs, fifo):
                 env[k] = v
-            return spawn_and_wait(rewrite_argv(list(argv), jobs), env)
+            return spawn_and_wait(fit_argv(argv, env), env)
     except errors.Interrupted as e:
         return 128 + e.signum
 

@@ -363,22 +363,29 @@ class TheTableOfGrants(unittest.TestCase):
         self.assertEqual(g("ninja", (2, 0), 4), ())
         self.assertEqual(g("swift", None, 4), ("-j", "4"))
         self.assertEqual(g("xcodebuild", None, 4), ("-jobs", "4"))
-        for tool in ("make", "gmake", "cargo", "cmake", "go", "waf"):
+        for tool in ("make", "gmake", "cargo", "cmake", "waf"):
             self.assertEqual(g(tool, None, 4), (), tool)
-
-    def test_locate_finds_the_subcommand_to_inject_after(self):
-        self.assertEqual(cg.grants.locate(["swift", "build"]), ("swift", 1))
-        self.assertEqual(cg.grants.locate(["swift", "package"]), (None, None))
-        self.assertEqual(cg.grants.locate(["/usr/bin/xcodebuild", "-scheme", "X"]), ("xcodebuild", 0))
+        self.assertEqual(g("go", None, 4), ("-p", "4"))
 
     def test_explicit_values_are_rewritten_and_missing_ones_injected(self):
-        rewrite = cg.cmd_run.rewrite_argv
+        door = helpers.load_module(os.path.join(ROOT, "hooks", "cpu-guard-door.py"), "door_fit")
+
+        def rewrite(argv, jobs):
+            return door.fit_argv(argv, dict(os.environ, CPU_GUARD_JOBS=str(jobs)), "/")
+
         self.assertEqual(rewrite(["swift", "build", "-j", "9", "-c", "release"], 3), ["swift", "build", "-j", "3", "-c", "release"])
         self.assertEqual(rewrite(["swift", "test"], 3), ["swift", "test", "-j", "3"])
         self.assertEqual(rewrite(["xcodebuild", "-jobs", "9", "x"], 3), ["xcodebuild", "-jobs", "3", "x"])
         self.assertEqual(rewrite(["xcodebuild", "x"], 3), ["xcodebuild", "-jobs", "3", "x"])
         self.assertEqual(rewrite(["make", "-j8", "all"], 3), ["make", "-j3", "all"])
         self.assertEqual(rewrite(["make", "all"], 3), ["make", "all"])
+        self.assertEqual(rewrite(["make", "-j2", "a b", ""], 3), ["make", "-j2", "a b", ""])
+        self.assertEqual(rewrite(["go", "build", "./..."], 3), ["go", "build", "-p", "3", "./..."])
+        self.assertEqual(rewrite(["mytool", "-j", "8", "it's $HOME\n"], 3), ["mytool", "-j", "3", "it's $HOME\n"])
+        self.assertEqual(rewrite(["env", "MAKEFLAGS=-k -j8", "make"], 3), ["env", "MAKEFLAGS=-k -j3", "make"])
+        self.assertEqual(rewrite(["pytest", "-n", "auto"], 3), ["pytest", "-n", "3"])
+        self.assertEqual(rewrite(["sh", "-c", "make -j2"], 3)[:2], ["sh", "-c"])
+        self.assertEqual(rewrite(["env", "A=1"], 3), ["env", "A=1"])
 
 
 FAKE_TOOL = '#!/bin/sh\nif [ "$1" = --version ]; then echo "${FAKE_NINJA_VERSION:-1.12.1}"; exit 0; fi\necho "args=[$*] J=[$CPU_GUARD_JOBS] CARGO=[$CARGO_BUILD_JOBS] CMAKE=[$CMAKE_BUILD_PARALLEL_LEVEL] FIFO=[${CPU_GUARD_JOBSERVER:+yes}]"\n'

@@ -46,7 +46,7 @@ def folder_name(lane):
 
 
 def temp_folder(lane, ticket):
-    return "Downloads/%s temp/%s-mbp" % (folder_name(lane), ticket)
+    return "%s/%s-%s-mbp" % (cleanup.FOLDER, folder_name(lane), ticket)
 
 
 def home_path(folder):

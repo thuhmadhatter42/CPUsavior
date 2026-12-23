@@ -231,5 +231,5 @@ class PeerCase(helpers.GuardCase):
         return self.cli("run", "--cores", "1", "--lane", "repo", *(list(extra) + ["--", "make", "check"]), cwd=self.repo, **kw)
 
     def remote_temp(self):
-        folder = os.path.join(self.rhome, "Downloads", "repo temp")
+        folder = os.path.join(self.rhome, "Downloads", "CPU Savior")
         return os.listdir(folder) if os.path.isdir(folder) else []

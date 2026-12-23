@@ -7,7 +7,7 @@ from cpuguard import errors, home, log, peers, proctable, store, transport
 
 
 LOCK = os.path.join("peers", "cleanup.lock")
-FOLDER_ROOT = "Downloads/"
+FOLDER = "Downloads/CPU Savior"
 AGED_S = 24 * 3600.0
 ITEM_KEYS = ("tmp", "since_ts", "not_before")
 
@@ -67,9 +67,9 @@ def write(name, items):
 
 
 def safe_folder(tmp):
-    parts = tmp.split("/")
-    if not tmp.startswith(FOLDER_ROOT) or ".." in parts or len(parts) != 3 or not parts[1].endswith(" temp") or not parts[2]:
-        raise errors.GuardError("refusing to clean %r: not a folder under Downloads/<lane> temp/" % tmp)
+    parent, _, name = tmp.rpartition("/")
+    if parent != FOLDER or name in ("", ".", ".."):
+        raise errors.GuardError("refusing to clean %r: not a folder in %s" % (tmp, FOLDER))
     return tmp
 
 

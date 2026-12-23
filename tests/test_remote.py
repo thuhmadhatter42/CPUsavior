@@ -338,41 +338,41 @@ class CleanupQueue(helpers.GuardCase):
         cg.peers.write("sofia", {"name": "sofia", "reachable": True, "trash": "/x/trash"})
 
     def test_retry_never_holds_the_queue_lock_while_it_waits_on_the_network(self):
-        cg.cleanup.write("sofia", [{"tmp": "Downloads/a temp/x", "since_ts": 0, "not_before": 0}])
+        cg.cleanup.write("sofia", [{"tmp": "Downloads/CPU Savior/a-x", "since_ts": 0, "not_before": 0}])
         real = cg.cleanup.trash_folder
 
         def trash_while_a_job_queues(host, peer, tmp):
             with cg.store.locked(timeout=0, name=cg.cleanup.LOCK):
                 pass
-            cg.cleanup.add("sofia", "Downloads/b temp/y", 0)
+            cg.cleanup.add("sofia", "Downloads/CPU Savior/b-y", 0)
             return True
         cg.cleanup.trash_folder = trash_while_a_job_queues
         self.addCleanup(setattr, cg.cleanup, "trash_folder", real)
         self.assertEqual(cg.cleanup.retry("sofia", "h"), 1)
-        self.assertEqual([i["tmp"] for i in cg.cleanup.read("sofia")], ["Downloads/b temp/y"])
+        self.assertEqual([i["tmp"] for i in cg.cleanup.read("sofia")], ["Downloads/CPU Savior/b-y"])
 
     def test_an_item_over_24_hours_is_shown_in_status_and_warned_once(self):
-        cg.cleanup.write("sofia", [{"tmp": "Downloads/a temp/x", "since_ts": time.time() - 25 * 3600, "not_before": 0, "who": "mbp-t-9"}])
+        cg.cleanup.write("sofia", [{"tmp": "Downloads/CPU Savior/a-x", "since_ts": time.time() - 25 * 3600, "not_before": 0, "who": "mbp-t-9"}])
         cg.peers.write("sofia", {"name": "sofia", "reachable": False, "trash": "/x/trash"})
         for _ in range(3):
             self.assertEqual(cg.cleanup.retry("sofia", "h"), 0)
-        warned = [l for l in self.log_text().splitlines() if "WARNING" in l and "Downloads/a temp/x" in l]
+        warned = [l for l in self.log_text().splitlines() if "WARNING" in l and "Downloads/CPU Savior/a-x" in l]
         self.assertEqual(len(warned), 1, self.log_text())
-        self.assertEqual(cg.cleanup.read("sofia")[0]["tmp"], "Downloads/a temp/x")
+        self.assertEqual(cg.cleanup.read("sofia")[0]["tmp"], "Downloads/CPU Savior/a-x")
         aged = self.cli("status", "--json")
         row = json.loads(aged.stdout)["cleanup_aged"][0]
-        self.assertEqual((row["peer"], row["tmp"]), ("sofia", "Downloads/a temp/x"))
+        self.assertEqual((row["peer"], row["tmp"]), ("sofia", "Downloads/CPU Savior/a-x"))
         self.assertGreaterEqual(row["age_h"], 25.0)
         self.assertIn("sofia", row["note"])
 
     def test_a_young_item_is_not_shown_or_warned(self):
-        cg.cleanup.write("sofia", [{"tmp": "Downloads/a temp/x", "since_ts": time.time() - 3600, "not_before": 0}])
+        cg.cleanup.write("sofia", [{"tmp": "Downloads/CPU Savior/a-x", "since_ts": time.time() - 3600, "not_before": 0}])
         cg.cleanup.retry("sofia", "h")
         self.assertNotIn("WARNING", self.log_text())
         self.assertEqual(json.loads(self.cli("status", "--json").stdout)["cleanup_aged"], [])
 
     def test_status_shows_a_corrupt_queue_without_writing_or_logging_and_a_cleanup_sets_it_aside_once(self):
-        cg.cleanup.write("sofia", [{"tmp": "Downloads/a temp/x", "since_ts": 0, "not_before": 0}])
+        cg.cleanup.write("sofia", [{"tmp": "Downloads/CPU Savior/a-x", "since_ts": 0, "not_before": 0}])
         bad = os.path.join(self.home, "peers", "bad.cleanup.json")
         with open(bad, "w") as f:
             f.write("{nope")
@@ -394,19 +394,19 @@ class CleanupQueue(helpers.GuardCase):
         self.assertEqual(json.loads(self.cli("status", "--json").stdout)["cleanup_corrupt"], [])
 
     def test_queuing_a_folder_again_without_a_who_keeps_the_old_who(self):
-        cg.cleanup.add("sofia", "Downloads/a temp/x", 0, "mbp-t-1")
-        cg.cleanup.add("sofia", "Downloads/a temp/x", 5)
+        cg.cleanup.add("sofia", "Downloads/CPU Savior/a-x", 0, "mbp-t-1")
+        cg.cleanup.add("sofia", "Downloads/CPU Savior/a-x", 5)
         self.assertEqual(cg.cleanup.read("sofia")[0]["who"], "mbp-t-1")
 
     def test_queuing_a_folder_again_keeps_its_first_time_and_its_warning(self):
-        cg.cleanup.write("sofia", [{"tmp": "Downloads/a temp/x", "since_ts": 123.0, "not_before": 0, "warned": True}])
-        cg.cleanup.add("sofia", "Downloads/a temp/x", 99.0, "mbp-t-1")
+        cg.cleanup.write("sofia", [{"tmp": "Downloads/CPU Savior/a-x", "since_ts": 123.0, "not_before": 0, "warned": True}])
+        cg.cleanup.add("sofia", "Downloads/CPU Savior/a-x", 99.0, "mbp-t-1")
         item = cg.cleanup.read("sofia")[0]
         self.assertEqual((item["since_ts"], item["warned"], item["not_before"], item["who"]), (123.0, True, 99.0, "mbp-t-1"))
 
     def test_a_reused_job_name_makes_cleanup_wait_and_the_same_folder_is_queued_once(self):
-        cg.cleanup.add("sofia", "Downloads/a temp/t-2-mbp", 0, "mbp-t-2")
-        cg.cleanup.add("sofia", "Downloads/a temp/t-2-mbp", 0, "mbp-t-2")
+        cg.cleanup.add("sofia", "Downloads/CPU Savior/a-t-2-mbp", 0, "mbp-t-2")
+        cg.cleanup.add("sofia", "Downloads/CPU Savior/a-t-2-mbp", 0, "mbp-t-2")
         self.assertEqual(len(cg.cleanup.read("sofia")), 1)
         trashed = []
         real_refresh, real_trash = cg.peers.refresh, cg.cleanup.trash_folder
@@ -419,12 +419,12 @@ class CleanupQueue(helpers.GuardCase):
         self.assertEqual(trashed, [])
         marks["now"] = []
         self.assertEqual(cg.cleanup.retry("sofia", "h"), 1)
-        self.assertEqual(trashed, ["Downloads/a temp/t-2-mbp"])
+        self.assertEqual(trashed, ["Downloads/CPU Savior/a-t-2-mbp"])
         self.assertEqual(cg.cleanup.read("sofia"), [])
 
     def test_a_cleanup_queue_failure_never_loses_the_job_exit_code(self):
         journey = cg.remote.Journey.__new__(cg.remote.Journey)
-        journey.name, journey.host, journey.tmp, journey.ticket = "sofia", "h", "Downloads/a temp/x", "t-1"
+        journey.name, journey.host, journey.tmp, journey.ticket = "sofia", "h", "Downloads/CPU Savior/a-x", "t-1"
         real = cg.cleanup.clean
 
         def refuse(*a):
@@ -604,14 +604,14 @@ class CopyBack(PeerCase):
         self.assertEqual(len(self.remote_temp()), 1)
         row = json.loads(self.cli("status", "--json").stdout)["cleanup_aged"][0]
         self.assertIn("fetch: rsync", row["note"])
-        return os.path.join(self.rhome, "Downloads", "repo temp", self.remote_temp()[0])
+        return os.path.join(self.rhome, "Downloads", "CPU Savior", self.remote_temp()[0])
 
     def test_a_failed_copy_back_keeps_the_folder_says_where_and_exits_74(self):
         r = self.job_that("mkdir -p out && echo result > out/r.txt\n", ["out/r.txt"], "touch \"$HOME/rsync-fails\"\n")
         self.assertEqual(r.returncode, 74, r.stderr)
         line = [l for l in r.stderr.splitlines() if "are kept on sofia" in l]
         self.assertEqual(len(line), 1, r.stderr)
-        self.assertIn("fetch: rsync -a -s -L 'fakehost:Downloads/repo temp/", line[0])
+        self.assertIn("fetch: rsync -a -s -L 'fakehost:Downloads/CPU Savior/repo-", line[0])
         folder = self.kept()
         self.assertTrue(os.path.exists(os.path.join(folder, "out", "r.txt")))
         shutil.rmtree(folder)
@@ -840,7 +840,7 @@ class KilledDriver(PeerCase):
         p.kill()
         p.wait(timeout=30)
         open(os.path.join(self.rhome, "job-stop"), "w").close()
-        self.wait_until(lambda: glob.glob(os.path.join(self.rhome, "Downloads", "repo temp", "*", ".cpu-savior.alive")) and any("done " in open(a).read() for a in glob.glob(os.path.join(self.rhome, "Downloads", "repo temp", "*", ".cpu-savior.alive"))), timeout=120)
+        self.wait_until(lambda: glob.glob(os.path.join(self.rhome, "Downloads", "CPU Savior", "*", ".cpu-savior.alive")) and any("done " in open(a).read() for a in glob.glob(os.path.join(self.rhome, "Downloads", "CPU Savior", "*", ".cpu-savior.alive"))), timeout=120)
         for _ in range(3):
             self.ok("link", "refresh", "sofia")
         self.assertEqual(len(self.remote_temp()), 1)
@@ -851,7 +851,7 @@ class KilledDriver(PeerCase):
 
 class TempParent(PeerCase):
     def test_the_lane_temp_folder_is_removed_only_when_it_is_empty(self):
-        parent = os.path.join(self.rhome, "Downloads", "repo temp")
+        parent = os.path.join(self.rhome, "Downloads", "CPU Savior")
         self.hog()
         self.assertEqual(self.job().returncode, 0)
         self.assertFalse(os.path.exists(parent))
@@ -1373,7 +1373,7 @@ class OutputNeverHoldsTheFolder(StreamCase):
 
     def test_a_folder_with_a_live_job_is_not_trashed_even_before_the_peer_shows_the_job(self):
         script = "echo $$ > %s; sleep 3" % shlex.quote(os.path.join(self.rhome, "job.pid"))
-        tmp = "Downloads/repo temp/t-9-mbp"
+        tmp = "Downloads/CPU Savior/repo-t-9-mbp"
         folder = os.path.join(self.rhome, tmp)
         os.makedirs(folder)
         self.folder = folder
@@ -1400,7 +1400,7 @@ class LeftoverProcess(StreamCase):
         return child
 
     def test_a_leftover_process_waits_out_the_settle_time_then_gets_its_own_reason_logged_once_and_shown_in_status(self):
-        tmp = "Downloads/repo temp/t-9-mbp"
+        tmp = "Downloads/CPU Savior/repo-t-9-mbp"
         child = self.start_leftover(tmp)
         self.ok("link", "refresh", "sofia")
         self.assertFalse(cg.cleanup.clean("sofia", "fakehost", tmp, 0.0, "mbp-t-9"))
@@ -1421,7 +1421,7 @@ class LeftoverProcess(StreamCase):
         self.assertFalse(os.path.exists(self.folder))
 
     def test_the_last_known_reason_stays_while_the_peer_cannot_be_asked(self):
-        tmp = "Downloads/repo temp/t-7-mbp"
+        tmp = "Downloads/CPU Savior/repo-t-7-mbp"
         self.ok("link", "refresh", "sofia")
         cg.cleanup.write("sofia", [{"tmp": tmp, "since_ts": time.time(), "not_before": 0, "leftover": "4242"}])
         open(os.path.join(self.rhome, "unreachable"), "w").close()
@@ -1435,7 +1435,7 @@ class LeftoverProcess(StreamCase):
         self.assertNotIn("leftover", cg.cleanup.read("sofia")[0])
 
     def test_a_relay_still_alive_within_the_settle_time_is_running_not_a_leftover(self):
-        tmp = "Downloads/repo temp/t-6-mbp"
+        tmp = "Downloads/CPU Savior/repo-t-6-mbp"
         folder = os.path.join(self.rhome, tmp)
         os.makedirs(folder)
         peer = {"trash": os.path.join(self.rhome, "fakebin", "trash")}
@@ -1449,7 +1449,7 @@ class LeftoverProcess(StreamCase):
             self.assertEqual(held.exception.leftover, leftover)
 
     def test_a_reused_pid_with_another_start_time_does_not_hold_a_folder(self):
-        tmp = "Downloads/repo temp/t-8-mbp"
+        tmp = "Downloads/CPU Savior/repo-t-8-mbp"
         folder = os.path.join(self.rhome, tmp)
         os.makedirs(folder)
         alive = os.path.join(folder, cg.transport.ALIVE)

@@ -109,10 +109,13 @@ class DoorRules(test_hook.DoorCase):
                     "ffmpeg-tool --help", "ls ffmpeg"):
             self.passes(cmd)
 
-    def test_custom_rules_never_get_a_j_cap(self):
+    def test_custom_rules_cap_a_typed_count_and_touch_nothing_else(self):
         self.add("--comm", "ffmpeg")
-        line, _ = self.gated("ffmpeg -j 3 -i a b")
-        self.assertTrue(line.endswith("ffmpeg -j 3 -i a b"), line)
+        line, _ = self.gated("ffmpeg -j 32 -i a b")
+        self.assertTrue(line.endswith('ffmpeg -j "$((${CPU_GUARD_JOBS:-4}<32?${CPU_GUARD_JOBS:-4}:32))" -i a b'), line)
+        for cmd in ("ffmpeg -i a b", "ffmpeg -j -i a", "ffmpeg -j $N", "ffmpeg -jobs", "ffmpeg --jobs=fast"):
+            line, _ = self.gated(cmd)
+            self.assertTrue(line.endswith("; esac && " + cmd), line)
 
     def test_match_rule_is_a_glob_on_the_command_line(self):
         self.add("--match", "*render-all*")
