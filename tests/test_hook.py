@@ -469,6 +469,12 @@ class Fixtures(DoorCase):
                           ('echo "$(make -j64)"', 'echo "$(make -j%s)"' % capped(64)), ('echo "`make -j64`"', 'echo "`make -j%s`"' % capped(64)),
                           ('X="$(cd "$(dirname "$0")" && make -j64 | tail -1)"', 'X="$(cd "$(dirname "$0")" && make -j%s | tail -1)"' % capped(64)),
                           ("make $(flags) -j64 all", "make $(flags) -j%s all" % capped(64)),
+                          ('echo `printf "a\\n"; make -j64`', 'echo `printf "a\\n"; make -j%s`' % capped(64)), ("log=`cd a\\ b; make -j64`", "log=`cd a\\ b; make -j%s`" % capped(64)),
+                          ("echo ${X:-$(make -j64)}", "echo ${X:-$(make -j%s)}" % capped(64)), ('echo "${X:-"$(make -j64)"}"', 'echo "${X:-"$(make -j%s)"}"' % capped(64)),
+                          ("echo $(( $(make -j64) + 1 ))", "echo $(( $(make -j%s) + 1 ))" % capped(64)),
+                          ("echo $(case a in a) make -j64;; esac)", "echo $(case a in a) make -j%s;; esac)" % capped(64)),
+                          ('echo "$(case a in (a) make -j64;; esac)"', 'echo "$(case a in (a) make -j%s;; esac)"' % capped(64)),
+                          ("uv run --with pytest-xdist pytest -n 64", "uv run --with pytest-xdist pytest -n " + capped(64)), ("poetry run make -j64", "poetry run make -j" + capped(64)),
                           ('bash -c "echo $(make -j64)"', 'bash -c "echo $(make -j%s)"' % capped(64))):
             line, _ = self.gated(cmd)
             self.assertTrue(line.endswith("; esac && " + want), (cmd, line))
@@ -476,9 +482,14 @@ class Fixtures(DoorCase):
     def test_a_text_that_only_mentions_a_build_passes(self):
         for cmd in ("git commit -m \"$(cat <<'EOF'\ndon't (panic\nmake -j8 \"all\"\nEOF\n)\"", 'echo "$(git log) make -j8"', "echo '$(make -j8)'",
                     'echo "\\$(make -j8)"', 'echo "$((3 + 4)) make"', "echo $'it\\'s; make -j8'", 'echo "$(ls # don\'t; make\n)"', 'X="$(echo make)"',
-                    "pytest", "pytest -n 0", "pytest -n1", "pytest tests -k n8", "python3 -m pytest -q", "pytest -n 8 --collect-only", "MAKEFLAGS=-j8 ls",
-                    'echo "$(' * 200 + "make"):
+                    "pytest", "pytest -n 0", "pytest -n1", "pytest tests -k n8", "python3 -m pytest -q", "pytest -n 8 --collect-only", "MAKEFLAGS=-j8 ls", "uv run script.py", "uv pip install make", "uv run pytest",
+                    'echo "$(echo case) make"', "echo \"${X:-it's} make\""):
             self.passes(cmd)
+
+    def test_deep_and_broken_nesting_never_reaches_the_time_limit(self):
+        for cmd in ('echo "$(' * 200 + "make", 'echo "$(' * 60 + "make" + ')"' * 60, "make " + "x$(a) " * 5000, "echo `" * 201 + "make", '"$(' * 5000, "$(" * 1000 + "make" + ")" * 1000):
+            r = self.door(cmd)
+            self.assertEqual((r.returncode, r.cut_off), (0, 0), cmd[:40])
 
     def test_settings_typed_on_the_command_are_capped(self):
         j = '"${CPU_GUARD_JOBS:-4}"'
@@ -488,7 +499,8 @@ class Fixtures(DoorCase):
                           ('export MAKEFLAGS="$MAKEFLAGS -j$(nproc)"; make', 'export MAKEFLAGS="$MAKEFLAGS -j%s"; make' % j[1:-1]),
                           ("CARGO_BUILD_JOBS=64 cargo build", "CARGO_BUILD_JOBS=%s cargo build" % c), ("JOBS=$(nproc) ./build.sh", "JOBS=%s ./build.sh" % j),
                           ("bash -c 'MAKEFLAGS=-j64 make'", "bash -c 'MAKEFLAGS=-j%s make'" % c), ('MAKEFLAGS=-j"64" make', "MAKEFLAGS=-j%s make" % c),
-                          ('echo "MAKEFLAGS=-j64"; make', 'echo "MAKEFLAGS=-j64"; make'), ("MAKEFLAGS=-k make", "MAKEFLAGS=-k make")):
+                          ('echo "MAKEFLAGS=-j64"; make', 'echo "MAKEFLAGS=-j64"; make'), ("MAKEFLAGS=-k make", "MAKEFLAGS=-k make"),
+                          ("MAKEFLAGS=j64 make", "MAKEFLAGS=j%s make" % c), ("MAKEFLAGS+=' -j64' make", "MAKEFLAGS+=' -j'%s'' make" % c)):
             line, _ = self.gated(cmd)
             self.assertTrue(line.endswith("; esac && " + want), (cmd, line))
 

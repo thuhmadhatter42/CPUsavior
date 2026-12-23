@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shlex
 import time
 
@@ -8,6 +9,7 @@ from cpuguard import errors, home, log, peers, proctable, store, transport
 
 LOCK = os.path.join("peers", "cleanup.lock")
 FOLDER = "Downloads/CPU Savior"
+BEFORE_0_1_15 = re.compile(r"Downloads/[^/]+ temp/t-[0-9]+-mbp")
 AGED_S = 24 * 3600.0
 ITEM_KEYS = ("tmp", "since_ts", "not_before")
 
@@ -68,7 +70,7 @@ def write(name, items):
 
 def safe_folder(tmp):
     parent, _, name = tmp.rpartition("/")
-    if parent != FOLDER or name in ("", ".", ".."):
+    if (parent != FOLDER or name in ("", ".", "..")) and not BEFORE_0_1_15.fullmatch(tmp):
         raise errors.GuardError("refusing to clean %r: not a folder in %s" % (tmp, FOLDER))
     return tmp
 

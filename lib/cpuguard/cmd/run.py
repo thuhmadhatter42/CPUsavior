@@ -22,7 +22,7 @@ def add(subparsers):
 def fit_argv(argv, env):
     try:
         return rules.load_door().fit_argv(argv, env, os.getcwd())
-    except (errors.GuardError, OSError, subprocess.SubprocessError) as e:
+    except (errors.GuardError, OSError, RecursionError, subprocess.SubprocessError) as e:
         log.error("run: the job counts in the command could not be capped (%s: %s); the environment caps still apply" % (type(e).__name__, e))
         return list(argv)
 

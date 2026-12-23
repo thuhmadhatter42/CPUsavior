@@ -234,11 +234,11 @@ final class ProFeaturesTests: DecodingTestCase {
     }
 
     private func kept(_ note: String, _ age: Double, _ peer: String = "sofia", _ tmp: String = "a") -> [String: Any] {
-        ["peer": peer, "tmp": "Downloads/x temp/\(tmp)", "age_h": age, "note": note]
+        ["peer": peer, "tmp": "Downloads/CPU Savior/x-\(tmp)", "age_h": age, "note": note]
     }
 
     func testTheCleanupLineSaysWhenThePersonIsNeeded() throws {
-        let results = "cut off: results of t-1 are kept on sofia in ~/Downloads/x temp/a; fetch: rsync"
+        let results = "cut off: results of t-1 are kept on sofia in ~/Downloads/CPU Savior/x-a; fetch: rsync"
         let leftover = "folder kept: leftover process 41 of finished job t-2 still running on sofia"
         let waiting = "not cleaned yet: waiting for sofia to be reachable and to show the job gone"
         func line(_ extra: [String: Any]) throws -> String? { JobText.cleanupLine(try cleanup(extra)) }

@@ -337,6 +337,13 @@ class CleanupQueue(helpers.GuardCase):
         self.addCleanup(cg.log.reset_logs)
         cg.peers.write("sofia", {"name": "sofia", "reachable": True, "trash": "/x/trash"})
 
+    def test_only_our_own_folders_are_ever_trashed(self):
+        for tmp in ("Downloads/CPU Savior/artemis-t-5-mbp", "Downloads/x temp/t-1-mbp"):
+            self.assertEqual(cg.cleanup.safe_folder(tmp), tmp)
+        for tmp in ("Downloads", "Downloads/CPU Savior", "Downloads/CPU Savior/", "Downloads/CPU Savior/..", "Downloads/CPU Savior/a/b", "Downloads/x temp/notes",
+                    "Downloads/x temp/t-1-mbp/..", "Downloads/x temp/../t-1-mbp", "/Downloads/CPU Savior/a", "Documents/x temp/t-1-mbp", "Downloads/x temp/t-1-mbp\n"):
+            self.assertRaises(cg.errors.GuardError, cg.cleanup.safe_folder, tmp)
+
     def test_retry_never_holds_the_queue_lock_while_it_waits_on_the_network(self):
         cg.cleanup.write("sofia", [{"tmp": "Downloads/CPU Savior/a-x", "since_ts": 0, "not_before": 0}])
         real = cg.cleanup.trash_folder
@@ -1599,10 +1606,10 @@ class OddPaths(OddRoot, PeerCase):
 class OddCleanup(OddRoot, StreamCase):
     def test_cleanup_trashes_exactly_the_folder_it_was_given(self):
         downloads = os.path.join(self.rhome, "Downloads")
-        lane = "a " + ODD_IN_GIT + " temp"
-        name = "t-1 'q' $HOME-mbp"
+        lane = "CPU Savior"
+        name = "a " + ODD_IN_GIT + "-t-1 'q' $HOME-mbp"
         target = os.path.join(downloads, lane, name)
-        decoys = [os.path.join(downloads, lane, "t-1"), os.path.join(downloads, "a", "keep"), os.path.join(downloads, "od", "keep")]
+        decoys = [os.path.join(downloads, lane, "a"), os.path.join(downloads, "a", "keep"), os.path.join(downloads, "od", "keep")]
         for d in [target] + decoys:
             os.makedirs(d)
         peer = {"trash": os.path.join(self.rhome, "fakebin", "trash")}

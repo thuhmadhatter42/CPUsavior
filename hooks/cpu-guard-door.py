@@ -56,9 +56,18 @@ def opens_heredoc(s, i):
     return s[i:i + 2] == "<<" and s[i:i + 3] != "<<<"
 
 
+COMMAND_NEXT = re.compile(r"(?:^|[;&|({\n]|\b(?:do|then|else))[ \t]*$")
+
+
+def word_at(s, j, word):
+    end = j + len(word)
+    return s[j:end] == word and not s[j - 1:j].isalnum() and not (s[end:end + 1].isalnum() or s[end:end + 1] == "_")
+
+
 @functools.lru_cache(maxsize=4096)
 def _balanced(s, i):
     depth = 0
+    cases = []
     n = len(s)
     j = i
     pending = []
@@ -83,6 +92,14 @@ def _balanced(s, i):
         elif c == "\n" and pending:
             j = _skip_heredocs(s, j + 1, pending)
             pending = []
+        elif word_at(s, j, "case") and COMMAND_NEXT.search(s, max(i, j - 40), j):
+            cases.append(depth)
+            j += 4
+        elif cases and word_at(s, j, "esac"):
+            cases.pop()
+            j += 4
+        elif c == ")" and cases and cases[-1] == depth:
+            j += 1
         elif c == ")":
             depth -= 1
             j += 1
@@ -97,8 +114,33 @@ def _balanced(s, i):
 Char = collections.namedtuple("Char", "val start end live run")
 
 
-def raw_chars(s, start, end, run):
-    return [Char(s[p], p, p + 1, True, run) for p in range(start, end)]
+def raw_chars(s, start, end, spans=()):
+    return [Char(s[p], p, p + 1, True, any(a <= p < b for a, b in spans)) for p in range(start, end)]
+
+
+def closing_backquote(s, i):
+    while i < len(s):
+        if s[i] == "`":
+            return i
+        i += 2 if s[i] == "\\" else 1
+    return None
+
+
+def spans_within(s, i, end, close=None):
+    spans = []
+    while i < end:
+        if s[i] == close:
+            return i + 1, spans
+        found = expansion(s, i) if s[i] in "$`" else None
+        if found:
+            i, inner = found
+            spans.extend(inner)
+        elif s[i] == '"':
+            _, i, inner = double_quoted(s, i + 1)
+            spans.extend(inner)
+        else:
+            i += 2 if s[i] == "\\" else 1
+    return None if close else (end, spans)
 
 
 def expansion(s, i):
@@ -106,26 +148,29 @@ def expansion(s, i):
         end = _balanced(s, i + 1)
         if end is None:
             return None
-        return end, None if s[i:i + 3] == "$((" else (i + 2, end - 1)
+        return (end, spans_within(s, i + 3, end)[1]) if s[i:i + 3] == "$((" else (end, [(i + 2, end - 1)])
     if s[i:i + 2] == "${":
+        found = spans_within(s, i + 2, len(s), "}")
+        if found:
+            return found
         end = s.find("}", i)
-        return (len(s) if end == -1 else end + 1), None
+        return (len(s) if end == -1 else end + 1), []
     if s[i:i + 1] == "`":
-        end = s.find("`", i + 1)
-        return None if end == -1 else (end + 1, None if "\\" in s[i:end] else (i + 1, end))
+        end = closing_backquote(s, i + 1)
+        return None if end is None else (end + 1, [(i + 1, end)])
     return None
 
 
+@functools.lru_cache(maxsize=4096)
 def double_quoted(s, i):
     chars, subs = [], []
     n = len(s)
     while i < n and s[i] != '"':
         found = expansion(s, i) if s[i] in "$`" else None
-        if found and s[i:i + 2] != "${":
+        if found:
             end, inner = found
-            chars.extend(raw_chars(s, i, end, inner is not None))
-            if inner:
-                subs.append(inner)
+            chars.extend(raw_chars(s, i, end, inner))
+            subs.extend(inner)
             i = end
         elif s[i] == "\\" and s[i + 1:i + 2] == "\n":
             i += 2
@@ -244,8 +289,7 @@ def tokenize(s):
             if found:
                 j, inner = found
                 buf.append(s[i:j])
-                if inner:
-                    subs.append(inner)
+                subs.extend(inner)
                 i = j
             elif c == "\\":
                 buf.append(s[i + 1:i + 2])
@@ -270,7 +314,7 @@ def tokenize(s):
     return segs
 
 
-ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
+ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$", re.S)
 SKIP_KW = ("{", "!", "if", "then", "do", "else", "elif", "while", "until")
 FLAG_SKIP = ("time", "command", "exec", "nohup", "builtin")
 JVAL = re.compile(r"^(\d+|\$.*|`.*)$")
@@ -306,6 +350,11 @@ VALUE_FLAGS["sudo"] = ("-C", "-D", "-g", "-h", "-p", "-R", "-r", "-t", "-T", "-U
                        "--host", "--prompt", "--chroot", "--role", "--type", "--command-timeout", "--other-user", "--user")
 VALUE_FLAGS["xargs"] = ("-E", "-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "-a", "-d", "--arg-file", "--delimiter",
                         "--max-args", "--max-procs", "--max-chars")
+VALUE_FLAGS["uv"] = ("--with", "--with-editable", "--with-requirements", "--extra", "--group", "--only-group", "--no-group", "--env-file",
+                     "--python", "-p", "--project", "--directory", "--package", "--index", "--default-index", "--index-url", "-i",
+                     "--extra-index-url", "--find-links", "-f", "--resolution", "--prerelease", "--cache-dir", "--config-file", "--from")
+VALUE_FLAGS["poetry"] = ("-C", "--directory", "-P", "--project")
+RUN_IN_VENV = {"uv": ("run",), "uvx": (), "poetry": ("run",), "pipenv": ("run",), "pdm": ("run",)}
 CLUSTERED = ("sudo", "xargs")
 WRAPPERS = FLAG_SKIP + ("nice", "env", "caffeinate", "arch", "timeout", "gtimeout", "xcrun", "sudo", "xargs")
 WRAPPER_POSITIONAL = {"timeout": TIMEOUT_DUR, "gtimeout": TIMEOUT_DUR}
@@ -362,6 +411,17 @@ def only_looks_up(wrapper, flags):
     return wrapper == "sudo" and ("l" in letters or "--list" in flags)
 
 
+def venv_command(seg, i):
+    name = os.path.basename(seg[i].val)
+    key = "uv" if name == "uvx" else name
+    for word in RUN_IN_VENV[name] + ("",):
+        k, _ = _arg_start(key, [t.val for t in seg[i + 1:]])
+        i += 1 + k
+        if word and (i >= len(seg) or seg[i].val != word):
+            return None
+    return i if i < len(seg) else None
+
+
 def strip_prefix(seg, wraps=None):
     i, n, env = 0, len(seg), {}
     while i < n:
@@ -383,6 +443,8 @@ def strip_prefix(seg, wraps=None):
             i += 1 + k
             if w in WRAPPER_POSITIONAL and i < n and WRAPPER_POSITIONAL[w].match(seg[i].val):
                 i += 1
+        elif os.path.basename(v) in RUN_IN_VENV and venv_command(seg, i):
+            i = venv_command(seg, i)
         else:
             break
     return i, env
@@ -831,7 +893,7 @@ def pieces_of(raw):
                 out.append(Piece("", []))
             found = expansion(raw, i) if raw[i] in "$`" else None
             end = found[0] if found else i + 1
-            out[-1].chars.extend(raw_chars(raw, i, end, bool(found and found[1])) if found or raw[i] in "$`*?[{~"
+            out[-1].chars.extend(raw_chars(raw, i, end, found[1] if found else ()) if found or raw[i] in "$`*?[{~"
                                  else [Char(raw[i], i, end, False, False)])
             i = end
     return out
@@ -900,7 +962,7 @@ def inner_edits(seg, cwd, lane_cores):
 
 COUNT_SETTINGS = ("JOBS", "CMAKE_BUILD_PARALLEL_LEVEL", "CTEST_PARALLEL_LEVEL", "CARGO_BUILD_JOBS")
 FLAG_SETTINGS = ("MAKEFLAGS", "GNUMAKEFLAGS")
-FLAG_COUNT = re.compile(r"(?:^|(?<=\s))(?:-[A-Za-z]*?j[ \t]*|--jobs(?:=|[ \t]+|$))(\d+|\$\([^()]*\)|\$\{\w+\}|\$\w+|`[^`]*`|)(?=\s|$)")
+FLAG_COUNT = re.compile(r"(?:^[A-Za-z]*?j[ \t]*|(?:^|(?<=\s))-[A-Za-z]*?j[ \t]*|(?:^|(?<=\s))--jobs(?:=|[ \t]+|$))(\d+|\$\([^()]*\)|\$\{\w+\}|\$\w+|`[^`]*`|)(?=\s|$)")
 EXPORTS = ("export", "declare", "typeset", "local", "readonly")
 
 

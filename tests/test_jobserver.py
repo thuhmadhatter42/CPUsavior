@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 import helpers
-from helpers import GuardCase, CLI, PY, SPACELESS_ROOT
+from helpers import GuardCase, CLI, PY, ROOT, SPACELESS_ROOT
 from test_hook import DoorCase
 from test_keeper import KeeperCase, alive
 
@@ -386,6 +386,7 @@ class TheTableOfGrants(unittest.TestCase):
         self.assertEqual(rewrite(["pytest", "-n", "auto"], 3), ["pytest", "-n", "3"])
         self.assertEqual(rewrite(["sh", "-c", "make -j2"], 3)[:2], ["sh", "-c"])
         self.assertEqual(rewrite(["env", "A=1"], 3), ["env", "A=1"])
+        self.assertRaises(RecursionError, rewrite, ["sh", "-c", "$(" * 1000 + "make" + ")" * 1000], 3)
 
 
 FAKE_TOOL = '#!/bin/sh\nif [ "$1" = --version ]; then echo "${FAKE_NINJA_VERSION:-1.12.1}"; exit 0; fi\necho "args=[$*] J=[$CPU_GUARD_JOBS] CARGO=[$CARGO_BUILD_JOBS] CMAKE=[$CMAKE_BUILD_PARALLEL_LEVEL] FIFO=[${CPU_GUARD_JOBSERVER:+yes}]"\n'
