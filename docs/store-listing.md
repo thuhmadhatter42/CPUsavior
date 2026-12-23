@@ -34,7 +34,7 @@ Tagline length: 50 characters (limit 60).
 
 ### Description
 
-If you run several Claude Code sessions at once, they can all start a build at the same moment and bury your Mac: fans roar, everything crawls. CPU Savior puts a door in front of those builds. Each project gets a lane, and a lane runs one build at a time with a number of CPU cores you choose. If the Mac is full, the next build waits in line and starts when there is room. The door sizes itself to your Mac (its cores and memory), and while builds are already running it also holds the next one until the Mac's load drops. Nothing that is already running is ever paused or stopped; the door only decides who goes in next.
+If you run several Claude Code sessions at once, they can all start a build at the same moment and bury your Mac: fans roar, everything crawls. CPU Savior puts a door in front of those builds. Each project gets a lane with a number of CPU cores you choose. If the Mac is full, the next build waits in line and starts when there is room. The door sizes itself to your Mac: it looks at the cores and memory that are free right now before it lets the next build in. Nothing that is already running is ever paused or stopped; the door only decides who goes in next.
 
 The app lives in your menu bar and shows how many cores are in use, what is running, who is waiting and why. You can change a lane's cores and priority, close a lane's door, or change how many cores the door hands out in total. Changes apply to the next build that starts.
 
@@ -44,7 +44,7 @@ The first time you open it, a card in the window offers "Connect to Claude Code"
 
 ### Permissions
 
-CPU Savior makes no network connections of its own. It reads and writes only these places, and the first three only after you click Connect to Claude Code:
+CPU Savior goes online for two things only: it checks GitHub for a new version of itself, and if you link a second Mac it talks to that Mac over ssh. It reads and writes only these places, and the first three only after you click Connect to Claude Code:
 
 - `~/.claude/settings.json`: adds one entry (a "PreToolUse" hook for Bash). A backup copy is saved in `~/.claude/archive/` first. Disconnect removes the entry again.
 - `~/.claude/scripts/cpu-guard` and `~/.claude/scripts/cpu-guard-lib/`: the helper command.
@@ -56,7 +56,7 @@ To show which session started what, it reads the list of running processes on yo
 
 Disconnect and Uninstall move files to the Trash; they never delete outright.
 
-Claims to re-check before going live: "no network connections" is from reading the source (no network call is wired; the update checker is off without a feed address), not from a packet capture. The Connect step was run only against a temporary folder in tests, not yet on a second Mac. The .pkg itself has not been installed on any Mac (that needs a password).
+Claims to re-check before going live: "goes online for two things only" is from reading the source, not from a packet capture. The version notes say "First public release": check them against the GitHub release list. The .pkg was installed on J's MacBook (0.1.10 and 0.1.11, 2026-12-22).
 
 ## CLI (needs `~/.goatd/publisher.key` — J makes it in the browser)
 

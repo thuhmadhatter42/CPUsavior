@@ -88,7 +88,7 @@ must not retry.
   thread on the Mac. On 2026-12-12 20:38 it read 176 with the CPU about 75% busy and 6 cores free, and the
   gate (limit 11) held a 4-core job for 15 minutes. A `load_limit` left in `config.json` is dropped on the
   next CLI read, logged (`config: retired load_limit=...`).
-  Each waiting job's `blocked_by` is one of `door closed`, `cores`, `load`, `memory`, or `ready` (nothing holds it: it goes in at
+  Each waiting job's `blocked_by` is one of `door closed`, `cores` (also sent for a reached ceiling), `ram`, `load`, `memory`, or `ready` (nothing holds it: it goes in at
   its next poll; `lane busy` is never sent since 0.1.9). A job behind a blocked head shows the head's reason. `reason` says it
   with numbers, the deciding fact first so a cut-off line keeps it: `1.6 free, needs 2 to start (4 cores)`,
   `ceiling reached, needs 4 cores`, `memory pressure warn`, `door closed`, `behind thekitchen (t-1096, #1)`.
