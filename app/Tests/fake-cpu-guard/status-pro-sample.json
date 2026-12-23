@@ -20,7 +20,7 @@
  },
  "memory_limit": "warn",
  "default_cores": 4,
- "cores_in_use": 6,
+ "cores_in_use": 6, "cores_counted": 6.0,
  "load": [
   5.1,
   6.0,
