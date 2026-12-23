@@ -462,6 +462,8 @@ class RemoteJobCase(PeerCase):
         while time.time() < end and os.path.exists(os.path.join(self.rhome, "job-running")) and not os.path.exists(os.path.join(self.rhome, "job-exited")):
             time.sleep(0.1)
 
+    UNTIL_STOPPED = 'while [ -d "$HOME" ] && [ ! -e "$HOME/job-stop" ]; do sleep 0.2; done\n'
+
     def remote_cargo(self, body):
         fakepeer.write_exec(os.path.join(self.rhome, "fakebin", "cargo"), "#!/bin/sh\n" + body)
 
@@ -507,7 +509,7 @@ class UnreadableRecord(helpers.GuardCase):
 
 class Interrupt(RemoteJobCase):
     def test_the_interrupt_reaches_the_remote_job_and_the_folder_goes_only_after_it_exits(self):
-        self.remote_cargo("trap 'sleep 2; touch \"$HOME/job-exited\"; exit 143' TERM\ntouch \"$HOME/job-running\"\nwhile :; do sleep 0.2; done\n")
+        self.remote_cargo("trap 'sleep 2; touch \"$HOME/job-exited\"; exit 143' TERM\ntouch \"$HOME/job-running\"\n" + self.UNTIL_STOPPED)
         p = self.start("20")
         p.send_signal(signal.SIGTERM)
         self.assertEqual(p.wait(timeout=30), 143)
@@ -528,7 +530,7 @@ class Interrupt(RemoteJobCase):
         self.assertEqual(self.remote_temp(), [])
 
     def test_a_job_that_will_not_exit_keeps_its_folder_and_the_cleanup_is_queued(self):
-        self.remote_cargo("trap '' TERM INT\ntouch \"$HOME/job-running\"\nwhile [ ! -e \"$HOME/job-stop\" ]; do sleep 0.2; done\ntouch \"$HOME/job-exited\"\n")
+        self.remote_cargo("trap '' TERM INT\ntouch \"$HOME/job-running\"\n" + self.UNTIL_STOPPED + "touch \"$HOME/job-exited\"\n")
         p = self.start("1")
         p.send_signal(signal.SIGINT)
         self.assertEqual(p.wait(timeout=120), 130)
@@ -552,7 +554,7 @@ class Interrupt(RemoteJobCase):
 class LostWhileRunning(RemoteJobCase):
     def test_a_lost_connection_keeps_the_folder_until_her_guard_shows_the_job_gone(self):
         open(os.path.join(self.rhome, "cut-early"), "w").close()
-        self.remote_cargo("echo go\ntouch \"$HOME/job-running\"\nwhile [ ! -e \"$HOME/job-stop\" ]; do sleep 0.2; done\ntouch \"$HOME/job-exited\"\n")
+        self.remote_cargo("echo go\ntouch \"$HOME/job-running\"\n" + self.UNTIL_STOPPED + "touch \"$HOME/job-exited\"\n")
         self.hog()
         r = self.cli("run", "--cores", "1", "--lane", "repo", "--", "cargo", "test", cwd=self.repo)
         self.assertEqual(r.returncode, 255, (r.stdout, r.stderr))
@@ -1157,7 +1159,7 @@ class PidReuse(StreamCase):
 
 class OrphanedChild(StreamCase):
     def test_a_child_left_holding_the_job_output_never_holds_the_stream_and_is_never_signalled(self):
-        script = "sh -c 'while :; do echo orphan-noise; sleep 0.2; done' & echo $! > %s; echo hello" % shlex.quote(os.path.join(self.rhome, "orphan.pid"))
+        script = "sh -c 'while [ -d \"$0\" ]; do echo orphan-noise; sleep 0.2; done' %s & echo $! > %s; echo hello" % (shlex.quote(self.rhome), shlex.quote(os.path.join(self.rhome, "orphan.pid")))
         out = Recorder()
         started = time.time()
         rc = self.stream(script, out)
