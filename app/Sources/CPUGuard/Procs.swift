@@ -183,7 +183,7 @@ enum ProcText {
 
 struct HotTracker: Equatable {
     static let window: TimeInterval = 30
-    static let maxGap: TimeInterval = 10
+    static let maxGap: TimeInterval = 13
 
     struct Streak: Equatable {
         var since: Date

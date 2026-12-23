@@ -46,7 +46,7 @@ Your lanes and the queue (<code>~/.cpu-guard</code>) stay. Open Claude Code sess
 <h2>How it works</h2>
 <p>The app never writes the guard's files. It runs the <code>cpu-guard</code> command
 (<code>~/.claude/scripts/cpu-guard</code>): <code>status --json</code> every 2 seconds and <code>procs --json</code> every
-3 seconds to read, and <code>lane set &lt;lane&gt; --cores N | --priority P | --door open|closed</code>,
+3 seconds to read (every 5 and 6 seconds while the window is closed), and <code>lane set &lt;lane&gt; --cores N | --priority P | --door open|closed</code>,
 <code>pool set N</code>, <code>pool auto</code> and <code>rule add --comm &lt;program&gt;</code> to change.
 An older <code>cpu-guard</code> without <code>procs</code> leaves the Agents section saying so; Connect to Claude Code updates it.</p>
 <h2>Problems</h2>
