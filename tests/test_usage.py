@@ -128,6 +128,14 @@ class SampleJob(GuardCase):
         self.assertGreater(run["cores_now"], 0.3)
         self.assertGreater(cg.proctable.ps_times([1])[1], 0)
 
+    def test_a_failed_process_table_ends_the_discount(self):
+        r = {"ticket": "t-1", "lane": "a", "cores": 6, "pids": [1], "since_ts": 0.0, "cpu_at": 990.0, "mem_at": 990.0, "cores_now": 0.4, "cores_peak": 0.4}
+        self.assertEqual(cg.admission.counted_cores(r), 1.0)
+        with mock.patch.object(cg.proctable, "table", side_effect=OSError("gone")), mock.patch.object(cg.log, "error") as told:
+            self.assertFalse(cg.usage.measure({"running": [r], "queue": []}, 1000.0))
+        told.assert_called_once()
+        self.assertEqual(cg.admission.counted_cores(r), 6)
+
     def test_the_recent_peak_of_a_job_rises_at_once_and_fades_slowly(self):
         def sample(cores, t, hidden={}):
             return {"cpu_ns": 0, "t": t, "cores_now": cores, "unread": 0, "hidden": hidden, "tops": []}

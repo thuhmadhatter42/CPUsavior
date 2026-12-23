@@ -142,7 +142,7 @@
     "cores_in_use": {
       "type": "integer",
       "minimum": 0,
-      "description": "Cores booked: the sum of running jobs' cores. Since 0.1.9 it gates only through the ceiling; cores_busy is what the Mac really uses."
+      "description": "Cores booked: the sum of running jobs' cores. Since 0.1.13 it gates nothing: cores_counted meets the ceiling, and cores_busy is what the Mac really uses."
     },
     "cores_counted": {
       "type": "number",

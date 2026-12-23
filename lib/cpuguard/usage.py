@@ -138,6 +138,8 @@ def measure(state, now):
         table = proctable.table()
     except Exception as e:
         log.error("memory sample: the process table failed: %s: %s" % (type(e).__name__, e))
+        for r in todo:
+            r.pop("cores_now", None)
         return False
     for r in todo:
         sample = sample_job(r, table, prev=cpu_baseline(r), now=now)

@@ -298,6 +298,7 @@ class RealUse(unittest.TestCase):
         self.assertEqual(counted(self.running("r", 6, 600, 1000.0)), 6)
         self.assertEqual(counted(self.settled("r", 6, 2.0)), 3.0)
         self.assertEqual(counted(self.settled("r", 6, 5.0)), 6)
+        self.assertEqual(counted(dict(self.settled("r", 6, 0.4), cores_now=3.0)), 4.5)
         self.assertEqual(counted(dict(self.settled("r", 0, 0.4), remote={"peer": "p"})), 0)
 
     def test_a_clock_stepped_back_never_stalls_the_line(self):

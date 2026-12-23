@@ -277,7 +277,7 @@ cpu-guard pool auto                                               back to calcul
 cpu-guard pool reserve N                                          cores held back for J (default 2)
 cpu-guard pool set-load off|N|auto                                CPU busy % the head waits under while a job runs (default off)
 cpu-guard pool set-memory off|warn|critical                       memory pressure the head waits under while a job runs (default warn)
-cpu-guard pool set-ceiling F                                      most cores running jobs book together, F x pool, 1.0-3.0 (default 2.0)
+cpu-guard pool set-ceiling F                                      most cores running jobs count for together, F x pool, 1.0-3.0 (default 2.0)
 cpu-guard pool set-start-fraction F                               share of a job's cores that must be free to start, 0.5-1.0 (default 0.5)
 cpu-guard pool set-mem-reserve GB|auto                            RAM jobs never plan into (default auto = a sixteenth of the Mac's RAM)
 cpu-guard pool set-backfill off|safe|easy                         let small jobs start beside a waiting head (default safe)

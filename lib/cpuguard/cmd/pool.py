@@ -18,7 +18,7 @@ def add(subparsers):
     pm.add_argument("mode", choices=knobs.MEMORY_GATES, metavar="MODE", help="off, warn or critical")
     pf = psub.add_parser("set-start-fraction", help="Free share a job needs to start", description="Default 0.5. With a job running, the head of the line goes in when this share of its cores is free (idle cores minus the reserve minus the cores of jobs started in the last 30 s). 1.0 = all of its cores.")
     pf.add_argument("f", type=argtypes.range_arg(knobs.START_FRACTION_RANGE, "a fraction"), metavar="F", help="0.5 to 1.0")
-    pc = psub.add_parser("set-ceiling", help="Most cores running jobs book together", description="Default 2.0. With a job running, the head of the line waits while the cores booked by running jobs plus its own would pass this many times the pool. A bound on how many jobs start at once; real use is the free-cores check.")
+    pc = psub.add_parser("set-ceiling", help="Most cores running jobs count for together", description="Default 2.0. With a job running, the head of the line waits while the cores running jobs count for plus its own would pass this many times the pool. A job counts for the cores it booked for its first 120 s, then for its recent use. A bound on how many jobs start at once; real use is the free-cores check.")
     pc.add_argument("f", type=argtypes.range_arg(knobs.CEILING_FACTOR_RANGE, "a factor"), metavar="F", help="1.0 to 3.0")
     pr = psub.add_parser("set-mem-reserve", help="RAM kept for J", description="RAM in GB that jobs never plan into (default auto = a sixteenth of the Mac's RAM). A job waits at the door when its RAM would not fit above this.")
     pr.add_argument("gb", type=argtypes.reserve_gb_arg, metavar="GB", help="GB, or auto")

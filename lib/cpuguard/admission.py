@@ -354,10 +354,10 @@ def ceiling(config, pool):
 
 
 def counted_cores(run):
-    peak = run.get("cores_peak")
-    if peak is None or run.get("cores_now") is None or run["cpu_at"] - run["since_ts"] < knobs.CORES_SETTLE_S:
+    peak, used = run.get("cores_peak"), run.get("cores_now")
+    if peak is None or used is None or run["cpu_at"] - run["since_ts"] < knobs.CORES_SETTLE_S:
         return run["cores"]
-    return min(run["cores"], max(knobs.CORES_FLOOR, knobs.CORES_PEAK_MARGIN * peak))
+    return min(run["cores"], max(knobs.CORES_FLOOR, knobs.CORES_PEAK_MARGIN * max(peak, used)))
 
 
 def booked(state):
