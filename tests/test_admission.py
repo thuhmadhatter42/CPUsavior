@@ -321,6 +321,7 @@ class RealUse(unittest.TestCase):
         self.assertFalse(cg.admission.paced(state(), 1000.0, 2.0))
 
     def test_default_pool_is_calculated_from_this_mac(self):
+        del os.environ["CPU_GUARD_FAKE_SYSCTL"]
         logical = int(subprocess.run(["sysctl", "-n", "hw.logicalcpu"], capture_output=True, text=True, timeout=60).stdout)
         mem = int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=60).stdout)
         want = max(1, min(logical, (mem >> 30) // 2))

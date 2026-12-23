@@ -22,6 +22,9 @@ if os.path.exists(os.path.join(home, "hang")):
     time.sleep(20)
     sys.exit(255)
 stdin_data = sys.stdin.buffer.read()
+PATH_AS_SENT, FAKES_FIRST = "PATH=/usr/local/bin:", 'PATH="$HOME/fakebin":/usr/local/bin:'
+cmd = cmd.replace(PATH_AS_SENT, FAKES_FIRST)
+stdin_data = stdin_data.replace(PATH_AS_SENT.encode(), FAKES_FIRST.encode())
 running = "run --lane" in cmd
 if running and os.path.exists(os.path.join(home, "no-perl")):
     cmd = cmd.replace("/usr/bin/perl", "/nonexistent/perl")

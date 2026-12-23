@@ -40,6 +40,19 @@ def dq(text):
     return text.replace('"', '\\"').replace("$", "\\$")
 
 
+ONE_MACBOOK_LOOP = 0.36
+
+
+def loop_cost():
+    started, x = time.process_time(), 0
+    for i in range(3000000):
+        x += i * i % 7
+    return time.process_time() - started
+
+
+CPU_LIMIT = 0.5 * max(1.0, min(loop_cost() for _ in range(3)) / ONE_MACBOOK_LOOP)
+
+
 class DoorCase(GuardCase):
     def setUp(self):
         GuardCase.setUp(self)
@@ -68,7 +81,7 @@ class DoorCase(GuardCase):
 
     def assertFast(self, r):
         self.assertEqual(r.cut_off, 0, "the door hit its own cutoff and failed open")
-        self.assertLess(r.cpu, 0.5, "the door's own work must stay under half a CPU second")
+        self.assertLess(r.cpu, CPU_LIMIT, "the door's own work must stay under half a CPU second of a MacBook core")
         self.assertLess(r.elapsed, r.wall_budget, "the door waited, not worked")
 
     def gated(self, command, **kw):
