@@ -2,20 +2,22 @@ import Foundation
 
 struct WorkRow: Identifiable, Equatable {
     var lane: String
-    var running: GuardStatus.RunningJob?
+    var running: [GuardStatus.RunningJob] = []
     var waiting: [GuardStatus.WaitingJob] = []
     var agents: [ProcsSnapshot.Agent] = []
     var settings: GuardStatus.Lane?
 
     var id: String { lane.isEmpty ? "claude-\(agents.first?.claudePid ?? 0)" : lane }
     var name: String { lane.isEmpty ? (agents.first?.name ?? "agent") : lane }
-    var head: GuardStatus.WaitingJob? { running == nil ? waiting.first : nil }
-    var extraJobs: [GuardStatus.WaitingJob] { running == nil ? Array(waiting.dropFirst()) : waiting }
+    var lead: GuardStatus.RunningJob? { running.first }
+    var moreRunning: [GuardStatus.RunningJob] { Array(running.dropFirst()) }
+    var head: GuardStatus.WaitingJob? { running.isEmpty ? waiting.first : nil }
+    var extraJobs: [GuardStatus.WaitingJob] { running.isEmpty ? Array(waiting.dropFirst()) : waiting }
     var cpu: Double { agents.reduce(0) { $0 + $1.cpu } }
     var rssMB: Double { agents.reduce(0) { $0 + $1.rssMB } }
     var procs: Int { agents.reduce(0) { $0 + $1.procs } }
     var hasControls: Bool { !lane.isEmpty }
-    var activity: ActivityState { running != nil ? .working : head != nil ? .needsYou : .idle }
+    var activity: ActivityState { !running.isEmpty ? .working : head != nil ? .needsYou : .idle }
 }
 
 enum WorkRows {
@@ -28,19 +30,15 @@ enum WorkRows {
             index[lane] = rows.count - 1
             return rows.count - 1
         }
-        for j in status?.running ?? [] {
-            let i = row(j.lane)
-            if let was = rows[i].running {
-                AppLog.shared.error("rows", "lane \(j.lane) has two running jobs (\(was.ticket), \(j.ticket)): the engine runs one per lane; showing \(was.ticket)")
-            } else {
-                rows[i].running = j
-            }
-        }
+        for j in status?.running ?? [] { rows[row(j.lane)].running.append(j) }
         for j in (status?.queue ?? []).sorted(by: { $0.position < $1.position }) { rows[row(j.lane)].waiting.append(j) }
         for a in agents {
             if a.lane.isEmpty { rows.append(WorkRow(lane: "", agents: [a])) } else { rows[row(a.lane)].agents.append(a) }
         }
-        for i in rows.indices { rows[i].agents.sort { $0.claudePid < $1.claudePid } }
+        for i in rows.indices {
+            rows[i].running.sort(by: startedBefore)
+            rows[i].agents.sort { $0.claudePid < $1.claudePid }
+        }
         let shown = Set(rows.map(\.lane))
         let hidden = (status?.lanes ?? []).filter { !shown.contains($0.name) }.sorted { byName($0.name, $0.id, $1.name, $1.id) }
         return (rows.sorted(by: inLineOrder), hidden)
@@ -65,18 +63,23 @@ enum WorkRows {
 
     private static func ticketBefore(_ a: String, _ b: String) -> Bool { a.compare(b, options: .numeric) == .orderedAscending }
 
+    private static func startedBefore(_ a: GuardStatus.RunningJob, _ b: GuardStatus.RunningJob) -> Bool {
+        switch (startDate(a), startDate(b)) {
+        case let (x?, y?) where x != y: return x < y
+        case (_?, nil): return true
+        case (nil, _?): return false
+        default: return ticketBefore(a.ticket, b.ticket)
+        }
+    }
+
     static func inLineOrder(_ a: WorkRow, _ b: WorkRow) -> Bool {
         let (ra, rb) = (rank(a.activity), rank(b.activity))
         if ra != rb { return ra < rb }
         switch a.activity {
         case .working:
-            guard let ja = a.running, let jb = b.running else { return a.id < b.id }
-            switch (startDate(ja), startDate(jb)) {
-            case let (x?, y?) where x != y: return x < y
-            case (_?, nil): return true
-            case (nil, _?): return false
-            default: return ja.ticket != jb.ticket ? ticketBefore(ja.ticket, jb.ticket) : a.id < b.id
-            }
+            guard let ja = a.lead, let jb = b.lead else { return a.id < b.id }
+            if startedBefore(ja, jb) { return true }
+            return startedBefore(jb, ja) ? false : a.id < b.id
         case .needsYou:
             guard let ha = a.head, let hb = b.head else { return a.id < b.id }
             return ha.position != hb.position ? ha.position < hb.position : ha.ticket != hb.ticket ? ticketBefore(ha.ticket, hb.ticket) : a.id < b.id

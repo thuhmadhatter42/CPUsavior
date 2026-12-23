@@ -17,7 +17,7 @@ final class WorkRowsTests: DecodingTestCase {
         XCTAssertEqual(rows.map(\.lane), ["Jtools", "cpu-guard", "beat-key"])
         XCTAssertEqual(Set(rows.map(\.id)).count, rows.count)
         let j = try XCTUnwrap(rows.first)
-        XCTAssertEqual(j.running?.ticket, "t-17", "running, in the line and in lanes: one row")
+        XCTAssertEqual(j.running.map(\.ticket), ["t-17"], "running, in the line and in lanes: one row")
         XCTAssertEqual(j.extraJobs.map(\.ticket), ["t-18", "t-19"], "its waiting jobs ride under it")
         XCTAssertEqual(j.agents.map(\.claudePid), [1], "its agent is merged in, not a second row")
         XCTAssertEqual(j.settings?.cores, 4, "the settings live on that same row")
@@ -27,7 +27,7 @@ final class WorkRowsTests: DecodingTestCase {
     func testAWaitingOnlyLaneShowsItsHeadOnTheRowAndTheRestUnder() throws {
         let (rows, _) = WorkRows.build(status: try status(), agents: [])
         let b = try XCTUnwrap(rows.first { $0.lane == "beat-key" })
-        XCTAssertNil(b.running)
+        XCTAssertTrue(b.running.isEmpty)
         XCTAssertEqual(b.head?.ticket, "t-21")
         XCTAssertTrue(b.extraJobs.isEmpty)
     }
@@ -142,6 +142,26 @@ final class WorkRowsTests: DecodingTestCase {
         XCTAssertEqual(WorkRows.build(status: s, agents: []).rows.map(\.id), ["fine", "broken"])
         let log = try String(contentsOf: AppLog.shared.fileURL)
         XCTAssertTrue(log.contains("running job t-1 on broken has an unreadable start time"))
+    }
+
+    func testEveryRunningJobOfALaneIsKeptAndNothingIsLogged() throws {
+        let lane = "many-\(UUID().uuidString)"
+        let s = try status(running: [(lane, "t-12", late), (lane, "t-9", early), (lane, "t-10", early)], queue: [(lane, "t-13", 1)])
+        let rows = WorkRows.build(status: s, agents: []).rows
+        XCTAssertEqual(rows.map(\.id), [lane])
+        XCTAssertEqual(rows[0].running.map(\.ticket), ["t-9", "t-10", "t-12"], "oldest first, same start by ticket number")
+        XCTAssertEqual(rows[0].lead?.ticket, "t-9")
+        XCTAssertEqual(rows[0].moreRunning.map(\.ticket), ["t-10", "t-12"])
+        XCTAssertEqual(rows[0].activity, .working)
+        XCTAssertNil(rows[0].head)
+        XCTAssertEqual(rows[0].extraJobs.map(\.ticket), ["t-13"])
+        let log = (try? String(contentsOf: AppLog.shared.fileURL)) ?? ""
+        XCTAssertFalse(log.contains("lane \(lane) has two running jobs"))
+    }
+
+    func testALaneSortsByItsOldestRunningJob() throws {
+        let s = try status(running: [("a", "t-3", late), ("b", "t-2", "2026-12-12T10:15:00-08:00"), ("a", "t-1", early)])
+        XCTAssertEqual(WorkRows.build(status: s, agents: []).rows.map(\.id), ["a", "b"])
     }
 
     func testIdleLanesAreInFixedNameOrder() throws {

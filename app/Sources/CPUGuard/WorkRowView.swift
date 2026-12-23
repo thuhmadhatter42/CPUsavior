@@ -14,14 +14,15 @@ struct WorkRowView: View {
 
     private var hot: Bool { row.agents.contains { agents.hot.contains($0.id) } }
     private var rowHeight: CGFloat { store.shows("roomy") ? 36 : 28 }
-    private var changed: Bool {
-        guard let job = row.running, job.remote == nil else { return false }
+    private func changed(_ job: GuardStatus.RunningJob) -> Bool {
+        guard job.remote == nil else { return false }
         return WorkRows.changedSinceStart(job, laneCores: model.cores(named: row.lane), pool: model.pool)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             line.frame(height: rowHeight)
+            ForEach(row.moreRunning) { runningLine($0) }
             if expanded { details.padding(.leading, 20).padding(.bottom, 8) }
             if store.shows("waiting") {
                 ForEach(row.extraJobs) {
@@ -36,7 +37,7 @@ struct WorkRowView: View {
     }
 
     private var background: Color {
-        if row.running != nil && colors.shows("tintrows") { return theme.color(0.06) }
+        if !row.running.isEmpty && colors.shows("tintrows") { return theme.color(0.06) }
         return hover ? Look.rowHover : .clear
     }
 
@@ -49,10 +50,10 @@ struct WorkRowView: View {
                         .lineLimit(1).truncationMode(.middle)
                         .layoutPriority(3)
                     if hot { HotBadge() }
-                    if changed { ChangedBadge() }
-                    if let j = row.running { JobChips(job: j, status: model.status) }
+                    if let j = row.lead, changed(j) { ChangedBadge() }
+                    if let j = row.lead { JobChips(job: j, status: model.status) }
                     if let h = row.head { WhyLabel(job: h, reason: JobText.headReason(model.status, h, now: model.now)) }
-                    ForEach(store.order.filter(store.shows), id: \.self) { fact($0) }
+                    ForEach(store.order.filter(store.shows), id: \.self) { fact($0, row.lead) }
                     Spacer(minLength: 4)
                 }
                 .contentShape(Rectangle())
@@ -65,22 +66,46 @@ struct WorkRowView: View {
         }
     }
 
-    private var spoken: String {
-        var s = row.name
-        s += ", \(row.activity.words)"
-        if let h = row.head, row.running == nil { s += ", number \(h.position), \(model.status?.reason(h) ?? h.why)" }
-        if let words = row.running?.useWords { s += ", \(words)" }
-        if hot { s += ", hot" }
-        if changed { s += ", settings changed since it started" }
+    private func runningLine(_ job: GuardStatus.RunningJob) -> some View {
+        HStack(spacing: 8) {
+            ActivityRing(state: .working).frame(width: 12).padding(.leading, -4)
+            if changed(job) { ChangedBadge() }
+            JobChips(job: job, status: model.status)
+            ForEach(store.order.filter { store.shows($0) && !Self.laneFacts.contains($0) }, id: \.self) { fact($0, job) }
+            Spacer(minLength: 4)
+        }
+        .frame(height: 22)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(spokenJob(job))
+    }
+
+    private func spokenJob(_ job: GuardStatus.RunningJob) -> String {
+        var s = "\(row.name), also running \(job.ticket)"
+        if !job.label.isEmpty { s += ", \(job.label)" }
+        if let words = job.useWords { s += ", \(words)" }
+        if changed(job) { s += ", settings changed since it started" }
         return s
     }
 
-    @ViewBuilder private func fact(_ id: String) -> some View {
+    private var spoken: String {
+        var s = row.name
+        s += ", \(row.activity.words)"
+        if row.running.count > 1 { s += ", \(Shown.count(row.running.count)) jobs" }
+        if let h = row.head { s += ", number \(h.position), \(model.status?.reason(h) ?? h.why)" }
+        if let words = row.lead?.useWords { s += ", \(words)" }
+        if hot { s += ", hot" }
+        if let j = row.lead, changed(j) { s += ", settings changed since it started" }
+        return s
+    }
+
+    private static let laneFacts: Set<String> = ["cpu", "memory", "procs"]
+
+    @ViewBuilder private func fact(_ id: String, _ job: GuardStatus.RunningJob?) -> some View {
         switch id {
         case "use":
-            if let j = row.running { UseFact(job: j, withRam: store.shows("size")) }
+            if let j = job { UseFact(job: j, withRam: store.shows("size")) }
         case "mac":
-            if let j = row.running { MacFact(job: j, status: model.status) }
+            if let j = job { MacFact(job: j, status: model.status) }
         case "cpu":
             if !row.agents.isEmpty {
                 HStack(spacing: 2) {
@@ -93,36 +118,23 @@ struct WorkRowView: View {
                                             inside: row.agents.reduce(0) { $0 + $1.gatedCPU }, laneCores: model.cores(named: row.lane)))
             }
         case "time":
-            if let since = row.running?.since ?? row.head?.since { Fact(text: Elapsed.short(since: since, now: model.now)) }
+            if let since = job?.since ?? row.head?.since { Fact(text: Elapsed.short(since: since, now: model.now)) }
         case "label":
-            if let l = row.running?.label ?? row.head?.label, !l.isEmpty { Fact(text: l, mono: false) }
+            if let l = job?.label ?? row.head?.label, !l.isEmpty { Fact(text: l, mono: false) }
         case "memory": if !row.agents.isEmpty { Fact(text: Shown.memoryMB(row.rssMB)) }
         case "procs": if !row.agents.isEmpty { Fact(text: "\(Shown.count(row.procs))p") }
-        case "who": if let w = row.running?.who ?? row.head?.who, !w.isEmpty { Fact(text: w) }
-        case "ticket": if let t = row.running?.ticket ?? row.head?.ticket { Fact(text: t) }
+        case "who": if let w = job?.who ?? row.head?.who, !w.isEmpty { Fact(text: w) }
+        case "ticket": if let t = job?.ticket ?? row.head?.ticket { Fact(text: t) }
         default: EmptyView()
         }
     }
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let j = row.running {
-                DetailLine(label: "Running", value: j.label.isEmpty ? "–" : j.label)
-                DetailLine(label: "Started with", value: "\(j.remote?.cores ?? j.cores) cores")
-                if j.remote == nil, let use = j.useText { DetailLine(label: "Using now", value: use + (j.starting == true ? ", starting" : "")) }
-                if let end = JobText.endsIn(j, now: model.now) { DetailLine(label: "Expected to end", value: end) }
-            } else if let h = row.head {
+            ForEach(row.running) { runningDetails($0) }
+            if let h = row.head {
                 DetailLine(label: "Waiting", value: h.label.isEmpty ? "–" : h.label)
                 if let held = JobText.heldUp(model.status, h) { DetailLine(label: "Held up", value: held) }
-            }
-            if let j = row.running, let r = j.remote {
-                DetailLine(label: "Away on", value: JobText.chip(for: j, status: model.status)?.text ?? MacNames.peer(r.peer))
-                DetailLine(label: "Stage", value: JobText.phase(r))
-                if let t = JobText.timing(r) { DetailLine(label: "Time", value: t) }
-            }
-            if let j = row.running, let s = JobText.sharesLine(j) { DetailLine(label: "Tools", value: s) }
-            if let j = row.running, let g = j.memNeedGB, Shown.valid(g, .gb) != nil {
-                DetailLine(label: "RAM", value: "\(Shown.gb(g)), \(JobText.sourceWords(j.memSource))")
             }
             if let h = row.head, let o = h.offload { DetailLine(label: "Other Mac", value: o == "eligible" ? "may run there" : o) }
             if store.shows("folder") {
@@ -133,7 +145,23 @@ struct WorkRowView: View {
                              gating: agents.advice(a).map { agents.gating.contains($0.comm) } ?? false,
                              gateError: agents.advice(a).flatMap { agents.gateError[$0.comm] }, gate: gate)
             }
-            if row.agents.isEmpty && row.running == nil && row.head == nil { Empty(text: "Nothing more to show.") }
+            if row.agents.isEmpty && row.running.isEmpty && row.head == nil { Empty(text: "Nothing more to show.") }
+        }
+    }
+
+    @ViewBuilder private func runningDetails(_ j: GuardStatus.RunningJob) -> some View {
+        DetailLine(label: "Running", value: j.label.isEmpty ? "–" : j.label)
+        DetailLine(label: "Started with", value: "\(j.remote?.cores ?? j.cores) cores")
+        if j.remote == nil, let use = j.useText { DetailLine(label: "Using now", value: use + (j.starting == true ? ", starting" : "")) }
+        if let end = JobText.endsIn(j, now: model.now) { DetailLine(label: "Expected to end", value: end) }
+        if let r = j.remote {
+            DetailLine(label: "Away on", value: JobText.chip(for: j, status: model.status)?.text ?? MacNames.peer(r.peer))
+            DetailLine(label: "Stage", value: JobText.phase(r))
+            if let t = JobText.timing(r) { DetailLine(label: "Time", value: t) }
+        }
+        if let s = JobText.sharesLine(j) { DetailLine(label: "Tools", value: s) }
+        if let g = j.memNeedGB, Shown.valid(g, .gb) != nil {
+            DetailLine(label: "RAM", value: "\(Shown.gb(g)), \(JobText.sourceWords(j.memSource))")
         }
     }
 }

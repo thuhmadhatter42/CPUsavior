@@ -475,7 +475,7 @@ Ticker (CPUGuardApp.swift; `Pace.status`: every 1, 2 or 5 s from AppPrefs while 
   -> MachineModel.sample -> MachineReader (host_statistics CPU ticks, host_statistics64 VM, sysctl vm.swapusage and
      kern.memorystatus_vm_pressure_level, getifaddrs byte counters) -> CPULoad / MemoryStats / NetRate
 AgentsModel (own clock, `Pace.procs`: 3 s while the window is open, 6 s while closed) -> cpu-guard procs --json -> ProcsSnapshot -> HotTracker
-GuardStatus + ProcsSnapshot -> WorkRows.build (one row per lane: its running job, its waiting jobs, its agents;
+GuardStatus + ProcsSnapshot -> WorkRows.build (one row per lane: its running jobs, oldest first, its waiting jobs, its agents;
   idle lanes go to Lanes and pool) -> PopoverView (Header, RingsStrip, GuardStrip, WorkRowView or LanesPanel, Footer)
 LaneControls / PoolRow -> GuardModel.setCores|setPriority|setDoor|setPool -> cpu-guard lane set | pool set|auto -> read back
 Customize sheet (CustomizeTable areas, CustomizePanes previews and extras) -> CustomizeStore (UserDefaults) -> every view
@@ -491,11 +491,11 @@ every failure -> AppLog -> Report attaches the log
 | machine | `MachineStats.swift` | `MachineReader` | the only block that calls host_statistics, sysctl and getifaddrs |
 | machine | `MachineStats.swift` | `CPULoad.between`, `MemoryStats.make`, `NetRate.between`, `MachineText` | ticks to shares, VM pages to Activity Monitor's split, 32-bit counters to rates (wrap-safe), abbreviated text |
 | machine | `MachineModel.swift` | `MachineModel` | keep the last readings; log each source's failure once and its recovery |
-| rows | `WorkRows.swift` | `WorkRows.build` | status + agents -> one row per lane, idle lanes apart |
+| rows | `WorkRows.swift` | `WorkRows.build` | status + agents -> one row per lane with every running job of it oldest first, idle lanes apart |
 | rows | `WorkRows.swift` | `WorkRows.changedSinceStart` | a running job's cores differ from what its lane would give now (lane cores capped at the pool) |
 | view | `PopoverView.swift` | `PopoverView`, `Header`, `GuardStrip`, `Footer`, `PresetChips` | the popover's frame, 380 pt, Axiom layout |
 | view | `Rings.swift` | `RingsStrip`, `RingGauge`, `MemoryDetail`, `CPUDetail`, `NetworkDetail`, `HoverCard` | the three rings, their hover details, the one hover mechanism |
-| view | `WorkRowView.swift` | `WorkRowView`, `LaneControls`, `CoreStepper`, `PriorityMenu`, `DoorButton`, `ChangedBadge`, `LanesPanel`, `PoolRow` | one lane's row with its settings on it; idle lanes and the pool behind the footer |
+| view | `WorkRowView.swift` | `WorkRowView`, `LaneControls`, `CoreStepper`, `PriorityMenu`, `DoorButton`, `ChangedBadge`, `LanesPanel`, `PoolRow` | one lane's row with its settings on it and a line for each further running job; idle lanes and the pool behind the footer |
 | view | `AgentsView.swift` | `AgentDetails`, `HotBadge`, `OtherRow`, `StaleNote`, `PoolAutoButton` | an agent's process groups and Gate this; busy processes no agent started |
 | look | `Look.swift` | `Look` | the house black palette (Axiom layout), type helpers and the one pill shape |
 | prefs | `Prefs.swift` | `AppPrefs`, `Ring`, `RingTint` | refresh rate and ring colours, saved; pressure colours |

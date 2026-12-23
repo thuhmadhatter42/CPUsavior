@@ -17,7 +17,8 @@ full for its first 30 seconds.</li>
 <li><b>Pool</b>: how many cores the guard hands out, all lanes together. <b>Auto (N)</b> sets it to the value worked out
 from this Mac (its CPUs, capped at half its memory in GB); stepping the number by hand ends Auto until you click it again.</li>
 <li><b>Running</b>: each job inside, its lane, what it is, what it really uses of the cores it booked (<i>0.8 of 4 cores</i>)
-and how long it has run.</li>
+and how long it has run. A lane with several jobs running at once shows each on its own line under its name,
+oldest first.</li>
 <li><b>The line</b>: waiting jobs in first-come order (by priority), and why each waits. Many jobs from one lane
 can run at once. <i>cores</i> (not enough free on the Mac, or too many jobs booked at once), <i>memory</i> (the Mac is short
 on memory), <i>load</i> (the Mac is already busy outside the line: the load and its limit are shown,

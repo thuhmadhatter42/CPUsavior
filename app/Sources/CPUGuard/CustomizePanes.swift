@@ -27,8 +27,8 @@ enum CustomizePanes {
         }
     }
 
-    static let sampleRow = WorkRow(lane: "Jtools", running: try? JSONDecoder().decode(GuardStatus.RunningJob.self, from: Data(
-        #"{"ticket":"t-1","lane":"Jtools","who":"54a32719","label":"waf build","cores":4,"pids":[12345],"since":"2026-12-08T15:01:02-08:00"}"#.utf8)),
+    static let sampleRow = WorkRow(lane: "Jtools", running: [try? JSONDecoder().decode(GuardStatus.RunningJob.self, from: Data(
+        #"{"ticket":"t-1","lane":"Jtools","who":"54a32719","label":"waf build","cores":4,"pids":[12345],"since":"2026-12-08T15:01:02-08:00"}"#.utf8))].compactMap { $0 },
         agents: [ProcsSnapshot.Agent(claudePid: 31515, folder: "~/dev/Jtools/Jtools", lane: "Jtools", cpu: 395, rssMB: 1800, procs: 12,
                                      gatedCPU: 380, ungatedCPU: 15)])
 }
