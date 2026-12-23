@@ -83,10 +83,12 @@ class Wrapper(GuardCase):
     def test_the_real_waiter_killed_in_line_stops_the_real_command(self):
         marker = os.path.join(self.work, "ran")
         for shell in SHELLS:
+            self.cli("pool", "set", "8")
+            self.cli("pool", "set-ceiling", "1")
             holder = self.holder()
             first = self.cli("enter", "--lane", "A", "--holder", str(holder.pid), "--cores", "8")
             self.assertIn("CPU_GUARD_TICKET", first.stdout, first.stderr)
-            line = door.gated_command(os.path.join(ROOT, "bin", "cpu-guard"), "A", "--cores 8 ", "abcd1234", "label", "touch %s" % marker)
+            line = door.gated_command(os.path.join(ROOT, "bin", "cpu-guard"), "B", "--cores 8 ", "abcd1234", "label", "touch %s" % marker)
             p = self.spawn([shell, "-c", line + "; echo rc=$?"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
             self.wait_until(lambda: self.status()["queue"])
             waiter = self.wait_until(lambda: self.waiter_pid())
