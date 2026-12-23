@@ -490,7 +490,7 @@ every failure -> AppLog -> Report attaches the log
 | routing | `CPUGuardApp.swift` | `StatusLabel` | menu bar face: only the cores in use / pool, in the accent while a job runs |
 | machine | `MachineStats.swift` | `MachineReader` | the only block that calls host_statistics, sysctl and getifaddrs |
 | machine | `MachineStats.swift` | `CPULoad.between`, `MemoryStats.make`, `NetRate.between`, `MachineText` | ticks to shares, VM pages to Activity Monitor's split, 32-bit counters to rates (wrap-safe), abbreviated text |
-| machine | `MachineModel.swift` | `MachineModel` | keep the last readings; log each source's failure once and its recovery |
+| machine | `MachineModel.swift` | `MachineModel` | keep the last readings (also when macOS answers a busy caller with an old copy of its CPU ticks); log each source's failure once and its recovery |
 | rows | `WorkRows.swift` | `WorkRows.build` | status + agents -> one row per lane with every running job of it oldest first, idle lanes apart |
 | rows | `WorkRows.swift` | `WorkRows.furtherFacts` | the facts a further running job's line shows: always its name or ticket |
 | view | `PopoverView.swift` | `PopoverView`, `Header`, `GuardStrip`, `Footer`, `PresetChips` | the popover's frame, 380 pt, Axiom layout |

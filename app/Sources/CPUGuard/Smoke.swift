@@ -23,8 +23,11 @@ enum Smoke {
         check("tips", tips.isEmpty, tips.isEmpty ? "\(HouseTips.all.count) tips" : tips.joined(separator: "; "))
         let machine = MachineModel()
         machine.sample()
-        Thread.sleep(forTimeInterval: 0.3)
-        machine.sample()
+        let deadline = Date().addingTimeInterval(3)
+        repeat {
+            Thread.sleep(forTimeInterval: 0.3)
+            machine.sample()
+        } while machine.cpu == nil && Date() < deadline
         check("machine memory", (machine.memory?.total ?? 0) > 0, machine.memory.map { "\(Shown.bytes(Double($0.used))) used, pressure \($0.pressure.words)" } ?? "no reading")
         check("machine cpu", machine.cpu != nil, machine.cpu.map { Shown.percent($0.busy) + " busy" } ?? "no reading")
         check("machine network", machine.net != nil, machine.net.map { "\($0.interfaces) interfaces" } ?? "no reading")

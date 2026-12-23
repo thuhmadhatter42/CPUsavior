@@ -22,8 +22,10 @@ final class MachineModel: ObservableObject {
 
     func sample(now: Date = Date()) {
         if let t = take("cpu", source.cpuTicks()) {
-            if let was = lastTicks { cpu = CPULoad.between(was, t) }
-            lastTicks = t
+            if t != lastTicks {
+                if let was = lastTicks { cpu = CPULoad.between(was, t) }
+                lastTicks = t
+            }
         }
         let vm = take("memory", source.vm())
         let swap = take("swap", source.swap())

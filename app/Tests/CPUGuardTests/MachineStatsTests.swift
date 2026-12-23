@@ -145,6 +145,19 @@ final class MachineStatsTests: XCTestCase {
     }
 
     @MainActor
+    func testAnOldCopyOfTheTicksKeepsTheLastReading() throws {
+        let a = CPUTicks(user: 100, system: 50, idle: 850, nice: 0), b = CPUTicks(user: 160, system: 70, idle: 920, nice: 0)
+        let c = CPUTicks(user: 170, system: 70, idle: 1010, nice: 0)
+        let m = MachineModel(source: Feed(ticks: [a, b, b, c], ifs: [[:]]).source)
+        m.sample(); m.sample()
+        XCTAssertEqual(try XCTUnwrap(m.cpu?.busy), 80.0 / 150.0, accuracy: 1e-9)
+        m.sample()
+        XCTAssertEqual(try XCTUnwrap(m.cpu?.busy), 80.0 / 150.0, accuracy: 1e-9, "macOS answered with an old copy")
+        m.sample()
+        XCTAssertEqual(try XCTUnwrap(m.cpu?.busy), 0.1, accuracy: 1e-9)
+    }
+
+    @MainActor
     func testTheLiveSourceReadsMemoryAndNetworkWithoutFailing() {
         let m = MachineModel()
         m.sample()
