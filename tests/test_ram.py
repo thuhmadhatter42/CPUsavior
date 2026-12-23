@@ -222,6 +222,10 @@ class Measured(Env):
         finally:
             cg.proctable.rusage = real
 
+    def test_a_first_sample_of_nothing_still_writes_a_peak(self):
+        got = cg.usage.mem_update(run_entry(), {"mem_now": 0.0, "unread": 0}, 5.0)
+        self.assertEqual((got["mem_now"], got["mem_peak"]), (0.0, 0.0))
+
     def test_available_memory_reads_the_host_and_is_plausible(self):
         os.environ.pop("CPU_GUARD_FAKE_MEM_AVAIL", None)
         got = cg.machine.mem_avail_gb()

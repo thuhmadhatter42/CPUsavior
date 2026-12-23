@@ -103,7 +103,7 @@ def mem_update(entry, sample, now):
     prev = entry.get("mem_now")
     if prev is None or abs(gb - prev) > MEM_MOVED * max(prev, 0.1):
         out["mem_now"] = gb
-    if gb > (entry.get("mem_peak") or 0.0):
+    if entry.get("mem_peak") is None or gb > entry["mem_peak"]:
         out["mem_peak"] = gb
         out["mem_peak_s"] = round(max(0.0, now - entry["since_ts"]), 1)
     return out
