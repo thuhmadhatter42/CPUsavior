@@ -620,40 +620,11 @@ class Fixtures(DoorCase):
             self.assertEqual((r.returncode, r.stdout), (0, ""), data)
 
 
-class RareForms(DoorCase):
-    def test_single_quotes_inside_braces_quote_only_where_the_shell_says_so(self):
-        for cmd in ("echo ${X:-'$(make)'}", "x=${y#'$(make)'}", "echo ${X:-$'$(make)'}", "echo \"${y#'$(make)'}\"", "echo \"${y%%'`make`'}\"",
-                    "echo \"${y/'$(make)'/z}\"", "echo \"${X:-${y#'$(make)'}}\""):
-            self.passes(cmd)
-        for cmd in ("echo \"${X:-'$(make)'}\"", "echo \"${X:='$(make)'}\"", "echo ${X:-\"'$(make)'\"}", "echo \"${#X}'$(make)'\"",
-                    "echo \"${y#\\'$(make)\\'}\""):
+class SubstitutionBeforeTheBuild(DoorCase):
+    def test_a_build_after_or_inside_a_substitution_is_held(self):
+        for cmd in ("x=`echo a\\ b`; make -j8", 'out=$(case "$(uname)" in Darwin) echo mac;; esac); make -j8', "echo `case a in a) make -j8;; esac`",
+                    "echo $((cat <<E\n$(make -j8)\nE\n) )"):
             self.gated(cmd)
-
-    def test_backquotes_and_a_subshell_after_dollar_paren_are_capped_and_run_as_typed(self):
-        self.write("make", '#!/bin/sh\necho "args=[$*]"\n', 0o755)
-        env = dict(self.env, PATH=self.work + os.pathsep + self.env["PATH"])
-        for cmd, want in (("echo `make -j \\\\\n8`", "args=[-j 4]"), ("echo \"`make -j \\\\\n8`\"", "args=[-j 4]"),
-                          ("echo `echo \\`make -j8\\` `", "args=[-j4]"), ("echo \"`echo \\`make -j8\\``\"", "args=[-j4]"),
-                          ("echo $((make -j8) )", "args=[-j4]"), ("echo $((make -j8); (echo a))", "args=[-j4] a"),
-                          ("echo `sh -c \"make -j8\"`", "args=[-j4]")):
-            line, _ = self.gated(cmd)
-            tail = line.split("; esac && ", 1)[1]
-            for shell in ("sh", "bash", "zsh"):
-                if not shutil.which(shell):
-                    continue
-                r = subprocess.run([shell, "-c", tail], capture_output=True, text=True, env=env, cwd=self.work, timeout=60)
-                self.assertEqual(r.stdout.strip(), want, (shell, cmd, tail, r.stderr))
-        for cmd in ("echo $(( 1 + (2) ))", "echo $(((1) + (2)))"):
-            self.passes(cmd)
-
-    def test_deep_and_long_nesting_is_read_without_recursion_or_the_cutoff(self):
-        self.passes('"$(' * 3333)
-        self.passes("$((" * 2000)
-        self.passes('${a:-"' * 2000)
-        for cmd in ('make; ' + '"$(' * 3333, '"$(' * 1000 + "make -j8" + ')"' * 1000, "make;" * 2500):
-            self.gated(cmd)
-        line, _ = self.gated('sh -c "$(' * 40 + "make" + ')"' * 40)
-        self.assertNotIn("Error", self.log_text("door-errors.log"))
 
 
 class LineLength(DoorCase):

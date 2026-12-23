@@ -201,7 +201,7 @@ runs or waits here. A job already on its way there is not run there and is run h
 repo and app kit: `../lib/cpuguard`), registers itself and its `__version__` with `home.set_entry`, and calls `main.main`. Every module
 below is `lib/cpuguard/<file>`; modules call each other as `module.fn()`, never `from module import fn`, so a test patches one place.
 
-Signal path: Bash call -> door `analyze` (`tokenize`: `Scan` finds where every quote and substitution ends, each place once, on a list and not by recursion; a backquote body is unescaped and keeps a `View` back to the typed text -> `classify`, every `-c` text read before the one around it) -> deny with `enter` (the door reads the
+Signal path: Bash call -> door `analyze` (tokenize -> `classify`, `shell_c_text` for `sh -c`) -> deny with `enter` (the door reads the
 line through `admission.preview`) -> `cmd/enter` or `cmd/run` -> `slots.acquire` (queue -> each poll: one `machine.cpu_reading`,
 `knobs.gate_memory` only when the memory gate is on -> under the lock `admission.decide` = `view` (`smooth_idle`, `free_cores`, `ceiling`,
 `booked`) -> `line_head` / `blocked_by` (ceiling, free, load, memory) -> `paced` -> admit, `running_entry`; else `line_place` ->
@@ -265,7 +265,6 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | link | tree.py | `root_of`, `files`, `size_bytes` | the git tree a job copies |
 | commands | cmd/*.py | `add`, `run` in `enter`, `leave`, `run`, `status`, `lane`, `pool`, `adopt`, `procs`, `rule`, `keep` (hidden), `link`, `meter` | one command each: its parser and its run; `cmd/jobargs`, `cmd/argtypes` hold the shared flags and types |
 | routing | main.py | `COMMANDS`, `build_parser`, `main` | args -> command; imports every module so one process never mixes two versions |
-| door | hooks/cpu-guard-door.py | `Scan`, `tokenize`, `View`, `drive` | read a command the way the shell groups it, in linear time |
 | door | hooks/cpu-guard-door.py | `classify`, `shell_c_text`, `build_edits`, `gated_command`, `size_flags` | gate heavy commands (also inside `sh -c`); the deny text and the gated command it hands back |
 
 ## CLI

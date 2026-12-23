@@ -35,14 +35,15 @@ class Tok(object):
 HEREDOC_END = " \t\n;&|()<>"
 
 
-def heredoc_head(s, i, n):
+def heredoc_head(s, i):
+    n = len(s)
     j = i + 2
     strip = s[j:j + 1] == "-"
     j += strip
     while j < n and s[j] in " \t":
         j += 1
     if j < n and s[j] in "'\"":
-        k = s.find(s[j], j + 1, n)
+        k = s.find(s[j], j + 1)
         k = n if k == -1 else k
         return (s[j + 1:k], strip), min(k + 1, n)
     k = j
@@ -63,26 +64,58 @@ def word_at(s, j, word):
     return s[j:end] == word and not s[j - 1:j].isalnum() and not (s[end:end + 1].isalnum() or s[end:end + 1] == "_")
 
 
-def drive(frame, first, done):
-    stack = [(first, frame(*first))]
-    while stack:
-        key, running = stack[-1]
-        try:
-            wanted = next(running)
-        except StopIteration as stop:
-            done.setdefault(key, stop.value)
-            stack.pop()
-            continue
-        if wanted not in done:
-            stack.append((wanted, frame(*wanted)))
+@functools.lru_cache(maxsize=4096)
+def _balanced(s, i):
+    depth = 0
+    cases = []
+    n = len(s)
+    j = i
+    pending = []
+    arithmetic = s[i:i + 2] == "(("
+    while j < n:
+        c = s[j]
+        if c == "\\":
+            j += 2
+        elif c == "'":
+            k = s.find("'", j + 1)
+            j = (k + 1) if k != -1 else n
+        elif s[j:j + 2] == "$'":
+            j = ansi_quoted(s, j + 2)[1]
+        elif c == '"':
+            j = double_quoted(s, j + 1)[1]
+        elif c == "#" and not arithmetic and s[j - 1] in " \t\n;(":
+            k = s.find("\n", j)
+            j = n if k == -1 else k
+        elif not arithmetic and opens_heredoc(s, j):
+            head, j = heredoc_head(s, j)
+            pending.append(head)
+        elif c == "\n" and pending:
+            j = _skip_heredocs(s, j + 1, pending)
+            pending = []
+        elif word_at(s, j, "case") and COMMAND_NEXT.search(s, max(i, j - 40), j):
+            cases.append(depth)
+            j += 4
+        elif cases and word_at(s, j, "esac"):
+            cases.pop()
+            j += 4
+        elif c == ")" and cases and cases[-1] == depth:
+            j += 1
+        elif c == ")":
+            depth -= 1
+            j += 1
+            if depth == 0:
+                return j
+        else:
+            depth += c == "("
+            j += 1
+    return None
 
 
 Char = collections.namedtuple("Char", "val start end live run")
 
 
 def raw_chars(s, start, end, spans=()):
-    run = {p for a, b, _ in spans for p in range(a, b)}
-    return [Char(s[p], p, p + 1, True, p in run) for p in range(start, end)]
+    return [Char(s[p], p, p + 1, True, any(a <= p < b for a, b in spans)) for p in range(start, end)]
 
 
 def closing_backquote(s, i):
@@ -93,261 +126,61 @@ def closing_backquote(s, i):
     return None
 
 
-BRACE_PATTERN = re.compile(r"\$\{[#!]?(?:[A-Za-z_]\w*|\d+|[@*#?$!-])(?:\[[^]]*\])?[#%/^,]")
-BACKQUOTE_ESCAPES = "$`\\"
-
-
-class Scan(object):
-    def __init__(self, s):
-        self.s = s
-        self.ends = {}
-
-    def opening(self, i, quoted):
-        s = self.s
-        if s.startswith("$(", i):
-            return ("arithmetic" if s.startswith("((", i + 1) else "paren"), i + 2
-        if s.startswith("${", i):
-            if not quoted:
-                return "brace", i + 2
-            return ("pattern" if BRACE_PATTERN.match(s, i) else "word"), i + 2
-        return None
-
-    def closing(self, i, key, hi):
-        s = self.s
-        if key is None:
-            end = closing_backquote(s, i + 1) if s[i] == "`" else None
-            return None if end is None or end >= hi else end + 1
-        end = self.ends[key]
-        if end is not None and end <= hi:
-            return end
-        if s[i + 1] != "{":
-            return None
-        end = s.find("}", i, hi)
-        return hi if end == -1 else end + 1
-
-    def known(self, key):
-        if key is not None and key not in self.ends:
-            drive(self.frame, key, self.ends)
-        return key
-
-    def expansion_end(self, i, quoted, hi):
-        return self.closing(i, self.known(self.opening(i, quoted)), hi)
-
-    def quoted_end(self, i):
-        return self.ends[self.known(("quoted", i))]
-
-    def frame(self, kind, start):
-        if kind in ("paren", "arithmetic"):
-            return self.paren_frame(kind, start)
-        return self.quoted_frame(start) if kind == "quoted" else self.brace_frame(kind, start)
-
-    def paren_frame(self, kind, start):
-        s, ends = self.s, self.ends
-        n = len(s)
-        arithmetic = kind == "arithmetic"
-        levels = [[]]
-        cases, pending = [], []
-        j = start
-
-        def close(end):
-            for p in levels.pop():
-                ends[kind, p] = end
-
-        while j < n:
-            if not cases and not pending:
-                if (kind, j) in ends:
-                    end = ends[kind, j]
-                    if end is None:
-                        break
-                    close(end)
-                    if not levels:
-                        return end
-                    j = end
-                    continue
-                levels[-1].append(j)
-            c = s[j]
-            if c == "\\":
-                j += 2
-            elif c == "'":
-                k = s.find("'", j + 1)
-                j = (k + 1) if k != -1 else n
-            elif s.startswith("$'", j):
-                j = ansi_quoted(s, j + 2, n)[1]
-            elif c == '"':
-                if ("quoted", j + 1) not in ends:
-                    yield "quoted", j + 1
-                j = ends["quoted", j + 1]
-            elif c == "#" and not arithmetic and s[j - 1] in " \t\n;(":
-                k = s.find("\n", j)
-                j = n if k == -1 else k
-            elif not arithmetic and opens_heredoc(s, j):
-                head, j = heredoc_head(s, j, n)
-                pending.append(head)
-            elif c == "\n" and pending:
-                j = _skip_heredocs(s, j + 1, pending, n)
-                pending = []
-            elif word_at(s, j, "case") and COMMAND_NEXT.search(s, max(0, j - 40), j):
-                cases.append(len(levels))
-                j += 4
-            elif cases and word_at(s, j, "esac"):
-                cases.pop()
-                j += 4
-            elif c == ")" and cases and cases[-1] == len(levels):
-                j += 1
-            elif c == ")":
-                j += 1
-                close(j)
-                if not levels:
-                    return j
-            else:
-                if c == "(":
-                    levels.append([])
-                j += 1
-        while levels:
-            close(None)
-        return None
-
-    def quoted_frame(self, start):
-        s, ends = self.s, self.ends
-        n = len(s)
-        j, seen, end = start, [], None
-        while j < n and s[j] != '"':
-            if ("quoted", j) in ends:
-                end = ends["quoted", j]
-                break
-            seen.append(j)
-            if s[j] in "$`":
-                key = self.opening(j, True)
-                if key is not None and key not in ends:
-                    yield key
-                found = self.closing(j, key, n)
-                if found:
-                    j = found
-                    continue
-            j += 2 if s[j] == "\\" and s[j + 1:j + 2] in ("\n", '"', "\\", "$", "`") else 1
-        end = min(j + 1, n) if end is None else end
-        for p in seen:
-            ends["quoted", p] = end
-        return end
-
-    def brace_frame(self, kind, start):
-        s, ends = self.s, self.ends
-        n = len(s)
-        j, seen, end = start, [], None
-        while j < n:
-            if (kind, j) in ends:
-                end = ends[kind, j]
-                break
-            seen.append(j)
-            c = s[j]
-            if c == "}":
-                end = j + 1
-                break
-            if c in "$`":
-                key = self.opening(j, kind != "brace")
-                if key is not None and key not in ends:
-                    yield key
-                found = self.closing(j, key, n)
-                if found:
-                    j = found
-                    continue
-            if c == '"':
-                if ("quoted", j + 1) not in ends:
-                    yield "quoted", j + 1
-                j = ends["quoted", j + 1]
-            else:
-                j = self.brace_step(j, kind, n)
-        for p in seen:
-            ends[kind, p] = end
-        return end
-
-    def brace_step(self, j, kind, hi):
-        s = self.s
-        if s[j] == "\\":
-            return j + 2
-        if s[j] == "'" and kind in ("brace", "pattern"):
-            k = s.find("'", j + 1, hi)
-            return hi if k == -1 else k + 1
-        if s.startswith("$'", j) and kind in ("brace", "pattern"):
-            return ansi_quoted(s, j + 2, hi)[1] if kind == "brace" else j + 2
-        return j + 1
-
-    def spans(self, i, end, quoted, hi):
-        s = self.s
-        out, regions = [], []
-        kind = "quoted" if quoted else "brace"
-        found, j = (i, end), i
-        while found or regions:
-            if found:
-                i, end = found
-                found = None
-                if s[i] == "`":
-                    out.append((i + 1, end - 1, BACKQUOTE_ESCAPES + ('"' if kind == "quoted" else "")))
-                    j = end
-                elif s[i + 1] == "(":
-                    if s.startswith("((", i + 1) and self.ends.get(("arithmetic", i + 3)) == end - 1:
-                        regions.append((end, end, "word"))
-                        j = i + 3
-                    else:
-                        out.append((i + 2, end - 1, None))
-                        j = end
-                else:
-                    inner, at = self.opening(i, kind != "brace")
-                    j = end
-                    if self.ends[inner, at] == end:
-                        regions.append((end - 1, end, inner))
-                        j = at
-                continue
-            close, after, kind = regions[-1]
-            if j >= close:
-                regions.pop()
-                j = after
-                kind = regions[-1][2] if regions else ("quoted" if quoted else "brace")
-                continue
-            if s[j] in "$`":
-                stop = self.expansion_end(j, kind != "brace", hi)
-                if stop:
-                    found = (j, stop)
-                    continue
-            if s[j] == '"' and kind != "quoted":
-                stop = min(self.quoted_end(j + 1), hi)
-                regions.append((stop - 1, stop, "quoted"))
-                j += 1
-            else:
-                j = self.brace_step(j, kind, hi)
-        return out
-
-    def quoted(self, i, hi):
-        s = self.s
-        items, subs = [], []
-        while i < hi and s[i] != '"':
-            end = self.expansion_end(i, True, hi) if s[i] in "$`" else None
-            if end:
-                subs.extend(self.spans(i, end, True, hi))
-                items.append((i, end, None))
-                i = end
-            elif s[i] == "\\" and s[i + 1:i + 2] == "\n":
-                i += 2
-            elif s[i] == "\\" and i + 1 < hi and s[i + 1] in '"\\$`':
-                items.append((i, i + 2, s[i + 1]))
-                i += 2
-            else:
-                items.append((i, i + 1, s[i]))
-                i += 1
-        return items, min(i + 1, hi), subs
-
-
-def quoted_chars(scan, i):
-    s = scan.s
-    items, end, subs = scan.quoted(i, len(s))
-    chars = []
-    for a, b, val in items:
-        if val is None:
-            chars.extend(raw_chars(s, a, b, subs))
+def spans_within(s, i, end, close=None):
+    spans = []
+    while i < end:
+        if s[i] == close:
+            return i + 1, spans
+        found = expansion(s, i) if s[i] in "$`" else None
+        if found:
+            i, inner = found
+            spans.extend(inner)
+        elif s[i] == '"':
+            _, i, inner = double_quoted(s, i + 1)
+            spans.extend(inner)
         else:
-            live = b - a == 1 and val in "$`"
-            chars.append(Char(val, a, b, live, False))
-    return chars, end
+            i += 2 if s[i] == "\\" else 1
+    return None if close else (end, spans)
+
+
+def expansion(s, i):
+    if s[i:i + 2] == "$(":
+        end = _balanced(s, i + 1)
+        if end is None:
+            return None
+        return (end, spans_within(s, i + 3, end)[1]) if s[i:i + 3] == "$((" else (end, [(i + 2, end - 1)])
+    if s[i:i + 2] == "${":
+        found = spans_within(s, i + 2, len(s), "}")
+        if found:
+            return found
+        end = s.find("}", i)
+        return (len(s) if end == -1 else end + 1), []
+    if s[i:i + 1] == "`":
+        end = closing_backquote(s, i + 1)
+        return None if end is None else (end + 1, [(i + 1, end)])
+    return None
+
+
+@functools.lru_cache(maxsize=4096)
+def double_quoted(s, i):
+    chars, subs = [], []
+    n = len(s)
+    while i < n and s[i] != '"':
+        found = expansion(s, i) if s[i] in "$`" else None
+        if found:
+            end, inner = found
+            chars.extend(raw_chars(s, i, end, inner))
+            subs.extend(inner)
+            i = end
+        elif s[i] == "\\" and s[i + 1:i + 2] == "\n":
+            i += 2
+        elif s[i] == "\\" and i + 1 < n and s[i + 1] in '"\\$`':
+            chars.append(Char(s[i + 1], i, i + 2, False, False))
+            i += 2
+        else:
+            chars.append(Char(s[i], i, i + 1, s[i] in "$`", False))
+            i += 1
+    return chars, min(i + 1, n), subs
 
 
 ANSI = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
@@ -355,8 +188,9 @@ ANSI = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r
 ANSI_CODE = re.compile(r"\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8}))")
 
 
-def ansi_quoted(s, i, n):
+def ansi_quoted(s, i):
     chars = []
+    n = len(s)
     while i < n and s[i] != "'":
         val, end = s[i], i + 1
         if val == "\\" and end < n:
@@ -372,10 +206,11 @@ def ansi_quoted(s, i, n):
     return chars, min(i + 1, n)
 
 
-def _skip_heredocs(s, i, pending, n):
+def _skip_heredocs(s, i, pending):
+    n = len(s)
     for delim, strip in pending:
         while i < n:
-            eol = s.find("\n", i, n)
+            eol = s.find("\n", i)
             line = s[i:eol if eol != -1 else n]
             i = eol + 1 if eol != -1 else n
             if (line.lstrip("\t") if strip else line) == delim:
@@ -383,47 +218,24 @@ def _skip_heredocs(s, i, pending, n):
     return i
 
 
-class View(collections.namedtuple("View", "at depth")):
-    __slots__ = ()
-
-    def outer(self, edit):
-        a, b, text = edit
-        for _ in range(self.depth):
-            text = re.sub(r"([\\`])", r"\\\1", text)
-        return self.at[a], self.at[b], text
-
-
 class Seg(list):
     nested = False
-    view = None
-
-    def outer(self, edit):
-        return edit if self.view is None else self.view.outer(edit)
-
-    def written(self, cmd):
-        start, end, _ = self.outer((self[0].start, self[-1].end, ""))
-        return cmd[start:end]
 
 
-def unescaped(s, lo, hi, escapes, view):
-    text, at = [], []
-    i = lo
-    while i < hi:
-        at.append(i)
-        if s[i] == "\\" and i + 1 < hi and s[i + 1] in escapes:
-            i += 1
-        text.append(s[i])
-        i += 1
-    at.append(hi)
-    if view is not None:
-        at = [view.at[p] for p in at]
-    return "".join(text), View(at, 1 if view is None else view.depth + 1)
+def nested_segs(s, spans):
+    out = []
+    for start, end in spans:
+        for seg in tokenize(s[start:end]):
+            moved = Seg(Tok(t.start + start, t.end + start, t.val, t.raw) for t in seg)
+            moved.nested = True
+            out.append(moved)
+    return out
 
 
-def tokenize_level(scan, lo, n, view, nested):
-    s = scan.s
-    found_here, seg, subs, buf = [], Seg(), [], []
-    i = lo
+def tokenize(s):
+    segs, seg, subs, buf = [], Seg(), [], []
+    n = len(s)
+    i = 0
     word = None
     pending = []
 
@@ -436,16 +248,15 @@ def tokenize_level(scan, lo, n, view, nested):
 
     def end_seg():
         nonlocal seg
-        found_here.extend(subs)
+        segs.extend(nested_segs(s, subs))
         del subs[:]
         if seg:
-            seg.nested, seg.view = nested, view
-            found_here.append(seg)
+            segs.append(seg)
             seg = Seg()
 
     while i < n:
         c = s[i]
-        found = scan.expansion_end(i, False, n) if c in "$`" else None
+        found = expansion(s, i) if c in "$`" else None
         if c in " \t":
             end_word(i)
             i += 1
@@ -454,16 +265,16 @@ def tokenize_level(scan, lo, n, view, nested):
             end_seg()
             i += 1
             if pending:
-                i = _skip_heredocs(s, i, pending, n)
+                i = _skip_heredocs(s, i, pending)
                 pending = []
         elif c == "\\" and s[i + 1:i + 2] == "\n":
             i += 2
         elif c == "#" and word is None:
-            j = s.find("\n", i, n)
+            j = s.find("\n", i)
             i = n if j == -1 else j
         elif opens_heredoc(s, i):
             end_word(i)
-            head, i = heredoc_head(s, i, n)
+            head, i = heredoc_head(s, i)
             pending.append(head)
         elif c in ";|()" or c == "`" and not found or c == "&" and not (s[i - 1:i] in ("<", ">") or s[i + 1:i + 2] == ">"):
             end_word(i)
@@ -476,49 +287,30 @@ def tokenize_level(scan, lo, n, view, nested):
         else:
             word = i if word is None else word
             if found:
-                buf.append(s[i:found])
-                subs.extend(scan.spans(i, found, False, n))
-                i = found
+                j, inner = found
+                buf.append(s[i:j])
+                subs.extend(inner)
+                i = j
             elif c == "\\":
-                buf.append(s[i + 1:min(i + 2, n)])
+                buf.append(s[i + 1:i + 2])
                 i += 2
             elif c == "'":
-                j = s.find("'", i + 1, n)
+                j = s.find("'", i + 1)
                 j = n if j == -1 else j
                 buf.append(s[i + 1:j])
                 i = j + 1
             elif s[i:i + 2] == "$'":
-                chars, i = ansi_quoted(s, i + 2, n)
+                chars, i = ansi_quoted(s, i + 2)
                 buf.extend(ch.val for ch in chars)
             elif c == '"':
-                items, i, inner = scan.quoted(i + 1, n)
-                buf.extend(s[a:b] if val is None else val for a, b, val in items)
+                chars, i, inner = double_quoted(s, i + 1)
+                buf.extend(ch.val for ch in chars)
                 subs.extend(inner)
             else:
                 buf.append(c)
                 i += 1
     end_word(n)
     end_seg()
-    return found_here
-
-
-def tokenize(s):
-    segs = []
-    top = Scan(s)
-    levels = [(top, None, iter(tokenize_level(top, 0, len(s), None, False)))]
-    while levels:
-        scan, view, items = levels[-1]
-        item = next(items, None)
-        if item is None:
-            levels.pop()
-        elif isinstance(item, Seg):
-            segs.append(item)
-        else:
-            lo, hi, escapes = item
-            if escapes:
-                text, view = unescaped(scan.s, lo, hi, escapes, view)
-                scan, lo, hi = Scan(text), 0, len(text)
-            levels.append((scan, view, iter(tokenize_level(scan, lo, hi, view, True))))
     return segs
 
 
@@ -947,18 +739,11 @@ def info_call(name, toks, cwd=""):
     return bool(rest) and all(a in INFO_FLAGS for a in rest)
 
 
-def command_text(seg):
-    i, _ = strip_prefix(seg)
-    if i >= len(seg):
-        return None
-    return shell_c_text(os.path.basename(seg[i].val), [t.val for t in seg[i + 1:]])
-
-
-def classify(seg, i, cwd, rules, inside):
+def classify(seg, i, cwd="", rules=None):
     vals = [t.val for t in seg[i:]]
     inner = shell_c_text(os.path.basename(vals[0]), vals[1:]) if vals else None
     if inner is not None:
-        hits = inside[inner]
+        hits = analyze(inner, rules)[1]
         return Hit(hits[0][1].kind, None, None, hits[0][1].rule) if hits else None
     if vals and info_call(os.path.basename(vals[0]), seg[i + 1:], cwd):
         if rules and custom_rule(os.path.basename(vals[0]), " ".join(vals), rules) is not None:
@@ -1084,9 +869,7 @@ def variable_at_most(name, granted):
 Piece = collections.namedtuple("Piece", "quote chars")
 
 
-@functools.lru_cache(maxsize=4096)
 def pieces_of(raw):
-    scan = Scan(raw)
     out = []
     i, n = 0, len(raw)
     while i < n:
@@ -1096,10 +879,10 @@ def pieces_of(raw):
             out.append(Piece("'", [Char(raw[p], p, p + 1, False, False) for p in range(i + 1, j)]))
             i = j + 1
         elif raw[i:i + 2] == "$'":
-            chars, i = ansi_quoted(raw, i + 2, n)
+            chars, i = ansi_quoted(raw, i + 2)
             out.append(Piece("$'", chars))
         elif raw[i] == '"':
-            chars, i = quoted_chars(scan, i + 1)
+            chars, i, _ = double_quoted(raw, i + 1)
             out.append(Piece('"', chars))
         elif raw[i] == "\\":
             if raw[i + 1:i + 2] not in ("", "\n"):
@@ -1108,9 +891,9 @@ def pieces_of(raw):
         else:
             if not out or out[-1].quote:
                 out.append(Piece("", []))
-            found = scan.expansion_end(i, False, n) if raw[i] in "$`" else None
-            end = found or i + 1
-            out[-1].chars.extend(raw_chars(raw, i, end, scan.spans(i, end, False, n) if found else ()) if found or raw[i] in "$`*?[{~"
+            found = expansion(raw, i) if raw[i] in "$`" else None
+            end = found[0] if found else i + 1
+            out[-1].chars.extend(raw_chars(raw, i, end, found[1] if found else ()) if found or raw[i] in "$`*?[{~"
                                  else [Char(raw[i], i, end, False, False)])
             i = end
     return out
@@ -1160,7 +943,7 @@ def respell(tok, edits, spell, keep=0):
     return [(tok.start, tok.end, text + (shlex.quote(tok.val[at:]) if at < len(tok.val) else ""))]
 
 
-def inner_edits(seg, cwd, lane_cores, rewritten):
+def inner_edits(seg, cwd, lane_cores):
     i, _ = strip_prefix(seg)
     if i >= len(seg):
         return []
@@ -1169,7 +952,8 @@ def inner_edits(seg, cwd, lane_cores, rewritten):
     if k is None:
         return []
     tok = seg[i + 1 + k]
-    moved = respell(tok, rewritten[tok.val, cwd], for_the_inner_shell)
+    segs, hits = analyze(tok.val, read_rules(_rules_log))
+    moved = respell(tok, command_edits(segs, hits, cwd, lane_cores), for_the_inner_shell)
     if moved is None:
         cli_module().log.warn("door: %s -c text cannot be rewritten safely; gated, but a job count inside it is not capped: %r" % (name, tok.val[:200]))
         return []
@@ -1216,35 +1000,12 @@ def outermost(edits):
 
 
 def command_edits(segs, hits, cwd, lane_cores):
-    top = (None, cwd)
-    parsed = {top: (segs, hits)}
-    order = [top]
-    rules, known = None, ({}, {})
-    for key in order:
-        segs, hits = parsed[key]
-        cwds = effective_cwds(segs, key[1])
-        for si, hit, _ in hits:
-            text = command_text(segs[si]) if hit.tool is None else None
-            inner = (text, cwds[si])
-            if text is not None and inner not in parsed:
-                rules = read_rules(_rules_log) if rules is None else rules
-                parsed[inner] = analyze(text, rules, known)
-                order.append(inner)
-    rewritten = {}
-    for key in sorted(order[1:], key=lambda k: len(k[0])) + [top]:
-        rewritten[key] = level_edits(parsed[key], key[1], lane_cores, rewritten)
-    return rewritten[top]
-
-
-def level_edits(parsed, cwd, lane_cores, rewritten):
-    segs, hits = parsed
     edits = []
-    cwds = effective_cwds(segs, cwd)
     makes = {si for si, hit, _ in hits if hit.kind == "make"}
     for si, hit, _ in hits:
-        edits.extend(segs[si].outer(e) for e in build_edits(segs[si], hit, cwds[si], lane_cores, rewritten))
+        edits.extend(build_edits(segs[si], hit, effective_cwd(segs, si, cwd), lane_cores))
     for si, seg in enumerate(segs if hits else ()):
-        edits.extend(seg.outer(e) for e in setting_edits(seg, si in makes, lane_cores))
+        edits.extend(setting_edits(seg, si in makes, lane_cores))
     return outermost(edits)
 
 
@@ -1321,7 +1082,7 @@ def cap_words(jobs):
     return "".join("${CPU_GUARD_JOBS:+%s=%s} " % pair for pair in cli_module().slots.caps_env(jobs))
 
 
-def build_edits(seg, hit, cwd, lane_cores, rewritten):
+def build_edits(seg, hit, cwd, lane_cores):
     wraps = []
     strip_prefix(seg, wraps)
     fanned = fan_out(seg, wraps, lane_cores)
@@ -1330,7 +1091,7 @@ def build_edits(seg, hit, cwd, lane_cores, rewritten):
     each, edits, utility = fanned
     jobs = each or jobs_text(None, lane_cores)
     if hit.tool is None:
-        edits.extend(inner_edits(seg, cwd, lane_cores, rewritten))
+        edits.extend(inner_edits(seg, cwd, lane_cores))
     if hit.kind in NO_EDIT_KINDS:
         return edits
     stripped = [(name, end) for name, at, end in wraps if end < len(seg) and (
@@ -1485,47 +1246,25 @@ def follow_cd(seg, cwd):
     return os.path.normpath(t if os.path.isabs(t) else os.path.join(cwd, t))
 
 
-def effective_cwds(segs, cwd):
-    exists = functools.lru_cache(maxsize=None)(os.path.isdir)
-    out, at = [], cwd
-    for seg in segs:
-        out.append(at if exists(at) else cwd)
-        at = follow_cd(seg, at)
-    return out
-
-
 def effective_cwd(segs, upto, cwd):
-    return effective_cwds(segs[:upto + 1], cwd)[upto]
+    start = cwd
+    for seg in segs[:upto]:
+        cwd = follow_cd(seg, cwd)
+    return cwd if os.path.isdir(cwd) else start
 
 
-def analyze(cmd, rules=None, known=None):
-    parsed, inside = ({}, {}) if known is None else known
-    order, seen = [cmd], {cmd}
-    for text in order:
-        if text not in parsed:
-            parsed[text] = tokenize(text)
-        for seg in parsed[text]:
-            inner = command_text(seg)
-            if inner is not None and inner not in inside and inner not in seen:
-                seen.add(inner)
-                order.append(inner)
-    for text in sorted(order, key=len):
-        if text not in inside:
-            inside[text] = level_hits(parsed[text], rules, inside)
-    return parsed[cmd], inside[cmd]
-
-
-def level_hits(segs, rules, inside):
+def analyze(cmd, rules=None):
+    segs = tokenize(cmd)
     hits = []
     cwd = ""
     for si, seg in enumerate(segs):
         i, env = strip_prefix(seg)
         if i < len(seg):
-            c = classify(seg, i, cwd, rules, inside)
+            c = classify(seg, i, cwd, rules)
             if c:
                 hits.append((si, c, env))
         cwd = follow_cd(seg, cwd)
-    return hits
+    return segs, hits
 
 
 CLI_LAYOUTS = (os.path.join("..", "scripts", "cpu-guard"),
@@ -1661,7 +1400,7 @@ def run():
         label = (ti.get("description") or "").strip()
         if not label:
             seg = segs[si]
-            label = seg.written(cmd)
+            label = cmd[seg[0].start:seg[-1].end]
         label = cli.lanes.clean_label(label)
 
         try:
