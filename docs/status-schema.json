@@ -144,6 +144,11 @@
       "minimum": 0,
       "description": "Cores booked: the sum of running jobs' cores. Since 0.1.9 it gates only through the ceiling; cores_busy is what the Mac really uses."
     },
+    "cores_counted": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Cores the running jobs count for against the ceiling. A job counts for its booked cores until it has run 120 s, then for 1.5 x its recent peak use (the peak fades over about 120 s), at least 1 and never more than it booked. Added 0.1.13."
+    },
     "cores_busy": {
       "type": "number",
       "minimum": 0,

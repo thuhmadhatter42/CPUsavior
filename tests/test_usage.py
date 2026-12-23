@@ -128,6 +128,23 @@ class SampleJob(GuardCase):
         self.assertGreater(run["cores_now"], 0.3)
         self.assertGreater(cg.proctable.ps_times([1])[1], 0)
 
+    def test_the_recent_peak_of_a_job_rises_at_once_and_fades_slowly(self):
+        def sample(cores, t, hidden={}):
+            return {"cpu_ns": 0, "t": t, "cores_now": cores, "unread": 0, "hidden": hidden, "tops": []}
+        entry = {"ticket": "t-1", "cores": 6, "pids": [1]}
+        cg.usage.cpu_update(entry, sample(None, 0.0))
+        self.assertNotIn("cores_peak", entry)
+        cg.usage.cpu_update(entry, sample(4.0, 5.0))
+        self.assertEqual(entry["cores_peak"], 4.0)
+        cg.usage.cpu_update(entry, sample(0.1, 125.0))
+        self.assertAlmostEqual(entry["cores_peak"], 4.0 / 2.71828, places=2)
+        cg.usage.cpu_update(entry, sample(5.0, 130.0))
+        self.assertEqual(entry["cores_peak"], 5.0)
+        cg.usage.cpu_update(entry, sample(0.1, 60.0))
+        self.assertEqual(entry["cores_peak"], 5.0)
+        cg.usage.cpu_update(entry, sample(None, 65.0, hidden=None))
+        self.assertNotIn("cores_now", entry)
+
     def test_a_sample_after_a_failed_ps_time_reading_starts_a_new_baseline(self):
         p = self.spawn(["/bin/sleep", "30"])
         table = cg.proctable.table()

@@ -110,6 +110,7 @@ def pool_part(ctx):
             "reserve": config["reserve"], "load_limit": knobs.busy_limit(config), "load_limit_mode": knobs.load_gate_mode(config),
             "memory_limit": knobs.memory_gate_mode(config), "start_fraction": knobs.start_fraction(config),
             "default_cores": lanes.LANE_DEFAULTS["cores"], "cores_in_use": sum(r["cores"] for r in running),
+            "cores_counted": round(ctx["view"].booked, 1),
             "cores_busy": round(admission.busy_cores(idle), 1), "cores_free": round(free, 1), "cpu_idle_smoothed": round(idle, 1),
             "ceiling": admission.ceiling(config, pool), "ceiling_factor": knobs.ceiling_factor(config),
             "cores_starting": sum(r["cores"] for r in running if r["starting"]), "ramp_s": admission.RAMP_S}
@@ -221,7 +222,7 @@ def render(s):
     c = s["cpu"]
     starting = (" and %d starting" % s["cores_starting"]) if s["cores_starting"] else ""
     out.append("in use %.1f of %d cores, %.1f free after J's %d%s" % (s["cores_busy"], s["logical_cpus"], max(0.0, s["cores_free"]), s["reserve"], starting))
-    out.append("pool %d (%s) · booked %d, ceiling %d (%g x pool) · a job starts with %g of its cores free" % (s["pool"], held, s["cores_in_use"], s["ceiling"], s["ceiling_factor"], s["start_fraction"]))
+    out.append("pool %d (%s) · booked %d, counted %g of ceiling %d (%g x pool) · a job starts with %g of its cores free" % (s["pool"], held, s["cores_in_use"], s["cores_counted"], s["ceiling"], s["ceiling_factor"], s["start_fraction"]))
     out.append("CPU %.0f%% user, %.0f%% system, %.0f%% idle · load %s · load gate %s" % (
         c["user"], c["system"], c["idle"], " ".join("%.1f" % x for x in s["load"]), gate))
     out.append("memory pressure %s (level %d) · memory gate %s" % (s["memory"]["pressure"], s["memory"]["level"], memory_gate))

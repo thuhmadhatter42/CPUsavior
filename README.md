@@ -125,9 +125,11 @@ must not retry.
     share, smoothed (exponential, `IDLE_TAU_S` 6 s) over every poll (waiters and `status`, which the app polls) and kept in `state.json` (`cpu_idle`) so it survives
     between CLI calls (one 0.25 s sample swung 7.9% to 31.8% idle in 4 s on this Mac); `reserve` = J's cores
     (`pool reserve`, default 2); `starting` = the full size of every job let in less than `RAMP_S` (30 s) ago.
-  - `booked + needs <= ceiling`, `booked` = the cores every running job declared, `ceiling` = floor(ceiling_factor x pool),
-    `ceiling_factor` default 2.0 (`pool set-ceiling 1.0..3.0`): a bound on how many jobs start at once; real use is the
-    free check above.
+  - `counted + needs <= ceiling`, `counted` = `admission.booked`: each running job's declared cores for its first 120 s (`CORES_SETTLE_S`), then
+    1.5 x its recent peak use (`cores_peak`, kept by `usage.cpu_update`, fading with `CORES_PEAK_TAU_S` 120 s), at least 1, never more than it
+    declared, and the declared cores again whenever its use cannot be read; `ceiling` = floor(ceiling_factor x pool), `ceiling_factor` default 2.0
+    (`pool set-ceiling 1.0..3.0`): a bound on how many jobs start at once; real use is the free check above. Status: `cores_in_use` (declared),
+    `cores_counted`. Before 0.1.13 declared cores counted all the way, so idle jobs held the line (2026-12-22: 16 booked, 2 used).
   - the load gate (when on) and the memory gate, as before.
   - at most one job goes in per poll tick (`last_admit_ts` in `state.json`), so a line of waiters cannot all go
     in on one stale reading.

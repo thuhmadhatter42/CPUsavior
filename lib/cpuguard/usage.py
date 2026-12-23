@@ -1,7 +1,8 @@
+import math
 import os
 import time
 
-from cpuguard import log, proctable
+from cpuguard import knobs, log, proctable
 
 
 def job_cores_used(running):
@@ -108,12 +109,19 @@ def cpu_update(entry, sample):
         for key in ("cpu_ns", "cpu_at", "cpu_hidden", "cpu_tops", "cores_now"):
             entry.pop(key, None)
         return
+    if sample["cores_now"] is not None:
+        entry["cores_peak"] = faded_peak(entry, sample)
     entry["cpu_ns"], entry["cpu_at"] = sample["cpu_ns"], sample["t"]
     entry["cpu_hidden"], entry["cpu_tops"] = sample["hidden"], sample["tops"]
     if sample["cores_now"] is None:
         entry.pop("cores_now", None)
     else:
         entry["cores_now"] = sample["cores_now"]
+
+
+def faded_peak(entry, sample):
+    faded = entry.get("cores_peak", 0.0) * math.exp(-max(0.0, sample["t"] - entry["cpu_at"]) / knobs.CORES_PEAK_TAU_S)
+    return round(max(sample["cores_now"], faded), 3)
 
 
 def cpu_baseline(entry):

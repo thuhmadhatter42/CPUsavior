@@ -139,7 +139,7 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                         state["last_admit_ts"] = now
                         store.atomic_write(home.path_of("state.json"), state)
                         claim.forget(ticket)
-                        log.info("admit %s lane=%s cores=%d mem=%.1fGB(%s) how=%s%s waited=%.1fs free=%.1f ramfree=%s idle=%.1f%% raw=%.1f%% booked=%d/%d running=%d" % (
+                        log.info("admit %s lane=%s cores=%d mem=%.1fGB(%s) how=%s%s waited=%.1fs free=%.1f ramfree=%s idle=%.1f%% raw=%.1f%% booked=%.1f/%d running=%d" % (
                             ticket, lane, need, mem[0], mem[1], decision.how, "/" + decision.rule if decision.rule else "", now - t0, view.cores_free, "?" if view.mem_free_gb is None else "%.1f" % view.mem_free_gb, view.idle, reading["idle"],
                             admission.booked(state), admission.ceiling(config, view.pool), len(state["running"])))
                         granted = run

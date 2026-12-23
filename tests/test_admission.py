@@ -279,6 +279,27 @@ class RealUse(unittest.TestCase):
         self.assertEqual(cg.admission.wait_reasons(c, st, 8, free=free)["a"]["reason"], "ceiling reached, needs 4 cores")
         self.assertEqual(helpers.pick_head(cg, dict(c, ceiling_factor=2.5), st, 8, free=free)["ticket"], "a")
 
+    def settled(self, ticket, cores, peak, now=1000.0, age=600, **extra):
+        return dict(self.running(ticket, cores, age, now), cores_now=peak, cores_peak=peak, cpu_at=now, **extra)
+
+    def test_settled_jobs_that_use_little_do_not_fill_the_ceiling(self):
+        c = dict(cfg(pool=8, A={"cores": 4}), reserve=2)
+        st = state(running=[self.settled("r1", 6, 0.4), self.settled("r2", 6, 0.4), self.settled("r3", 4, 0.4)], queue=[job("a", "A", 1)])
+        self.assertEqual(sum(r["cores"] for r in st["running"]), 16)
+        self.assertEqual(cg.admission.booked(st), 3.0)
+        self.assertIsNone(cg.admission.blocked_by(c, st, st["queue"][0], 8, free=2.0))
+        self.assertEqual(cg.admission.blocked_by(c, st, st["queue"][0], 8, free=1.9), "cores")
+
+    def test_a_job_counts_in_full_while_new_unread_or_busy(self):
+        counted = cg.admission.counted_cores
+        self.assertEqual(counted(self.settled("r", 6, 0.4, age=119)), 6)
+        self.assertEqual(counted(self.settled("r", 6, 0.4, age=120)), 1.0)
+        self.assertEqual(counted(dict(self.settled("r", 6, 0.4), cores_now=None)), 6)
+        self.assertEqual(counted(self.running("r", 6, 600, 1000.0)), 6)
+        self.assertEqual(counted(self.settled("r", 6, 2.0)), 3.0)
+        self.assertEqual(counted(self.settled("r", 6, 5.0)), 6)
+        self.assertEqual(counted(dict(self.settled("r", 0, 0.4), remote={"peer": "p"})), 0)
+
     def test_a_clock_stepped_back_never_stalls_the_line(self):
         now = 1000.0
         c = dict(cfg(pool=8, A={"cores": 4}), reserve=2)

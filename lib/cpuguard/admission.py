@@ -53,7 +53,7 @@ class View(collections.namedtuple("View", "pool booked ceiling cores_free idle r
 
     def give(self, run):
         free = None if self.mem_free_gb is None else self.mem_free_gb + returned(run)
-        return self._replace(booked=self.booked - run["cores"], cores_free=self.cores_free + run["cores"], running=self.running - 1, mem_free_gb=free)
+        return self._replace(booked=self.booked - counted_cores(run), cores_free=self.cores_free + run["cores"], running=self.running - 1, mem_free_gb=free)
 
 
 Decision = collections.namedtuple("Decision", "admit how head head_why places view rule est_end delayed_s change")
@@ -353,8 +353,15 @@ def ceiling(config, pool):
     return int(knobs.ceiling_factor(config) * pool)
 
 
+def counted_cores(run):
+    peak = run.get("cores_peak")
+    if peak is None or run.get("cores_now") is None or run["cpu_at"] - run["since_ts"] < knobs.CORES_SETTLE_S:
+        return run["cores"]
+    return min(run["cores"], max(knobs.CORES_FLOOR, knobs.CORES_PEAK_MARGIN * peak))
+
+
 def booked(state):
-    return sum(r["cores"] for r in state["running"])
+    return sum(counted_cores(r) for r in state["running"])
 
 
 def local_running(state):
