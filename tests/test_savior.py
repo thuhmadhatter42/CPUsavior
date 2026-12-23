@@ -261,6 +261,7 @@ class UnreadablePid(unittest.TestCase):
         shutil.copyfile("/bin/sleep", exe)
         os.chmod(exe, 0o755)
         subprocess.run(["codesign", "--force", "--sign", "-", exe], capture_output=True, check=True, timeout=60)
+        subprocess.run([exe, "0"], check=True, timeout=60)
         p = subprocess.Popen([exe, "30"])
         self.addCleanup(lambda: (p.kill(), p.wait()))
         return p
@@ -271,6 +272,7 @@ class UnreadablePid(unittest.TestCase):
         time.sleep(0.5)
         os.remove(exe)
         time.sleep(0.2)
+        self.assertIsNone(p.poll(), "the system killed the process whose file was deleted")
         return p
 
     def test_a_pid_whose_executable_was_deleted_is_skipped_and_the_scan_goes_on(self):
