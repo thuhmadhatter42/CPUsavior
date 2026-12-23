@@ -58,7 +58,7 @@ class Sim:
         if not self.state["queue"]:
             self.state["disk"] = cg.disk.judge(self.state["disk"], waiting, now, cg.machine.logical_cpus())
         for entry in cg.admission.service_order(self.config, self.state["queue"]):
-            busy, blocker = bool(cg.admission.local_running(self.state)), cg.admission.disk_blocker(self.state)
+            busy, blocker = bool(cg.admission.local_running(self.state)), cg.admission.disk_blocker(self.state, entry)
             d = cg.admission.decide(self.config, self.state, readings, entry["ticket"])
             held, shut = cg.disk.holding(self.state), cg.disk.shut(self.state)
             cg.admission.settle(self.state, d, now)
@@ -148,8 +148,8 @@ class Jam(Machine):
         clock = cg.say.iso_of(rec["from"] + 600)[11:16]
         self.assertEqual(cg.say.wait_text("disk", 2, 9.0, 0.0, None, 1, 0.5, held=rec),
                          "disk: 54 programs waiting on disk, normal here 19, waits above 57, lets one job in at %s at the latest" % clock)
-        self.assertEqual(cg.say.disk_job_text({"ticket": "t-12", "lane": "loops", "label": "recovery", "first": True}), "disk job: waits for t-12 loops (recovery, goes first)")
-        self.assertEqual(cg.say.disk_job_text({"ticket": "t-12", "lane": "kitchen", "label": "x", "disk": True}), "disk job: waits for t-12 kitchen (also a disk job)")
+        self.assertEqual(cg.say.disk_job_text({"disk": True}, {"ticket": "t-12", "lane": "loops", "label": "recovery", "first": True}), "disk job: waits for t-12 loops (recovery, goes first)")
+        self.assertEqual(cg.say.disk_job_text({"disk": True}, {"ticket": "t-12", "lane": "kitchen", "label": "x", "disk": True}), "disk job: waits for t-12 kitchen (also a disk job)")
 
     def test_one_log_line_per_change(self):
         rec = None
@@ -211,11 +211,11 @@ class Normal(Machine):
         rec = cg.disk.judge(None, 200, T0, 24)
         self.assertFalse(cg.disk.judge(rec, 200, T0 + 0.1, 24)["holding"])
 
-    def test_it_lets_go_only_below_halfway(self):
+    def test_it_lets_go_below_four_fifths_of_the_limit_so_busy_but_fine_frees_the_line(self):
         rec, at = learned()
         rec = feed(rec, 54, at, 30, step=5)
-        self.assertTrue(feed(rec, 19, at + 30, 30, step=5)["holding"])
-        self.assertFalse(feed(rec, 17, at + 30, 30, step=5)["holding"])
+        self.assertTrue(feed(rec, 25, at + 30, 30, step=5)["holding"])
+        self.assertFalse(feed(rec, 22, at + 30, 30, step=5)["holding"])
 
     def test_a_12_hour_jam_leaves_the_normal_and_still_holds(self):
         rec, at = learned()
@@ -331,6 +331,19 @@ class Marks(Machine):
         sim.tick(T0 + 70, 0)
         self.assertEqual(sim.order(), ["t-2", "t-3", "t-1"])
 
+    def test_a_first_job_waits_for_a_running_disk_job_and_the_line_passes_it(self):
+        sim = Sim(self.config, [job(2, "rec", first=True), job(3, "c")], [running(job(1, "a", disk=True), 2, T0)])
+        place = cg.admission.line_place(self.config, sim.state, sim.state["queue"][0], 22)
+        self.assertEqual((place["wait"]["why"], place["wait"]["reason"]), ("disk job", "goes first once disk job t-1 a ends"))
+        for i in range(5):
+            sim.tick(T0 + i * 5, 0)
+        self.assertEqual(sim.order(), ["t-3"])
+        sim.state["queue"].append(job(4, "d", disk=True))
+        sim.end("t-1")
+        for i in range(5):
+            sim.tick(T0 + 60 + i * 5, 0)
+        self.assertEqual(sim.order(), ["t-3", "t-2"])
+
     def test_backfill_goes_on_past_a_held_disk_job(self):
         sim = Sim(self.config, [job(2, "d", disk=True), job(3, "big", asked=22), job(4, "s", asked=1)],
                   [running(job(1, "first", first=True), 40, T0 - 9000)])
@@ -340,7 +353,7 @@ class Marks(Machine):
 
     def test_the_shortcut_cannot_see_a_blocker(self):
         remote = running(job(1, "a", first=True, disk=True), 0, T0, remote={"cores": 2})
-        self.assertIsNone(cg.admission.disk_blocker({"running": [remote]}))
+        self.assertIsNone(cg.admission.disk_blocker({"running": [remote]}, job(2, "b", disk=True)))
         self.assertIsNone(cg.admission.blocked_by(self.config, {"running": [remote]}, job(2, "b", disk=True), 22))
 
     def test_marked_jobs_never_go_to_a_linked_mac(self):
@@ -376,8 +389,7 @@ class Marks(Machine):
                     break
             self.assertEqual(sorted(sim.order()), sorted(e["ticket"] for e in jobs), seed)
             for a in sim.admitted:
-                if a["disk"]:
-                    self.assertIsNone(a["blocker"], seed)
+                self.assertIsNone(a["blocker"], seed)
                 if a["held"] and a["busy"]:
                     self.assertFalse(a["shut"], seed)
 

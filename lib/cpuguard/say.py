@@ -24,7 +24,9 @@ def disk_text(rec):
     return "disk: %d programs waiting on disk, normal here %s, waits above %g, lets one job in at %s at the latest" % (rec["n"], normal, rec["limit"], at)
 
 
-def disk_job_text(other):
+def disk_job_text(entry, other):
+    if not entry.get("disk"):
+        return "goes first once disk job %s %s ends" % (other["ticket"], other["lane"])
     if other.get("first"):
         why = "%s, goes first" % other["label"][:40] if other["label"] else "goes first"
     else:
@@ -32,11 +34,11 @@ def disk_job_text(other):
     return "disk job: waits for %s %s (%s)" % (other["ticket"], other["lane"], why)
 
 
-def wait_text(why, need, free, busy, limit, level, fraction, mem_need=None, mem_free=None, held=None, other=None):
+def wait_text(why, need, free, busy, limit, level, fraction, mem_need=None, mem_free=None, held=None, entry=None, other=None):
     if why == "disk":
         return disk_text(held)
     if why == "disk job":
-        return disk_job_text(other)
+        return disk_job_text(entry, other)
     if why == "ceiling":
         return "ceiling reached, needs %s" % n_cores(need)
     if why == "cores":

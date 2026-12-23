@@ -413,15 +413,16 @@ def paced(state, now, tick):
     return 0 <= now - state.get("last_admit_ts", 0) < tick
 
 
-def disk_blocker(state):
+def disk_blocker(state, entry):
+    against = ("first", "disk") if entry.get("disk") else ("disk",) if entry.get("first") else ()
     running = local_running(state)
-    return next((r for mark in ("first", "disk") for r in running if r.get(mark)), None)
+    return next((r for mark in against for r in running if r.get(mark)), None)
 
 
 def turned_away(config, state, entry):
     if lanes.lane_cfg(config, entry["lane"])["door"] == "closed":
         return "door closed"
-    if entry.get("disk") and disk_blocker(state):
+    if disk_blocker(state, entry):
         return "disk job"
     return None
 
@@ -468,7 +469,7 @@ def wait_reasons(config, state, pool, busy=None, level=None, free=None, mem=None
             behind = None
             gb = None if mem is None else mem_need(config, e, cores, mem)[0]
             text = say.wait_text(own, cores, free, busy, knobs.busy_limit(config), level, knobs.start_fraction(config), gb, None if mem is None else mem.free,
-                                 state.get("disk"), disk_blocker(state))
+                                 state.get("disk"), e, disk_blocker(state, e))
             if own == "cores" and outside is not None and outside >= max(1.0, cores * knobs.start_fraction(config) - free):
                 from_outside = outside
                 text += "; %s" % say.outside_text(outside)

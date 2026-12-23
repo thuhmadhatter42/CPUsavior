@@ -17,6 +17,7 @@ LET_S = 600.0
 UNLEARNED_PER_CPU = 2
 LIMIT_TIMES = 3
 LIMIT_PLUS = 24
+LET_GO_SHARE = 0.8
 
 
 def waiting():
@@ -70,7 +71,7 @@ def over(rec, cpus, held):
     rec["normal"], rec["limit"] = learned(rec, cpus)
     floor = rec["normal"] or 0.0
     smoothed = statistics.median(rec["recent"] + [floor] * (3 - len(rec["recent"])))
-    return smoothed > rec["limit"] or (held and smoothed >= (floor + rec["limit"]) / 2.0)
+    return smoothed > rec["limit"] or (held and smoothed >= LET_GO_SHARE * rec["limit"])
 
 
 def take_as_normal(rec, since):

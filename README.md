@@ -152,7 +152,7 @@ must not retry.
 - **Disk hold** (0.1.18). Programs stuck waiting on disk use no CPU, so the free-core check cannot see a disk jam. Every poll counts the
   processes whose `ps -axo state=` starts with `U` (`disk.waiting`), smoothed as the median of the last three readings taken at least 1.5 s apart
   (one spike never holds; a job that arrives on the very first high reading still goes). While the count is over the limit no new job starts,
-  head or backfill (`blocked_by: "disk"`); it lets go below halfway between normal and limit. With nothing of ours running the head still goes.
+  head or backfill (`blocked_by: "disk"`); it lets go below 0.8 of the limit. With nothing of ours running the head still goes.
   **Normal** is this Mac's own: one figure per clock hour (25th percentile of its samples, at most one per 5 min, at least 3), the median of the
   last 7 days, learned from 6 counted hours on. **Limit** = max(3 x normal, normal + 24); until learned, 2 x logical CPUs. Samples taken while
   holding are set aside, so a jam cannot raise its own normal; only a hold 24 h unbroken is a lasting change, and then the set-aside hours
@@ -161,8 +161,8 @@ must not retry.
   Nothing is ever killed, paused or lowered.
 - **`--disk`** (`run`, `enter`): the job fills or mounts disks. One at a time, and never started beside a running `--first` job
   (`blocked_by: "disk job"`). The line passes a held disk job as it passes a closed lane; it keeps its place.
-- **`--first`** (`run`, `enter`, `adopt`): ahead of every lane priority, still through the gates; while it runs, disk jobs wait. Several may
-  run together. A `--first` job does not wait for a disk job already running. Both flags live on the entry, so they end with it.
+- **`--first`** (`run`, `enter`, `adopt`): ahead of every lane priority, still through the gates; while it runs, disk jobs wait. It waits for a disk job that already runs, and the line passes it meanwhile. Several may
+  run together. `adopt --first` marks a process that already runs, so a disk job running at that moment stays beside it. Both flags live on the entry, so they end with it.
   `--disk` and `--first` jobs never go to a linked Mac.
 - **Where you stand**: `enter` / `run` print `CPU Savior: you're #3 in line for 4 cores (2 jobs ahead: t-1096 thekitchen,
   t-1097 thekitchen); 1.6 free now. t-1098, lane Artemis. You're in line; don't retry.` again at once when the place changes, and at
