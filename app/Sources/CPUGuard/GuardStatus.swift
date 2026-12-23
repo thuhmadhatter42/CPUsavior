@@ -213,6 +213,7 @@ struct GuardStatus: Decodable, Equatable {
         var memSource: String?
         var memNowGB: Double?
         var memPeakGB: Double?
+        var memBookedGB: Double?
         var how: String?
         var keeper: String?
         var keeperWhy: String?
@@ -226,7 +227,7 @@ struct GuardStatus: Decodable, Equatable {
         enum CodingKeys: String, CodingKey {
             case ticket, lane, who, label, cores, pids, since, starting, kind, how, keeper, host, remote, jobserver
             case coresUsed = "cores_used", memNeedGB = "mem_need_gb", memSource = "mem_source", memNowGB = "mem_now_gb"
-            case memPeakGB = "mem_peak_gb", keeperWhy = "keeper_why", estEnd = "est_end", coresChanged = "cores_changed"
+            case memPeakGB = "mem_peak_gb", memBookedGB = "mem_booked_gb", keeperWhy = "keeper_why", estEnd = "est_end", coresChanged = "cores_changed"
         }
         init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self)
@@ -244,6 +245,7 @@ struct GuardStatus: Decodable, Equatable {
             memSource = try c.decodeIfPresent(String.self, forKey: .memSource)
             memNowGB = try c.decodeIfPresent(Double.self, forKey: .memNowGB)
             memPeakGB = try c.decodeIfPresent(Double.self, forKey: .memPeakGB)
+            memBookedGB = try c.decodeIfPresent(Double.self, forKey: .memBookedGB)
             how = try c.decodeIfPresent(String.self, forKey: .how)
             keeper = try c.decodeIfPresent(String.self, forKey: .keeper)
             keeperWhy = try c.decodeIfPresent(String.self, forKey: .keeperWhy)

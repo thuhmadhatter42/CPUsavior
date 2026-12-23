@@ -69,8 +69,9 @@ def sample_job(entry, table, prev=None, now=None):
         gain = cpu_ns - prev["cpu_ns"] + sum(ns - before.get(pid, 0) for pid, ns in hidden.items())
         if gain >= 0:
             cores = round(min(gain / 1e9 / (now - prev["t"]), float(os.cpu_count() or 1)), 2)
+    empty = not tree_pids(table, entry)
     return {"mem_now": round(footprint / 1024.0 ** 3, 2), "cores_now": cores, "cpu_ns": cpu_ns, "hidden": hidden, "tops": tops,
-            "t": now, "unread": len(unread)}
+            "t": now, "unread": len(entry["pids"]) if empty else len(unread), "empty": empty}
 
 
 def hidden_times(pids):
@@ -91,13 +92,20 @@ def due(entry, now):
     return not (0 <= now - entry.get("mem_at", 0) < MEM_SAMPLE_EVERY_S)
 
 
+def stale(entry, now):
+    return not 0 <= now - entry.get("mem_at", entry["since_ts"]) <= knobs.MEM_GAP_S
+
+
+def peak_second(entry):
+    return entry.get("mem_peak_s") if entry.get("mem_peak_s_gb") == entry.get("mem_peak") else None
+
+
 def mem_update(entry, sample, now):
-    out = {"mem_at": now, "mem_unread": sample["unread"]}
-    last = entry.get("mem_at")
-    if last is not None and not 0 <= now - last <= knobs.MEM_GAP_S:
+    out = {"mem_at": now, "mem_unread": sample["unread"], "mem_stale": False}
+    if stale(entry, now):
         out["mem_jumped"] = True
     out["mem_window"] = None if sample["unread"] else mem_window(entry, sample["mem_now"], now)
-    if sample["unread"] and sample["mem_now"] == 0:
+    if sample["unread"] and sample["mem_now"] == 0 and not sample.get("empty"):
         return out
     gb = sample["mem_now"]
     prev = entry.get("mem_now")
@@ -106,12 +114,13 @@ def mem_update(entry, sample, now):
     if entry.get("mem_peak") is None or gb > entry["mem_peak"]:
         out["mem_peak"] = gb
         out["mem_peak_s"] = round(max(0.0, now - entry["since_ts"]), 1)
+        out["mem_peak_s_gb"] = gb
     return out
 
 
 def mem_window(entry, gb, now):
     seen = entry.get("mem_window")
-    if not seen or seen["at"] != entry.get("mem_at") or not 0 <= now - seen["at"] <= knobs.MEM_GAP_S:
+    if not seen or seen["at"] != entry.get("mem_at") or stale(entry, now):
         seen = {"from": now, "high": []}
     higher = [[t, g] for t, g in seen["high"] if g > gb and now - t <= knobs.MEM_SETTLE_S]
     return {"from": seen["from"], "at": now, "high": higher + [[now, gb]]}

@@ -293,6 +293,48 @@ class PastPeak(Env):
             watched(r, lambda at: 3.0, start=jump, end=jump + 200.0)
             self.assertEqual((cg.admission.charge(r), r["mem_jumped"]), (8.0, True), jump)
 
+    def test_a_window_an_older_writer_stepped_past_or_left_for_over_a_minute_starts_again(self):
+        for gap, stepped in ((10.0, 405.0), (100.0, None)):
+            r = watched(self.job(), peaked(6.0, 0.2))
+            if stepped:
+                r["mem_at"] = r["since_ts"] + stepped
+            watched(r, lambda at: 0.2, start=400.0 + gap, end=400.0 + gap)
+            self.assertEqual((r["mem_window"]["from"], cg.admission.charge(r)), (r["since_ts"] + 400.0 + gap, 8.0), gap)
+
+    def test_a_break_before_the_first_sample_turns_the_usual_time_rule_off(self):
+        r = watched(self.job(mem_peak_by_s=300.0), lambda at: 0.5, start=3600.0, end=3730.0)
+        self.assertEqual((r["mem_jumped"], cg.admission.charge(r)), (True, 8.0))
+
+    def test_a_sample_too_old_to_trust_brings_the_booking_back(self):
+        c = cg.store.default_config()
+        for source in ("learned", "default"):
+            r = watched(self.job(mem_source=source), peaked(6.0, 0.2))
+            low = cg.admission.charge(r)
+            self.assertLess(low, 8.0)
+            for age, want in ((50.0, low), (700.0, 8.0), (-5.0, 8.0), (50.0, low)):
+                cg.admission.view(c, self.state([r]), self.readings(20.0, now=r["mem_at"] + age), r["mem_at"] + age)
+                self.assertEqual(cg.admission.charge(r), want, (source, age))
+
+    def test_a_tree_with_nothing_left_to_read_keeps_the_booking(self):
+        r = watched(self.job(), peaked(6.0, 3.5), end=60.0)
+        for at in range(70, 400, 10):
+            sample = cg.usage.sample_job(r, {}, now=r["since_ts"] + at)
+            r.update(cg.usage.mem_update(r, sample, r["since_ts"] + at))
+        self.assertEqual((r["mem_unread"], r["mem_now"], cg.admission.charge(r), cg.admission.headroom(r)), (1, 0.0, 8.0, 8.0))
+
+    def test_a_peak_second_left_behind_by_an_older_keeper_is_not_learned(self):
+        r = watched(self.job(), lambda at: 2.0, end=30.0)
+        self.assertEqual(cg.history.entry_row(r, 2000.0, "exited", "h")["mem_peak_s"], 10.0)
+        r["mem_peak"] = 6.0
+        self.assertIsNone(cg.history.entry_row(r, 2000.0, "exited", "h")["mem_peak_s"])
+        watched(r, lambda at: 2.0, start=40.0, end=60.0)
+        self.assertIsNone(cg.history.entry_row(r, 2000.0, "exited", "h")["mem_peak_s"])
+
+    def test_status_shows_the_charge_and_the_booking_apart(self):
+        r = watched(self.job(), peaked(6.0, 0.2))
+        got = cg.status.running_mem({}, r)
+        self.assertEqual((got["mem_need_gb"], got["mem_booked_gb"]), (1.0, 8.0))
+
     def test_the_second_of_the_peak_is_recorded_and_learned_like_the_peak(self):
         r = watched(self.job(), lambda at: 6.0 if at == 50.0 else 1.0)
         self.assertEqual(r["mem_peak_s"], 50.0)
@@ -374,6 +416,12 @@ class Writers(GuardCase):
         self.assertEqual(set(kept) - {"cores_now", "cores_peak"}, set(measured) - {"cores_now", "cores_peak"})
         for key in ("mem_at", "mem_window", "mem_peak_s", "mem_unread"):
             self.assertIn(key, kept)
+
+    def test_the_keeper_leaves_a_job_just_sampled_alone(self):
+        run = run_entry(pids=[os.getpid()], since_ts=time.time() - 30, mem_at=time.time(), mem_now=7.0)
+        cg.store.atomic_write(cg.home.path_of("state.json"), dict(cg.store.default_state(), running=[run]))
+        cg.keeper_loop.sample("t-1")
+        self.assertEqual(cg.store.load_state()["running"][0], run)
 
 
 CHILD = """
@@ -461,6 +509,7 @@ class Cli(GuardCase):
             st["running"][0]["mem_peak"] = 5.0
             st["running"][0]["mem_now"] = 5.0
             st["running"][0]["mem_peak_s"] = 100.0
+            st["running"][0]["mem_peak_s_gb"] = 5.0
             with open(os.path.join(self.home, "state.json"), "w") as f:
                 json.dump(st, f)
             self.assertEqual(self.cli("leave", "--ticket", ticket).returncode, 0)

@@ -216,7 +216,7 @@ struct JobRamDetail: View {
                 DetailLine(label: "Total", value: Shown.gb(j.total))
                 let needs = s.running.compactMap(\.memNeedGB)
                 let held = needs.reduce(0, +)
-                if !s.running.isEmpty, needs.allSatisfy({ Shown.valid($0, .gb) != nil }) { DetailLine(label: "Booked by jobs", value: Shown.gb(held)) }
+                if !s.running.isEmpty, needs.allSatisfy({ Shown.valid($0, .gb) != nil }) { DetailLine(label: "Held for jobs", value: Shown.gb(held)) }
             } else {
                 Text("This cpu-guard sends no memory numbers yet.").font(Look.font(11)).foregroundColor(Look.dim)
             }

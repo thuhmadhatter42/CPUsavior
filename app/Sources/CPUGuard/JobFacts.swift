@@ -90,7 +90,9 @@ enum JobText {
 
     static func sizeWords(_ job: GuardStatus.RunningJob) -> String? {
         guard let g = job.memNeedGB, Shown.valid(g, .gb) != nil else { return nil }
-        var s = "Booked \(Shown.count(job.cores)) cores and \(Shown.gb(g)) of RAM, \(sourceWords(job.memSource))."
+        let booked = job.memBookedGB.flatMap { Shown.valid($0, .gb) } ?? g
+        let held = Shown.gb(g) == Shown.gb(booked) ? "" : " \(Shown.gb(g)) held for it now."
+        var s = "Booked \(Shown.count(job.cores)) cores and \(Shown.gb(booked)) of RAM, \(sourceWords(job.memSource)).\(held)"
         if let now = job.memNowGB, Shown.valid(now, .gb) != nil { s += " Holding \(Shown.gb(now)) now" + (job.memPeakGB.flatMap { Shown.valid($0, .gb) != nil ? ", peak \(Shown.gb($0))" : nil } ?? "") + "." }
         return s
     }

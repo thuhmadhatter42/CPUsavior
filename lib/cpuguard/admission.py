@@ -78,7 +78,7 @@ def charge(run):
 def past_peak_use(run):
     peak = run.get("mem_peak") or 0.0
     age = run.get("mem_at", 0) - run.get("since_ts", 0)
-    if run.get("mem_unread") or not peak or age < knobs.MEM_SETTLE_S:
+    if run.get("mem_unread") or run.get("mem_stale") or not peak or age < knobs.MEM_SETTLE_S:
         return None
     if run.get("mem_source", "default") == "default":
         return peak
@@ -113,6 +113,8 @@ def view(config, state, readings, now):
     avail = readings.get("avail_gb")
     free = avail_now = reserve = total = None
     learned = {}
+    for r in local_running(state):
+        r["mem_stale"] = usage.stale(r, now)
     if avail is not None:
         avail_now = smooth_mem(state, avail, now)
         reserve = knobs.mem_reserve_gb(config)

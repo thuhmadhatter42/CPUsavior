@@ -227,6 +227,8 @@ _ENTRY_OPTIONAL = {
         "mem_now": _is_gb,
         "mem_peak": _is_gb,
         "mem_peak_s": _is_gb,
+        "mem_peak_s_gb": _is_gb,
+        "mem_stale": lambda v: isinstance(v, bool),
         "mem_peak_by_s": _is_gb,
         "mem_jumped": lambda v: isinstance(v, bool),
         "mem_window": _nullable(_is_window),

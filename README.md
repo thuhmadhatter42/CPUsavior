@@ -538,8 +538,9 @@ Python 3.9+, stdlib only. Version: `VERSION`; tag `cpu-guard-<version>`.
   `mem_peak_s`, three finished runs; stamped on the job as `mem_peak_by_s` when it is let in). Then the charge is 1.2 x the highest use in the last
   120 s (`mem_window`), at least 1 GB (`MEM_FLOOR_GB`), never more than before, and it climbs with the use at the next sample. A job with a
   default guess (nobody asked, no lane figure, nothing learned) is charged 1.2 x its measured peak, at least 1 GB, once it has run 120 s. A tree
-  with an unreadable process, or one not watched for 120 s without a break, keeps the full charge; after a break over 60 s (`MEM_GAP_S`: the Mac
-  asleep, a clock jump) the usual-time rule is off for that job. `usage.sample_run` writes these figures for both the waiter and the keeper.
+  with an unreadable process or with no process left to read, or one not watched for 120 s without a break, keeps the full charge. A sample older
+  than 60 s (`MEM_GAP_S`, `usage.stale`: the Mac asleep, a clock jump, no process table) brings the full charge back, and after such a break the
+  usual-time rule is off for that job. `usage.sample_run` writes these figures for both the waiter and the keeper.
   `admission.charge` is the one place this is decided; `status` shows the charge (`mem_need_gb`) beside the booking (`mem_booked_gb`).
   A shrunk booking does not limit the job: nothing stops a running job from growing. What limits the harm of later growth is all at the door:
   - growth shows in available RAM (smoothed over about 6 s) and, once sampled, in the job's peak and so its charge: both leave less for the next job;

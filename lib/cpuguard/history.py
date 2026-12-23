@@ -2,7 +2,7 @@ import json
 import os
 import time
 
-from cpuguard import home, knobs, log, store
+from cpuguard import home, knobs, log, store, usage
 
 
 NAME = "history.jsonl"
@@ -31,7 +31,7 @@ def row_ok(r):
 def entry_row(entry, now, cause, host):
     wall = now - entry["since_ts"]
     return {"lane": entry["lane"], "kind": entry.get("kind"), "host": host, "cores": entry["cores"], "mem_need": entry.get("mem_need"),
-            "mem_peak": entry.get("mem_peak"), "mem_peak_s": entry.get("mem_peak_s"), "wall_s": round(wall, 2), "waited_s": entry.get("waited"), "how": entry.get("how"), "cause": cause,
+            "mem_peak": entry.get("mem_peak"), "mem_peak_s": usage.peak_second(entry), "wall_s": round(wall, 2), "waited_s": entry.get("waited"), "how": entry.get("how"), "cause": cause,
             "end_ts": now, "delayed_head_s": entry.get("delayed_s", 0)}
 
 

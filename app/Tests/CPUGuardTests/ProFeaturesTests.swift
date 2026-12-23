@@ -158,6 +158,16 @@ final class ProFeaturesTests: DecodingTestCase {
         XCTAssertNil(JobText.size(older))
     }
 
+    func testAJobPastItsPeakSaysWhatIsHeldAndWhatWasBooked() throws {
+        var r = try pro().running[0]
+        XCTAssertEqual(r.memBookedGB, 8)
+        r.memNeedGB = 1
+        XCTAssertEqual(JobText.sizeWords(r), "Booked 4 cores and 8 GB of RAM, learned from its past runs. 1 GB held for it now. Holding 5.2 GB now, peak 6.1 GB.")
+        XCTAssertEqual(JobText.size(r), "4 cores · 1 GB")
+        r.memBookedGB = nil
+        XCTAssertEqual(JobText.sizeWords(r), "Booked 4 cores and 1 GB of RAM, learned from its past runs. Holding 5.2 GB now, peak 6.1 GB.", "an older cpu-guard sends no booked figure")
+    }
+
     func testBackfillChipAndKeeperWarning() throws {
         let r = try pro().running
         XCTAssertEqual(r.map(JobText.besideTheLine), [false, true, false])
