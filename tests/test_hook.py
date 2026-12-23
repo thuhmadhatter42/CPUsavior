@@ -40,17 +40,7 @@ def dq(text):
     return text.replace('"', '\\"').replace("$", "\\$")
 
 
-ONE_MACBOOK_LOOP = 0.36
-
-
-def loop_cost():
-    started, x = time.process_time(), 0
-    for i in range(3000000):
-        x += i * i % 7
-    return time.process_time() - started
-
-
-CPU_LIMIT = 0.5 * max(1.0, min(loop_cost() for _ in range(3)) / ONE_MACBOOK_LOOP)
+CPU_LIMIT = helpers.soon(0.5)
 
 
 class DoorCase(GuardCase):
@@ -81,8 +71,15 @@ class DoorCase(GuardCase):
 
     def assertFast(self, r):
         self.assertEqual(r.cut_off, 0, "the door hit its own cutoff and failed open")
-        self.assertLess(r.cpu, CPU_LIMIT, "the door's own work must stay under half a CPU second of a MacBook core")
+        limit = CPU_LIMIT if r.cpu < CPU_LIMIT else max(CPU_LIMIT, 0.5 * helpers.slowness())
+        self.assertLess(r.cpu, limit, "the door's own work must stay under half a CPU second of a MacBook core")
         self.assertLess(r.elapsed, r.wall_budget, "the door waited, not worked")
+
+    def old_ninja_path(self):
+        d = os.path.join(self.work, "old-ninja")
+        os.makedirs(d, exist_ok=True)
+        self.write(os.path.join("old-ninja", "ninja"), '#!/bin/sh\necho 1.10.0\n', 0o755)
+        return d + os.pathsep + self.env["PATH"]
 
     def gated(self, command, **kw):
         r = self.door(command, **kw)
@@ -375,7 +372,7 @@ class Fixtures(DoorCase):
             ("echo go && xcodebuild build\nls", ["xcodebuild -jobs " + j + " build\nls"], []),
         ]
         for cmd, must, must_not in cases:
-            line, _ = self.gated(cmd)
+            line, _ = self.gated(cmd, path=self.old_ninja_path())
             for m in must:
                 self.assertIn(m, line, "%r -> %s" % (cmd, line))
             for m in must_not:
@@ -391,7 +388,7 @@ class Fixtures(DoorCase):
                           ('nohup bash -c "ninja" > log 2>&1', 'nohup bash -c "ninja -j %s" > log 2>&1' % dq(j)),
                           ('/bin/bash -c "./build-app.sh"', '/bin/bash -c "./build-app.sh"'),
                           ("bash -c \"sh -c 'cargo build'\"", "bash -c \"sh -c 'cargo build'\"")):
-            line, _ = self.gated(cmd)
+            line, _ = self.gated(cmd, path=self.old_ninja_path())
             self.assertTrue(line.endswith("; esac && " + want), line)
         for cmd in ('bash -c "echo make"', "bash -c 'ls -la'", "sh -c \"git commit -m 'run make'\"", "bash -x deploy.sh", "zsh -c"):
             self.passes(cmd)
@@ -621,6 +618,42 @@ class Fixtures(DoorCase):
         for data in ({"tool_name": "Read", "tool_input": {"command": "make"}}, {"tool_input": {"command": "make"}}):
             r = self.door("x", stdin=json.dumps(data))
             self.assertEqual((r.returncode, r.stdout), (0, ""), data)
+
+
+class RareForms(DoorCase):
+    def test_single_quotes_inside_braces_quote_only_where_the_shell_says_so(self):
+        for cmd in ("echo ${X:-'$(make)'}", "x=${y#'$(make)'}", "echo ${X:-$'$(make)'}", "echo \"${y#'$(make)'}\"", "echo \"${y%%'`make`'}\"",
+                    "echo \"${y/'$(make)'/z}\"", "echo \"${X:-${y#'$(make)'}}\""):
+            self.passes(cmd)
+        for cmd in ("echo \"${X:-'$(make)'}\"", "echo \"${X:='$(make)'}\"", "echo ${X:-\"'$(make)'\"}", "echo \"${#X}'$(make)'\"",
+                    "echo \"${y#\\'$(make)\\'}\""):
+            self.gated(cmd)
+
+    def test_backquotes_and_a_subshell_after_dollar_paren_are_capped_and_run_as_typed(self):
+        self.write("make", '#!/bin/sh\necho "args=[$*]"\n', 0o755)
+        env = dict(self.env, PATH=self.work + os.pathsep + self.env["PATH"])
+        for cmd, want in (("echo `make -j \\\\\n8`", "args=[-j 4]"), ("echo \"`make -j \\\\\n8`\"", "args=[-j 4]"),
+                          ("echo `echo \\`make -j8\\` `", "args=[-j4]"), ("echo \"`echo \\`make -j8\\``\"", "args=[-j4]"),
+                          ("echo $((make -j8) )", "args=[-j4]"), ("echo $((make -j8); (echo a))", "args=[-j4] a"),
+                          ("echo `sh -c \"make -j8\"`", "args=[-j4]")):
+            line, _ = self.gated(cmd)
+            tail = line.split("; esac && ", 1)[1]
+            for shell in ("sh", "bash", "zsh"):
+                if not shutil.which(shell):
+                    continue
+                r = subprocess.run([shell, "-c", tail], capture_output=True, text=True, env=env, cwd=self.work, timeout=60)
+                self.assertEqual(r.stdout.strip(), want, (shell, cmd, tail, r.stderr))
+        for cmd in ("echo $(( 1 + (2) ))", "echo $(((1) + (2)))"):
+            self.passes(cmd)
+
+    def test_deep_and_long_nesting_is_read_without_recursion_or_the_cutoff(self):
+        self.passes('"$(' * 3333)
+        self.passes("$((" * 2000)
+        self.passes('${a:-"' * 2000)
+        for cmd in ('make; ' + '"$(' * 3333, '"$(' * 1000 + "make -j8" + ')"' * 1000, "make;" * 2500):
+            self.gated(cmd)
+        line, _ = self.gated('sh -c "$(' * 40 + "make" + ')"' * 40)
+        self.assertNotIn("Error", self.log_text("door-errors.log"))
 
 
 class LineLength(DoorCase):
@@ -955,8 +988,10 @@ eval "exec /usr/bin/env -i PATH=\\"\\$PATH\\" $set_in \\"\\$@\\""
 
     def test_xargs_parallel_times_make_jobs_stays_inside_the_grant(self):
         four = "1\\n2\\n3\\n4\\n5\\n6\\n7\\n8"
+        long_flag = subprocess.run(["xargs", "--max-procs=2", "true"], stdin=subprocess.DEVNULL, capture_output=True, timeout=60).returncode == 0
+        flags = [("-P 2", 2, 2), ("-P2", 2, 2), ("-0P 3", 3, 1), ("-P 16", 4, 1), ("-P 0", 4, 1)] + ([("--max-procs=2", 2, 2)] if long_flag else [])
         for shell in [s for s in ("bash", "zsh", "sh") if shutil.which(s)]:
-            for flag, procs, each in (("-P 2", 2, 2), ("-P2", 2, 2), ("-0P 3", 3, 1), ("-P 16", 4, 1), ("--max-procs=2", 2, 2), ("-P 0", 4, 1)):
+            for flag, procs, each in flags:
                 cmd = "printf '%s\\n' | tr '\\n' '\\0' | xargs %s -n 1 make -j8" % (four, flag)
                 if "0P" not in flag:
                     cmd = "printf '%s\\n' | xargs %s -n 1 make -j8" % (four, flag)

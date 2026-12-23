@@ -242,7 +242,7 @@ class FillIsAtomic(GatherLock):
         code = ("import os, signal, sys\nsys.path.insert(0, %r)\nfrom cpuguard import jobserver\n"
                 "jobserver.os.write = lambda fd, data: os.kill(os.getpid(), signal.SIGKILL)\n"
                 "jobserver.create('t-1', 4)\n") % os.path.join(helpers.ROOT, "lib")
-        r = subprocess.run([PY, "-c", code], env=dict(os.environ, CPU_GUARD_HOME=self.home))
+        r = subprocess.run([PY, "-B", "-c", code], env=dict(os.environ, CPU_GUARD_HOME=self.home))
         self.assertEqual(r.returncode, -signal.SIGKILL)
         self.assertEqual(sorted(os.listdir(cg.slotfiles.directory())), ["t-1.make"])
         fd, fifo = cg.jobserver.create("t-1", 4)
@@ -386,7 +386,8 @@ class TheTableOfGrants(unittest.TestCase):
         self.assertEqual(rewrite(["pytest", "-n", "auto"], 3), ["pytest", "-n", "3"])
         self.assertEqual(rewrite(["sh", "-c", "make -j2"], 3)[:2], ["sh", "-c"])
         self.assertEqual(rewrite(["env", "A=1"], 3), ["env", "A=1"])
-        self.assertRaises(RecursionError, rewrite, ["sh", "-c", "$(" * 1000 + "make" + ")" * 1000], 3)
+        deep = ["sh", "-c", "$(" * 1000 + "make" + ")" * 1000]
+        self.assertEqual(rewrite(deep, 3), deep)
 
 
 FAKE_TOOL = '#!/bin/sh\nif [ "$1" = --version ]; then echo "${FAKE_NINJA_VERSION:-1.12.1}"; exit 0; fi\necho "args=[$*] J=[$CPU_GUARD_JOBS] CARGO=[$CARGO_BUILD_JOBS] CMAKE=[$CMAKE_BUILD_PARALLEL_LEVEL] FIFO=[${CPU_GUARD_JOBSERVER:+yes}]"\n'
@@ -498,6 +499,7 @@ class TheDoorEdits(DoorCase):
             with open(p, "w") as f:
                 f.write("#!/bin/sh\necho %s\n" % version)
             os.chmod(p, 0o755)
+            subprocess.run([p], capture_output=True, check=True, timeout=60)
         line, _ = self.gated("cd a && ./ninja all")
         self.assertTrue(line.endswith('./ninja -j "${CPU_GUARD_JOBS:-4}" all'), line)
         line, _ = self.gated("cd b && ./ninja all")

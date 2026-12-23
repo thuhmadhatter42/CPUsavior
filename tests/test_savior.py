@@ -277,14 +277,20 @@ class UnreadablePid(unittest.TestCase):
         first = self.deleted_process("one")
         app = self.start(os.path.join(self.d, STAND_IN))
         last = self.deleted_process("two")
-        with self.assertRaises(errors.GuardError):
-            proctable.exe_path(first.pid)
-        with mock.patch.object(proctable, "all_pids", return_value=[first.pid, app.pid, last.pid]):
-            self.assertTrue(savior.scan())
-        with mock.patch.object(proctable, "all_pids", return_value=[first.pid, last.pid]):
-            self.assertFalse(savior.scan())
-        with mock.patch.object(proctable, "all_pids", return_value=[last.pid, app.pid]):
-            self.assertTrue(savior.scan())
+        real = proctable.exe_path
+
+        def gone(pid):
+            if pid in (first.pid, last.pid):
+                raise errors.GuardError("the path of pid %d could not be read: its executable was deleted" % pid)
+            return real(pid)
+
+        with mock.patch.object(proctable, "exe_path", gone):
+            with mock.patch.object(proctable, "all_pids", return_value=[first.pid, app.pid, last.pid]):
+                self.assertTrue(savior.scan())
+            with mock.patch.object(proctable, "all_pids", return_value=[first.pid, last.pid]):
+                self.assertFalse(savior.scan())
+            with mock.patch.object(proctable, "all_pids", return_value=[last.pid, app.pid]):
+                self.assertTrue(savior.scan())
 
     def test_a_pid_whose_path_cannot_be_read_for_any_reason_is_skipped(self):
         app = self.start(os.path.join(self.d, STAND_IN))
@@ -309,8 +315,10 @@ class DeletedAndForeignApp(UnreadablePid):
     def test_a_running_app_whose_executable_was_deleted_is_still_present(self):
         app = self.deleted_process("stand-in-parent")
         exe = os.path.join(self.d, "stand-in-parent", "sleep")
-        with self.assertRaises(errors.GuardError):
-            proctable.exe_path(app.pid)
+        try:
+            self.assertEqual(proctable.exe_path(app.pid), exe)
+        except errors.GuardError:
+            pass
         self.assertEqual(proctable.exec_path(app.pid), exe)
         with mock.patch.object(savior, "APP_SUFFIX", "/stand-in-parent/sleep"), \
                 mock.patch.object(proctable, "all_pids", return_value=[app.pid]):

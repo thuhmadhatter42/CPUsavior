@@ -228,6 +228,7 @@ class Measured(Env):
 
     def test_available_memory_reads_the_host_and_is_plausible(self):
         os.environ.pop("CPU_GUARD_FAKE_MEM_AVAIL", None)
+        os.environ.pop("CPU_GUARD_FAKE_SYSCTL", None)
         got = cg.machine.mem_avail_gb()
         self.assertGreater(got, 0.1)
         self.assertLess(got, cg.machine.ram_gb())
