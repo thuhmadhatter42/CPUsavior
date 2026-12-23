@@ -82,10 +82,11 @@ class Surface(GuardCase):
         self.assertIsNone(s["running"][0]["cores_used"])
         self.assertIn("status: job CPU unread, the process table failed: FileNotFoundError", self.log_text())
         self.assertIn("(using ?, starting)", self.cli("status", env={"CPU_GUARD_FAKE_PS": os.path.join(self.work, "no-such-ps")}).stdout)
-        ps = self.write("ps.txt", "%d 1 80.0 1000 01:00 sleep\tsleep 30\n4242424 %d 70.5 1000 01:00 cc\tcc -c x.c\n" % (
-            self.status()["running"][0]["pids"][0], self.status()["running"][0]["pids"][0]))
+        fresh = self.holder().pid
+        ps = self.write("ps.txt", "%d 1 80.0 1000 01:00 sleep\tsleep 30\n4242424 %d 70.5 1000 01:00 cc\tcc -c x.c\n" % (fresh, fresh))
+        self.cli("enter", "--lane", "M", "--holder", str(fresh), "--cores", "1")
         s = json.loads(self.cli("status", "--json", env={"CPU_GUARD_FAKE_PS": ps}).stdout)
-        self.assertEqual(s["running"][0]["cores_used"], 1.5)
+        self.assertEqual([r["cores_used"] for r in s["running"] if r["lane"] == "M"], [1.5])
 
     def test_empty_status_and_text_status_lists_log_paths(self):
         s = self.status()
