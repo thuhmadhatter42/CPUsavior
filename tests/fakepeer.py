@@ -7,6 +7,7 @@ import helpers
 
 FAKE_SSH = r'''#!/usr/bin/env python3
 import os, signal, subprocess, sys, time
+OUTPUT_ENDS_S = 1.0
 args = sys.argv[1:]
 i = 0
 while i < len(args) and args[i] == "-o":
@@ -50,7 +51,17 @@ if os.path.exists(os.path.join(home, "drop-everything")) and running:
     sys.exit(int(open(os.path.join(home, "drop-everything")).read()))
 pattern = re.compile(real + rb"=\d+\n") if real else None
 fd = child.stdout.fileno()
+import select
+ended = None
 while True:
+    if ended is None and child.poll() is not None:
+        ended = time.time()
+    if not select.select([fd], [], [], 0.1)[0]:
+        if ended is None or time.time() - ended < OUTPUT_ENDS_S:
+            continue
+        break
+    if ended is not None and time.time() - ended >= OUTPUT_ENDS_S:
+        break
     chunk = os.read(fd, 65536)
     if not chunk:
         break

@@ -82,7 +82,10 @@ my $c = fork();
 no_start("", "fork: $!") unless defined $c;
 if ($c) {
     close $rw;
-    sysread($rr, my $x, 1);
+    while (1) {
+        my $n = sysread($rr, my $x, 1);
+        last if defined $n ? $n == 0 : !$!{EINTR};
+    }
     exit 0;
 }
 close $rr;
@@ -117,8 +120,6 @@ if (!$pid) {
     exit 127;
 }
 close $ow; close $ew;
-syswrite($rw, "1");
-close $rw;
 my %in = (o => $or, e => $er);
 my %sink = (o => \*STDOUT, e => \*STDERR);
 my %q = (o => [], e => []);
@@ -248,6 +249,7 @@ while (%in || !defined $rc || $sink{o} || $sink{e}) {
     flush($_) for qw(o e);
     if (!defined $rc && waitpid($pid, WNOHANG) == $pid) { finish($?); }
     flush($_) for qw(o e);
+    if ($rw && !$sink{o} && !$sink{e}) { close $rw; undef $rw; }
 }
 '''
 
