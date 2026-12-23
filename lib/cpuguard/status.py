@@ -237,7 +237,7 @@ def render(s):
     if not s["running"]:
         out.append("  (nothing)")
     for r in s["running"]:
-        note = (" (next run %d)" % r["lane_cores"]) if r["cores_changed"] else ""
+        note = (" (next run %d)" % min(r["lane_cores"], s["pool"])) if r["cores_changed"] else ""
         using = "using ?" if r["cores_used"] is None else "using %.1f" % r["cores_used"]
         if r["starting"]:
             using += ", starting"

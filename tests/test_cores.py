@@ -42,6 +42,14 @@ class RunningLaneCores(CoresCase):
         self.assertEqual((run["cores"], run["lane_cores"], run["cores_changed"]), (2, 2, False))
 
 
+class NextRunCores(CoresCase):
+    def test_the_next_run_never_shows_more_cores_than_the_pool(self):
+        self.enter("artemis")
+        self.cli("lane", "set", "artemis", "--cores", "8")
+        self.cli("pool", "set", "3")
+        self.assertIn("(next run 3)", self.cli("status").stdout)
+
+
 class RoutedJobCores(CoresCase):
     def test_a_job_sent_to_the_linked_mac_is_never_marked_changed(self):
         h, r = self.enter("artemis")

@@ -145,6 +145,22 @@ final class MachineStatsTests: XCTestCase {
     }
 
     @MainActor
+    func testAnOldCopyOfTheMemoryCountsKeepsTheSwapRate() throws {
+        var counts = [VMCounts(swapouts: 0), VMCounts(swapouts: 100), VMCounts(swapouts: 100), VMCounts(swapouts: 300)]
+        var source = Feed(ticks: [CPUTicks(user: 5, system: 5, idle: 5, nice: 0)], ifs: [[:]]).source
+        source.vm = { .success(counts.removeFirst()) }
+        let m = MachineModel(source: source)
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        m.sample(now: t0)
+        m.sample(now: t0 + 2)
+        XCTAssertEqual(try XCTUnwrap(m.memory?.flow?.outPerSecond), 50 * 16384, accuracy: 1e-6)
+        m.sample(now: t0 + 4)
+        XCTAssertEqual(try XCTUnwrap(m.memory?.flow?.outPerSecond), 50 * 16384, accuracy: 1e-6, "macOS answered with an old copy")
+        m.sample(now: t0 + 6)
+        XCTAssertEqual(try XCTUnwrap(m.memory?.flow?.outPerSecond), 50 * 16384, accuracy: 1e-6)
+    }
+
+    @MainActor
     func testAnOldCopyOfTheTicksKeepsTheLastReading() throws {
         let a = CPUTicks(user: 100, system: 50, idle: 850, nice: 0), b = CPUTicks(user: 160, system: 70, idle: 920, nice: 0)
         let c = CPUTicks(user: 170, system: 70, idle: 1010, nice: 0)

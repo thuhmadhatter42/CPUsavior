@@ -100,7 +100,6 @@ enum WorkRows {
 
     static func furtherFacts(_ job: GuardStatus.RunningJob, shown: [String]) -> [String] {
         let which = job.label.isEmpty ? "ticket" : "label"
-        let facts = shown.filter { !laneFacts.contains($0) }
-        return facts.contains(which) ? facts : [which] + facts
+        return [which] + shown.filter { $0 != which && !laneFacts.contains($0) }
     }
 }

@@ -14,6 +14,7 @@ final class MachineModel: ObservableObject {
     private var lastAt: Date?
     private var lastVM: VMCounts?
     private var lastVMAt: Date?
+    private var lastFlow: SwapFlow?
     private var swapWindow = SwapWindow()
     private var failing: [String: MachineError] = [:]
     private let source: MachineSource
@@ -30,12 +31,11 @@ final class MachineModel: ObservableObject {
         let vm = take("memory", source.vm())
         let swap = take("swap", source.swap())
         let pressure = take("pressure", source.pressure())
-        var flow: SwapFlow?
-        if let vm {
+        if let vm, vm != lastVM {
             if let was = lastVM, let at = lastVMAt {
                 let seconds = now.timeIntervalSince(at)
-                flow = SwapFlow.between(was, vm, seconds: seconds, pageSize: source.pageSize)
-                if let flow {
+                lastFlow = SwapFlow.between(was, vm, seconds: seconds, pageSize: source.pageSize)
+                if let flow = lastFlow {
                     swapWindow.push(flow, seconds: seconds, at: now)
                 } else {
                     AppLog.shared.error("machine", "swap counters went backwards or no time passed between samples")
@@ -44,15 +44,16 @@ final class MachineModel: ObservableObject {
             }
             lastVM = vm
             lastVMAt = now
-        } else {
+        } else if vm == nil {
             lastVM = nil
             lastVMAt = nil
+            lastFlow = nil
             swapWindow.clear()
         }
         if let vm, let swap, let pressure {
             memory = MemoryStats.make(vm: vm, pageSize: source.pageSize, total: source.physicalMemory,
                                       swapUsed: swap.used, swapTotal: swap.total, pressure: pressure,
-                                      flow: flow, swappingNow: swapWindow.swappingOut(now: now))
+                                      flow: lastFlow, swappingNow: swapWindow.swappingOut(now: now))
         } else {
             memory = nil
         }

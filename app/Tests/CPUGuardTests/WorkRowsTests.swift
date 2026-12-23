@@ -71,10 +71,10 @@ final class WorkRowsTests: DecodingTestCase {
     func testAFurtherLineAlwaysNamesItsJobAndNeverTwice() throws {
         var job = try running("")
         XCTAssertEqual(WorkRows.furtherFacts(job, shown: ["use", "cpu", "time"]), ["ticket", "use", "time"])
-        XCTAssertEqual(WorkRows.furtherFacts(job, shown: ["use", "label", "ticket"]), ["use", "label", "ticket"])
+        XCTAssertEqual(WorkRows.furtherFacts(job, shown: ["use", "label", "ticket"]), ["ticket", "use", "label"])
         job.label = "unit tests"
         XCTAssertEqual(WorkRows.furtherFacts(job, shown: ["use", "memory", "procs"]), ["label", "use"])
-        XCTAssertEqual(WorkRows.furtherFacts(job, shown: ["use", "label", "ticket"]), ["use", "label", "ticket"])
+        XCTAssertEqual(WorkRows.furtherFacts(job, shown: ["use", "label", "ticket"]), ["label", "use", "ticket"])
     }
 
     func testTheSpokenWordsSayWhatTheChipsSay() throws {
@@ -89,7 +89,8 @@ final class WorkRowsTests: DecodingTestCase {
         XCTAssertEqual(Fit.widths(items, in: 230, spacing: 8), [nil, 96, 40, 60, 10], "text is cut short before a fact is dropped")
         XCTAssertEqual(Fit.widths(items, in: 180, spacing: 8), [nil, 64, 40, 60, nil], "the last fact goes first")
         XCTAssertEqual(Fit.widths(items, in: 70, spacing: 8), [nil, 70, nil, nil, nil])
-        XCTAssertEqual(Fit.widths(items, in: 50, spacing: 8), [nil, nil, nil, nil, nil])
+        XCTAssertEqual(Fit.widths(items, in: 50, spacing: 8), [nil, 50, nil, nil, nil], "the first text always stays")
+        XCTAssertEqual(Fit.widths(items, in: 0, spacing: 8), [nil, nil, nil, nil, nil])
     }
 
     func testShortElapsed() {
