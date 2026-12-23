@@ -137,8 +137,11 @@ FAKE_DF = "#!/bin/sh\necho '/dev/disk1s1 2000000000 1000 900000000 1% 1 1 1% /'\
 def write_exec(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
-        f.write(text)
+        first, rest = text.split("\n", 1)
+        stop = 'import os\nif os.environ.get("FAKE_WARM"):\n    raise SystemExit(0)' if "python" in first else '[ -n "$FAKE_WARM" ] && exit 0'
+        f.write("%s\n%s\n%s" % (first, stop, rest))
     os.chmod(path, 0o755)
+    subprocess.run([path], env=dict(os.environ, FAKE_WARM="1"), check=True, capture_output=True, timeout=60)
 
 
 def build_peer(root, peer_env, py=None, cli=None):

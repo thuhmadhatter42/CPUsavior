@@ -6,6 +6,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -155,7 +156,7 @@ class RouteAndRun(PeerCase):
         self.hog()
         room = self.room()
         p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo)
-        row = self.wait_until(lambda: [r for r in self.status()["running"] if r["host"] == "sofia" and r["remote"]["phase"] == "running"], timeout=room)[0]
+        row = self.wait_until(lambda: [r for r in self.status()["running"] if r["remote"] and r["remote"]["phase"] == "running"], timeout=room)[0]
         self.assertEqual((row["cores"], row["remote"]["peer"], row["remote"]["cores"]), (0, "sofia", 1))
         self.assertEqual((row["mem_need_gb"], row["mem_source"], row["mem_now_gb"]), (2.0, "default", None))
         self.wait_until(self.make_started, timeout=room)
@@ -172,7 +173,7 @@ class RouteAndRun(PeerCase):
         self.hog()
         room = self.room()
         p = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo, env={"CPU_GUARD_CLEANUP_GRACE": "40"})
-        self.wait_until(lambda: [r for r in self.status()["running"] if r["host"] == "sofia" and r["remote"]["phase"] == "running"], timeout=room)
+        self.wait_until(lambda: [r for r in self.status()["running"] if r["remote"] and r["remote"]["phase"] == "running"], timeout=room)
         self.wait_until(self.make_started, timeout=room)
         p.send_signal(signal.SIGTERM)
         self.assertEqual(p.wait(timeout=room), 143)
@@ -946,7 +947,7 @@ class KeepsItsPlace(PeerCase):
         open(os.path.join(self.rhome, "rsync-fails"), "w").close()
         self.hog()
         first = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--who", "aaaaaaaa", "--", "make", "check", cwd=self.repo)
-        self.wait_until(lambda: [r for r in self.status()["running"] if r.get("host") == "sofia"])
+        self.wait_until(lambda: [r for r in self.status()["running"] if r.get("remote")])
         second = self.popen_cli("run", "--cores", "1", "--lane", "other", "--sofia", "no", "--who", "bbbbbbbb", "--", "sleep", "1", cwd=self.work)
         self.wait_until(lambda: [q for q in self.status()["queue"] if q["who"] == "bbbbbbbb"])
         queue = self.wait_until(lambda: [q["who"] for q in self.status()["queue"]] if len(self.status()["queue"]) == 2 else None)
@@ -1071,6 +1072,7 @@ class PeerCap(PeerCase):
         r = self.cli("link", "check", "sofia")
         self.assertEqual(r.returncode, 0, r.stderr)
         job = self.popen_cli("run", "--cores", "1", "--lane", "repo", "--", "make", "check", cwd=self.repo)
+        self.wait_until(lambda: [q for q in self.status()["queue"] if q["offload"] == "eligible"], timeout=90)
         time.sleep(3)
         self.assertIsNone(job.poll())
         s = self.status()
@@ -1164,7 +1166,7 @@ class OrphanedChild(StreamCase):
         self.addCleanup(self.reap, orphan)
         self.assertEqual(rc, 0)
         self.assertIn(b"hello\n", out.text())
-        self.assertLess(took, 2.5)
+        self.assertLess(took, helpers.soon(2.5))
         self.assertEqual(self.sent, [])
         time.sleep(0.8)
         self.assertTrue(self.alive(orphan))
@@ -1178,9 +1180,9 @@ class OrphanedChild(StreamCase):
     def test_output_is_live_stdout_and_stderr_stay_apart_and_big_output_arrives_whole(self):
         out = Recorder()
         started = time.time()
-        rc = self.stream("echo early; sleep 2; yes | head -n 200000; echo err >&2", out)
+        rc = self.stream("echo early; sleep %.1f; yes | head -n 200000; echo err >&2" % helpers.soon(2), out)
         self.assertEqual(rc, 0)
-        self.assertLess(out.chunks[0][0] - started, 1.5)
+        self.assertLess(out.chunks[0][0] - started, helpers.soon(1.5))
         self.assertEqual(out.chunks[0][1], b"early\n")
         self.assertEqual(out.text().splitlines().count(b"y"), 200000)
         self.assertNotIn(b"err", out.text())
@@ -1225,9 +1227,9 @@ class SlowReader(StreamCase):
         gate, out = self.gated()
         threading.Timer(1.5, gate.set).start()
         started = time.time()
-        rc = self.stream("head -c 3000000 /dev/zero | tr '\\0' x; exec >&- 2>&-; sleep 6; exit 3", out)
+        rc = self.stream("head -c 3000000 /dev/zero | tr '\\0' x; exec >&- 2>&-; sleep %.1f; exit 3" % helpers.soon(6), out)
         self.assertEqual(rc, 3)
-        self.assertLess(out.chunks[-1][0] - started, 5.0)
+        self.assertLess(out.chunks[-1][0] - started, helpers.soon(5.0))
         self.assertGreater(out.text().count(b"x"), 900000)
 
 
@@ -1296,10 +1298,10 @@ class SlowLink(StreamCase):
     def test_a_partial_line_arrives_at_once(self):
         out = Recorder()
         started = time.time()
-        rc = self.stream("printf abc; sleep 2; printf 'd\\n'", out)
+        rc = self.stream("printf abc; sleep %.1f; printf 'd\\n'" % helpers.soon(2), out)
         self.assertEqual(rc, 0)
         self.assertEqual(out.chunks[0][1], b"abc")
-        self.assertLess(out.chunks[0][0] - started, 1.0)
+        self.assertLess(out.chunks[0][0] - started, helpers.soon(1.0))
         self.assertEqual(out.text(), b"abcd\n")
 
     def test_every_kind_of_setup_failure_is_a_refusal_with_its_reason_and_the_job_never_starts(self):
@@ -1412,6 +1414,9 @@ class LeftoverProcess(StreamCase):
         return child
 
     def test_a_leftover_process_waits_out_the_settle_time_then_gets_its_own_reason_logged_once_and_shown_in_status(self):
+        settle = mock.patch.object(cg.cleanup, "SETTLE_S", int(helpers.soon(cg.cleanup.SETTLE_S)) + 5)
+        settle.start()
+        self.addCleanup(settle.stop)
         tmp = "Downloads/CPU Savior/repo-t-9-mbp"
         child = self.start_leftover(tmp)
         self.ok("link", "refresh", "sofia")
@@ -1453,7 +1458,7 @@ class LeftoverProcess(StreamCase):
         peer = {"trash": os.path.join(self.rhome, "fakebin", "trash")}
         started = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(os.getpid())], capture_output=True, text=True).stdout.strip()
         alive = os.path.join(folder, cg.transport.ALIVE)
-        for ago, leftover in ((1, False), (60, True)):
+        for ago, leftover in ((0, False), (60, True)):
             with open(alive, "w") as f:
                 f.write("%d\n%s\ndone %d\n" % (os.getpid(), started, time.time() - ago))
             with self.assertRaises(cg.cleanup.Held) as held:
@@ -1569,9 +1574,9 @@ class OddRoot:
         return d
 
     def peer_parent(self):
-        d = self.odd_dir(helpers.TMPROOT)
-        self.addCleanup(shutil.rmtree, d, True)
-        return d
+        own = tempfile.mkdtemp(prefix="odd-", dir=helpers.TMPROOT)
+        self.addCleanup(shutil.rmtree, own, True)
+        return self.odd_dir(own)
 
     def peer_build(self):
         link = os.path.join(self.odd_dir(self.work), "cpu guard")

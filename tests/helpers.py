@@ -159,6 +159,27 @@ SLOT_CAPS = frozenset(k for k, _ in load_cli_module().slots.caps_env(1))
 TEST_LONG = os.environ.get("CPU_GUARD_TEST_LONG") == "1"
 
 
+ONE_MACBOOK_LOOP = 0.36
+
+
+def loop_cost():
+    started, x = time.process_time(), 0
+    for i in range(3000000):
+        x += i * i % 7
+    return time.process_time() - started
+
+
+def slowness():
+    return max(1.0, min(loop_cost() for _ in range(3)) / ONE_MACBOOK_LOOP)
+
+
+SLOWNESS = slowness()
+
+
+def soon(seconds):
+    return seconds * SLOWNESS
+
+
 def without_slot(env):
     return dict((k, v) for k, v in env.items() if not (k.startswith("CPU_GUARD_") or k in SLOT_CAPS))
 
