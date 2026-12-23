@@ -1,5 +1,5 @@
 {
- "version": "0.1.16",
+ "version": "0.1.17",
  "host": "js-macbook-pro",
  "pool": 8,
  "pool_mode": "set",
@@ -254,7 +254,7 @@
    "arch": "x86_64",
    "os": "12.7.6",
    "swift": "5.7",
-   "version": "0.1.16",
+   "version": "0.1.17",
    "pool": 18,
    "cores_free": 2.9,
    "mem_free_gb": 41.0,
