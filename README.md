@@ -496,7 +496,7 @@ every failure -> AppLog -> Report attaches the log
 | view | `PopoverView.swift` | `PopoverView`, `Header`, `GuardStrip`, `Footer`, `PresetChips` | the popover's frame, 380 pt, Axiom layout |
 | view | `Rings.swift` | `RingsStrip`, `RingGauge`, `MemoryDetail`, `CPUDetail`, `NetworkDetail`, `HoverCard` | the three rings, their hover details, the one hover mechanism |
 | view | `WorkRowView.swift` | `WorkRowView`, `LaneControls`, `CoreStepper`, `PriorityMenu`, `DoorButton`, `ChangedBadge`, `LanesPanel`, `PoolRow` | one lane's row with its settings on it and a line for each further running job; idle lanes and the pool behind the footer |
-| view | `FitRow.swift` | `FitRow`, `Fit.widths` | facts in order of importance into the room a line has: the first that does not fit is cut short or dropped, with all after it |
+| view | `FitRow.swift` | `FitRow`, `Fit.widths` | facts in order of importance into the room a line has: texts are cut short first, last one first, and only then the last facts are dropped |
 | view | `AgentsView.swift` | `AgentDetails`, `HotBadge`, `OtherRow`, `StaleNote`, `PoolAutoButton` | an agent's process groups and Gate this; busy processes no agent started |
 | look | `Look.swift` | `Look` | the house black palette (Axiom layout), type helpers and the one pill shape |
 | prefs | `Prefs.swift` | `AppPrefs`, `Ring`, `RingTint` | refresh rate and ring colours, saved; pressure colours |

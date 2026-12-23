@@ -86,8 +86,8 @@ final class WorkRowsTests: DecodingTestCase {
     func testFactsThatDoNotFitAreCutShortOrDroppedLastFirst() {
         let items: [(ideal: CGFloat, floor: CGFloat?)] = [(0, nil), (100, 60), (40, nil), (120, 60), (10, nil)]
         XCTAssertEqual(Fit.widths(items, in: 400, spacing: 8), [nil, 100, 40, 120, 10])
-        XCTAssertEqual(Fit.widths(items, in: 230, spacing: 8), [nil, 100, 40, 74, nil])
-        XCTAssertEqual(Fit.widths(items, in: 180, spacing: 8), [nil, 100, 40, nil, nil], "what follows a dropped fact is dropped too")
+        XCTAssertEqual(Fit.widths(items, in: 230, spacing: 8), [nil, 96, 40, 60, 10], "text is cut short before a fact is dropped")
+        XCTAssertEqual(Fit.widths(items, in: 180, spacing: 8), [nil, 64, 40, 60, nil], "the last fact goes first")
         XCTAssertEqual(Fit.widths(items, in: 70, spacing: 8), [nil, 70, nil, nil, nil])
         XCTAssertEqual(Fit.widths(items, in: 50, spacing: 8), [nil, nil, nil, nil, nil])
     }
