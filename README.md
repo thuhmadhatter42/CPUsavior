@@ -470,11 +470,11 @@ app/scripts/publish.sh                 # draft release -> checks names/sizes/dig
 Signal path:
 
 ```
-Ticker (CPUGuardApp.swift; every 1, 2 or 5 s from AppPrefs)
+Ticker (CPUGuardApp.swift; `Pace.status`: every 1, 2 or 5 s from AppPrefs while the window is open, at least 5 s apart while closed)
   -> GuardModel.refresh -> GuardCLI -> Runner -> cpu-guard status --json -> GuardStatus
   -> MachineModel.sample -> MachineReader (host_statistics CPU ticks, host_statistics64 VM, sysctl vm.swapusage and
      kern.memorystatus_vm_pressure_level, getifaddrs byte counters) -> CPULoad / MemoryStats / NetRate
-AgentsModel (own 3 s clock) -> cpu-guard procs --json -> ProcsSnapshot -> HotTracker
+AgentsModel (own clock, `Pace.procs`: 3 s while the window is open, 6 s while closed) -> cpu-guard procs --json -> ProcsSnapshot -> HotTracker
 GuardStatus + ProcsSnapshot -> WorkRows.build (one row per lane: its running job, its waiting jobs, its agents;
   idle lanes go to Lanes and pool) -> PopoverView (Header, RingsStrip, GuardStrip, WorkRowView or LanesPanel, Footer)
 LaneControls / PoolRow -> GuardModel.setCores|setPriority|setDoor|setPool -> cpu-guard lane set | pool set|auto -> read back
@@ -485,7 +485,8 @@ every failure -> AppLog -> Report attaches the log
 
 | group | file | block | one job |
 |---|---|---|---|
-| routing | `CPUGuardApp.swift` | `AppDelegate`, `Ticker` | start the models; one timer drives the guard read and the machine sample at the chosen rate |
+| routing | `CPUGuardApp.swift` | `AppDelegate`, `Ticker` | start the models; one timer drives the guard read and the machine sample at the `Pace.status` rate |
+| routing | `Pace.swift` | `Pace` | how often to read, window open (`RingClock.live`) or closed; closed procs reads stay inside `HotTracker.maxGap` |
 | routing | `CPUGuardApp.swift` | `StatusLabel` | menu bar face: only the cores in use / pool, in the accent while a job runs |
 | machine | `MachineStats.swift` | `MachineReader` | the only block that calls host_statistics, sysctl and getifaddrs |
 | machine | `MachineStats.swift` | `CPULoad.between`, `MemoryStats.make`, `NetRate.between`, `MachineText` | ticks to shares, VM pages to Activity Monitor's split, 32-bit counters to rates (wrap-safe), abbreviated text |

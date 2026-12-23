@@ -503,7 +503,7 @@ final class Ticker {
     private var bag = Set<AnyCancellable>()
 
     func start(prefs: AppPrefs, tick: @escaping () -> Void) {
-        prefs.$refreshSeconds.removeDuplicates().sink { [weak self] seconds in
+        prefs.$refreshSeconds.combineLatest(RingClock.shared.$live).map { Pace.status(chosen: $0, open: $1) }.removeDuplicates().sink { [weak self] seconds in
             self?.schedule(seconds, tick)
         }.store(in: &bag)
     }
@@ -521,6 +521,6 @@ final class Ticker {
         t.tolerance = seconds * 0.1
         RunLoop.main.add(t, forMode: .common)
         timer = t
-        AppLog.shared.info("app", "refreshing every \(Shown.count(seconds)) s")
+        AppLog.shared.debug("app", "refreshing every \(Shown.count(seconds)) s")
     }
 }

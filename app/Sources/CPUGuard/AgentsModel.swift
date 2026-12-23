@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 
@@ -17,6 +18,7 @@ final class AgentsModel: ObservableObject {
     private weak var guardModel: GuardModel?
     private let queue = DispatchQueue(label: "cpu-guard.procs")
     private var timer: Timer?
+    private var pace: AnyCancellable?
     private var reading = false
     private var tracker = HotTracker()
     private var lastGood: Date?
@@ -32,16 +34,21 @@ final class AgentsModel: ObservableObject {
     var agents: [ProcsSnapshot.Agent] { snapshot?.agents ?? [] }
 
     func start() {
-        AppLog.shared.info("procs", "reading \(cli.display(.procs)) every \(Shown.count(House.procsPollSeconds)) s")
+        AppLog.shared.info("procs", "reading \(cli.display(.procs)) every \(Shown.count(Pace.procs(open: true))) s while the window is open, else every \(Shown.count(Pace.procs(open: false))) s")
+        pace = RingClock.shared.$live.map { Pace.procs(open: $0) }.removeDuplicates().sink { [weak self] in self?.schedule($0) }
+    }
+
+    func stop() { pace = nil; timer?.invalidate(); timer = nil }
+
+    private func schedule(_ seconds: TimeInterval) {
+        timer?.invalidate()
         refresh()
-        let t = Timer(timeInterval: House.procsPollSeconds, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: seconds, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
-
-    func stop() { timer?.invalidate(); timer = nil }
 
     func refresh(force: Bool = false) {
         guard !reading, force || Date() >= nextTry else { return }
