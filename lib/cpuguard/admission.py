@@ -2,7 +2,7 @@ import collections
 import math
 import time
 
-from cpuguard import errors, history, knobs, lanes, log, machine, say, store, sweep
+from cpuguard import errors, history, knobs, lanes, log, machine, say, store, sweep, usage
 
 
 RAMP_S = 30
@@ -61,20 +61,34 @@ Pick = collections.namedtuple("Pick", "entry rule est_end")
 Shadow = collections.namedtuple("Shadow", "at known running free mem_free")
 
 
-def charge(run):
+def mem_booked(run):
     declared = run.get("mem_need")
-    if declared is None:
-        declared = knobs.MEM_PER_CORE_DEFAULT * run["cores"]
+    return knobs.MEM_PER_CORE_DEFAULT * run["cores"] if declared is None else declared
+
+
+def charge(run):
+    full = max(mem_booked(run), knobs.MEM_PEAK_MARGIN * (run.get("mem_peak") or 0.0))
+    use = past_peak_use(run)
+    if use is None:
+        return full
+    follows = max(knobs.MEM_FLOOR_GB, knobs.MEM_PEAK_MARGIN * use)
+    return follows if run.get("mem_source", "default") == "default" else min(full, follows)
+
+
+def past_peak_use(run):
     peak = run.get("mem_peak") or 0.0
-    if follows_use(run):
-        return max(knobs.MEM_FLOOR_GB, knobs.MEM_PEAK_MARGIN * peak)
-    return max(declared, knobs.MEM_PEAK_MARGIN * peak)
-
-
-def follows_use(run):
-    if run.get("mem_source", "default") != "default" or run.get("mem_unread") or not run.get("mem_peak"):
-        return False
-    return run.get("mem_at", 0) - run.get("since_ts", 0) >= knobs.MEM_SETTLE_S
+    age = run.get("mem_at", 0) - run.get("since_ts", 0)
+    if run.get("mem_unread") or not peak or age < knobs.MEM_SETTLE_S:
+        return None
+    if run.get("mem_source", "default") == "default":
+        return peak
+    recent = usage.recent_peak(run)
+    if recent is None:
+        return None
+    fell = peak >= knobs.MEM_HIGH_SHARE * mem_booked(run) and recent < knobs.MEM_LOW_SHARE * peak
+    usual = run.get("mem_peak_by_s")
+    late = usual is not None and age > usual and not run.get("mem_jumped")
+    return recent if fell or late else None
 
 
 def returned(run):

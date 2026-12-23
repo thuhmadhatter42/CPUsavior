@@ -34,9 +34,9 @@ def iso_at(ts):
 def running_mem(ctx, r):
     remote = r.get("remote")
     if remote:
-        return {"kind": r.get("kind"), "mem_need_gb": remote["mem_gb"], "mem_source": remote["mem_source"], "mem_now_gb": None, "mem_peak_gb": None,
+        return {"kind": r.get("kind"), "mem_need_gb": remote["mem_gb"], "mem_booked_gb": remote["mem_gb"], "mem_source": remote["mem_source"], "mem_now_gb": None, "mem_peak_gb": None,
                 "how": r.get("how", "peer"), "est_end": None}
-    return {"kind": r.get("kind"), "mem_need_gb": round(admission.charge(r), 3),
+    return {"kind": r.get("kind"), "mem_need_gb": round(admission.charge(r), 3), "mem_booked_gb": round(admission.mem_booked(r), 3),
             "mem_source": r.get("mem_source", "default"), "mem_now_gb": r.get("mem_now"), "mem_peak_gb": r.get("mem_peak"),
             "how": r.get("how", "head"), "est_end": None if r.get("est_end") is None else iso_at(r["est_end"])}
 
@@ -241,8 +241,9 @@ def render(s):
         using = "using ?" if r["cores_used"] is None else "using %.1f" % r["cores_used"]
         if r["starting"]:
             using += ", starting"
-        out.append("  %s  %-14s %d cores%s (%s)  %s  %s  for %s" % (r["ticket"], r["lane"], r["cores"], note, using, r["who"] or ("adopted" if r["adopted"] else "-"),
-                                                                r["label"] or "-", _age(r["since"])))
+        ram = "RAM %s charged of %s booked" % (say.n_gb(r["mem_need_gb"]), say.n_gb(r["mem_booked_gb"]))
+        out.append("  %s  %-14s %d cores%s (%s)  %s  %s  %s  for %s" % (r["ticket"], r["lane"], r["cores"], note, using, ram, r["who"] or ("adopted" if r["adopted"] else "-"),
+                                                                    r["label"] or "-", _age(r["since"])))
     out.append("")
     out.append("Line")
     if not s["queue"]:

@@ -133,6 +133,11 @@ def _is_fraction(v):
     return in_range(v, knobs.START_FRACTION_RANGE)
 
 
+def _is_window(v):
+    return (isinstance(v, dict) and is_number(v.get("from")) and is_number(v.get("at")) and isinstance(v.get("high"), list) and bool(v["high"])
+            and all(isinstance(p, list) and len(p) == 2 and is_number(p[0]) and _is_gb(p[1]) for p in v["high"]))
+
+
 MEM_SOURCES = ("asked", "lane", "learned", "default")
 HOWS = ("head", "backfill", "peer")
 KEEPER_MODES = ("event", "polling")
@@ -221,6 +226,10 @@ _ENTRY_OPTIONAL = {
         "mem_source": _one_of(*MEM_SOURCES),
         "mem_now": _is_gb,
         "mem_peak": _is_gb,
+        "mem_peak_s": _is_gb,
+        "mem_peak_by_s": _is_gb,
+        "mem_jumped": lambda v: isinstance(v, bool),
+        "mem_window": _nullable(_is_window),
         "how": _one_of(*HOWS),
         "keeper": _object_of(pid=lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 1, lock=_is_text, fifo=_nullable(_is_text), mode=_one_of(*KEEPER_MODES), why=_nullable(_is_text)),
         "host": _is_text,

@@ -93,6 +93,10 @@ def due(entry, now):
 
 def mem_update(entry, sample, now):
     out = {"mem_at": now, "mem_unread": sample["unread"]}
+    last = entry.get("mem_at")
+    if last is not None and not 0 <= now - last <= knobs.MEM_GAP_S:
+        out["mem_jumped"] = True
+    out["mem_window"] = None if sample["unread"] else mem_window(entry, sample["mem_now"], now)
     if sample["unread"] and sample["mem_now"] == 0:
         return out
     gb = sample["mem_now"]
@@ -101,7 +105,23 @@ def mem_update(entry, sample, now):
         out["mem_now"] = gb
     if gb > (entry.get("mem_peak") or 0.0):
         out["mem_peak"] = gb
+        out["mem_peak_s"] = round(max(0.0, now - entry["since_ts"]), 1)
     return out
+
+
+def mem_window(entry, gb, now):
+    seen = entry.get("mem_window")
+    if not seen or seen["at"] != entry.get("mem_at") or not 0 <= now - seen["at"] <= knobs.MEM_GAP_S:
+        seen = {"from": now, "high": []}
+    higher = [[t, g] for t, g in seen["high"] if g > gb and now - t <= knobs.MEM_SETTLE_S]
+    return {"from": seen["from"], "at": now, "high": higher + [[now, gb]]}
+
+
+def recent_peak(entry):
+    seen = entry.get("mem_window")
+    if not seen or seen["at"] != entry.get("mem_at") or seen["at"] - seen["from"] < knobs.MEM_SETTLE_S:
+        return None
+    return seen["high"][0][1]
 
 
 def cpu_update(entry, sample):
@@ -142,10 +162,14 @@ def measure(state, now):
             r.pop("cores_now", None)
         return False
     for r in todo:
-        sample = sample_job(r, table, prev=cpu_baseline(r), now=now)
-        got = mem_update(r, sample, now)
-        if got["mem_unread"] and not r.get("mem_unread"):
-            log.info("mem ? %s lane=%s: %d process(es) in the tree unreadable; the declared charge still holds the room" % (r["ticket"], r["lane"], got["mem_unread"]))
-        r.update(got)
-        cpu_update(r, sample)
+        sample_run(r, table, now)
     return True
+
+
+def sample_run(run, table, now):
+    sample = sample_job(run, table, prev=cpu_baseline(run), now=now)
+    got = mem_update(run, sample, now)
+    if got["mem_unread"] and not run.get("mem_unread"):
+        log.info("mem ? %s lane=%s: %d process(es) in the tree unreadable; the declared charge still holds the room" % (run["ticket"], run["lane"], got["mem_unread"]))
+    run.update(got)
+    cpu_update(run, sample)

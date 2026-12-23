@@ -9,7 +9,7 @@ from cpuguard import admission, claim, errors, history, home, keeper, knobs, lan
 reap = sweep.reap
 
 
-def running_entry(ticket, seq, lane, who, label, cores, pids, waited, adopted=False, asked=None, kind=None, mem=None, how=None, rule=None, est_end=None, delayed_s=0.0):
+def running_entry(ticket, seq, lane, who, label, cores, pids, waited, adopted=False, asked=None, kind=None, mem=None, how=None, rule=None, est_end=None, delayed_s=0.0, peak_by_s=None):
     run = {"ticket": ticket, "seq": seq, "lane": lane, "who": who or "", "label": label or "", "cores": cores, "pids": pids,
            "since": say.now_iso(), "since_ts": time.time(), "waited": waited, "adopted": adopted}
     if asked:
@@ -18,6 +18,8 @@ def running_entry(ticket, seq, lane, who, label, cores, pids, waited, adopted=Fa
         run["kind"] = kind
     if mem is not None:
         run["mem_need"], run["mem_source"] = round(mem[0], 3), mem[1]
+    if peak_by_s is not None:
+        run["mem_peak_by_s"] = peak_by_s
     if how:
         run["how"] = how
     if rule:
@@ -134,7 +136,8 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                         mem = admission.mem_need(config, mine[0], need, view.mem)
                         state["queue"] = [q for q in state["queue"] if q["ticket"] != ticket]
                         run = running_entry(ticket, mine[0]["seq"], lane, who, label, need, [holder], round(time.time() - t0, 2), asked=asked, kind=kind, mem=mem,
-                                            how=decision.how, rule=decision.rule, est_end=decision.est_end, delayed_s=decision.delayed_s)
+                                            how=decision.how, rule=decision.rule, est_end=decision.est_end, delayed_s=decision.delayed_s,
+                                            peak_by_s=history.learned_peak_s(rows).get(history.key_of(lane, kind)))
                         state["running"].append(run)
                         state["last_admit_ts"] = now
                         store.atomic_write(home.path_of("state.json"), state)

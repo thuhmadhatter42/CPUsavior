@@ -229,6 +229,149 @@ class Measured(Env):
         self.assertLess(got, cg.machine.ram_gb())
 
 
+def watched(run, use, start=10.0, end=400.0, step=10.0, unread=0):
+    at = start
+    while at <= end:
+        run.update(cg.usage.mem_update(run, {"mem_now": use(at), "unread": unread}, run["since_ts"] + at))
+        at += step
+    return run
+
+
+def peaked(high, low, until=60.0):
+    return lambda at: high if at <= until else low
+
+
+class PastPeak(Env):
+    def job(self, **extra):
+        return run_entry(**dict(dict(cores=4, mem_need=8.0, mem_source="learned", since_ts=1000.0), **extra))
+
+    def test_a_job_that_fell_under_half_its_peak_lets_go(self):
+        for source in ("learned", "asked", "lane"):
+            r = watched(self.job(mem_source=source), peaked(6.0, 2.0))
+            self.assertAlmostEqual(cg.admission.charge(r), 2.4, msg=source)
+            self.assertAlmostEqual(cg.admission.headroom(r), 0.4)
+        self.assertEqual(cg.admission.charge(watched(self.job(), peaked(6.0, 0.1))), 1.0)
+
+    def test_the_low_use_has_to_last_the_whole_settle_time(self):
+        self.assertEqual(cg.admission.charge(watched(self.job(), peaked(6.0, 0.2), end=180.0)), 8.0)
+        self.assertEqual(cg.admission.charge(watched(self.job(), peaked(6.0, 0.2), end=190.0)), 1.0)
+
+    def test_a_peak_under_70_percent_or_a_use_over_half_keeps_the_booking(self):
+        self.assertEqual(cg.admission.charge(watched(self.job(), peaked(5.5, 0.2))), 8.0)
+        self.assertEqual(cg.admission.charge(watched(self.job(), peaked(6.0, 3.0))), 8.0)
+
+    def test_the_charge_is_never_more_than_before(self):
+        self.assertEqual(cg.admission.charge(watched(self.job(mem_need=0.5, mem_source="asked"), peaked(0.4, 0.1))), 0.5)
+        self.assertAlmostEqual(cg.admission.charge(watched(self.job(mem_peak_by_s=50.0), lambda at: 9.0)), 10.8)
+
+    def test_past_the_usual_peak_time_the_charge_follows_the_recent_use(self):
+        flat = lambda at: 3.0
+        self.assertEqual(cg.admission.charge(watched(self.job(), flat)), 8.0)
+        self.assertAlmostEqual(cg.admission.charge(watched(self.job(mem_peak_by_s=200.0), flat)), 3.6)
+        self.assertEqual(cg.admission.charge(watched(self.job(mem_peak_by_s=900.0), flat)), 8.0)
+        r = watched(self.job(mem_peak_by_s=200.0), flat)
+        watched(r, lambda at: 5.0, start=410.0, end=410.0)
+        self.assertAlmostEqual(cg.admission.charge(r), 6.0)
+        watched(r, lambda at: 1.0, start=420.0, end=540.0)
+        self.assertAlmostEqual(cg.admission.charge(r), 1.2)
+
+    def test_unreadable_missing_or_jumped_samples_keep_the_booking(self):
+        r = watched(self.job(), peaked(6.0, 0.2))
+        for drop in ("mem_window", "mem_at"):
+            self.assertEqual(cg.admission.charge(dict((k, v) for k, v in r.items() if k != drop)), 8.0, drop)
+        self.assertEqual(cg.admission.charge(dict(r, mem_at=r["mem_at"] + 5)), 8.0)
+        watched(r, lambda at: 0.2, start=410.0, end=410.0, unread=1)
+        self.assertEqual(cg.admission.charge(r), 8.0)
+        watched(r, lambda at: 0.2, start=420.0, end=430.0)
+        self.assertEqual(cg.admission.charge(r), 8.0)
+        for jump in (4000.0, 100.0):
+            r = watched(self.job(mem_peak_by_s=200.0), lambda at: 3.0)
+            watched(r, lambda at: 3.0, start=jump, end=jump + 200.0)
+            self.assertEqual((cg.admission.charge(r), r["mem_jumped"]), (8.0, True), jump)
+
+    def test_the_second_of_the_peak_is_recorded_and_learned_like_the_peak(self):
+        r = watched(self.job(), lambda at: 6.0 if at == 50.0 else 1.0)
+        self.assertEqual(r["mem_peak_s"], 50.0)
+        self.assertEqual(cg.history.entry_row(r, 2000.0, "exited", "h")["mem_peak_s"], 50.0)
+        rows = [dict(row, mem_peak_s=s) for row, s in zip(hist_rows("L", "make", [5.0] * 3), (10.0, 20.0, 30.0))]
+        self.assertEqual(cg.history.learned_peak_s(rows), {"L|make": 33.6})
+        self.assertEqual(cg.history.learned_peak_s(rows[:2]), {})
+        self.assertEqual(cg.history.learned_peak_s(hist_rows("L", "make", [5.0] * 3)), {})
+        self.assertFalse(cg.history.row_ok(dict(rows[0], mem_peak_s="x")))
+
+    def test_the_new_fields_pass_the_state_check_and_bad_ones_do_not(self):
+        r = watched(self.job(mem_peak_by_s=200.0, mem_jumped=True), lambda at: 3.0)
+        cg.store._check_state(dict(cg.store.default_state(), running=[r]))
+        for extra in ({"mem_window": {"from": 1}}, {"mem_window": {"from": 1, "at": 2, "high": []}}, {"mem_peak_s": -1}, {"mem_jumped": 1}):
+            with self.assertRaises(ValueError):
+                cg.store._check_state(dict(cg.store.default_state(), running=[dict(r, **extra)]))
+
+
+class Replay(Env):
+    def live(self, now, use):
+        running = []
+        for n, (need, high) in enumerate(((3.4, 2.5), (3.4, 2.5), (2.7, 2.0)), 1):
+            r = run_entry(ticket="t-%d" % n, seq=n, lane="comp%d" % n, mem_need=need, mem_source="learned", since_ts=now - 400)
+            running.append(watched(r, peaked(high, use)))
+        queue = [queue_entry(ticket="t-%d" % n, seq=n, lane="comp", mem_asked=3.4) for n in range(10, 16)]
+        return self.state(running, queue)
+
+    def starts(self, st, now):
+        c = cg.store.default_config()
+        v = cg.admission.view(c, st, self.readings(14.0, now=now), now)
+        n = 0
+        for e in st["queue"]:
+            if cg.admission.blocked_by(c, st, e, 8, mem=v.mem) is not None:
+                break
+            v, n = v.take(2, 3.4), n + 1
+        return n
+
+    def test_the_live_line_of_six_starts_two_once_the_peaks_are_over(self):
+        now = time.time()
+        st = self.live(now, 0.1)
+        self.assertAlmostEqual(sum(cg.admission.mem_booked(r) for r in st["running"]), 9.5)
+        self.assertEqual(sum(cg.admission.charge(r) for r in st["running"]), 3.0)
+        self.assertEqual(self.starts(st, now), 2)
+        before = dict(st, running=[dict((k, v) for k, v in r.items() if k != "mem_window") for r in st["running"]])
+        self.assertEqual(self.starts(before, now), 0)
+
+    def test_a_late_second_peak_holds_the_next_waiting_job(self):
+        c = cg.store.default_config()
+        now = time.time()
+        r = watched(run_entry(lane="A", cores=4, mem_need=8.0, mem_source="learned", since_ts=now - 410), peaked(6.0, 0.2))
+        st = self.state([r], [queue_entry(lane="B", mem_asked=6.0)])
+        self.assertEqual(cg.admission.decide(c, st, self.readings(10.0, now=now), "t-2").admit, "t-2")
+        watched(r, lambda at: 5.0, start=410.0, end=410.0)
+        d = cg.admission.decide(c, st, self.readings(10.0, now=now), "t-2")
+        self.assertEqual((cg.admission.charge(r), d.admit, d.head_why), (8.0, None, "ram"))
+
+
+class Writers(GuardCase):
+    def setUp(self):
+        GuardCase.setUp(self)
+        self.old = os.environ.get("CPU_GUARD_HOME")
+        os.environ["CPU_GUARD_HOME"] = self.home
+
+    def tearDown(self):
+        os.environ["CPU_GUARD_HOME"] = self.old
+        GuardCase.tearDown(self)
+
+    def test_the_keeper_writes_the_same_memory_figures_as_the_waiter_pass(self):
+        now = time.time()
+        for write in (lambda: cg.keeper_loop.sample("t-1"), None):
+            state = dict(cg.store.default_state(), running=[run_entry(pids=[os.getpid()], since_ts=now - 30)])
+            if write:
+                cg.store.atomic_write(cg.home.path_of("state.json"), state)
+                write()
+                kept = cg.store.load_state()["running"][0]
+            else:
+                cg.usage.measure(state, now)
+                measured = state["running"][0]
+        self.assertEqual(set(kept) - {"cores_now", "cores_peak"}, set(measured) - {"cores_now", "cores_peak"})
+        for key in ("mem_at", "mem_window", "mem_peak_s", "mem_unread"):
+            self.assertIn(key, kept)
+
+
 CHILD = """
 import ctypes, sys, time
 lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
@@ -268,6 +411,8 @@ class Cli(GuardCase):
         run = s["running"][0]
         self.assertEqual((run["mem_need_gb"], run["mem_source"], run["kind"], run["how"]), (10.0, "asked", "make", "head"))
         self.assertEqual(s["mem_free_gb"], 2.0)
+        self.assertEqual(run["mem_booked_gb"], 10.0)
+        self.assertRegex(self.cli("status").stdout, r"RAM \S+ GB charged of 10 GB booked")
         h2 = self.holder()
         w = self.popen_cli("enter", "--lane", "B", "--holder", str(h2.pid), "--cores", "2", "--mem", "6")
         self.wait_until(lambda: self.status()["queue"])
@@ -311,6 +456,7 @@ class Cli(GuardCase):
                 st = json.load(f)
             st["running"][0]["mem_peak"] = 5.0
             st["running"][0]["mem_now"] = 5.0
+            st["running"][0]["mem_peak_s"] = 100.0
             with open(os.path.join(self.home, "state.json"), "w") as f:
                 json.dump(st, f)
             self.assertEqual(self.cli("leave", "--ticket", ticket).returncode, 0)
@@ -318,6 +464,8 @@ class Cli(GuardCase):
         self.cli("enter", "--lane", "A", "--holder", str(h.pid), "--kind", "make", "--cores", "2")
         run = self.status()["running"][0]
         self.assertEqual((run["mem_source"], run["mem_need_gb"]), ("learned", 6.0))
+        with open(os.path.join(self.home, "state.json")) as f:
+            self.assertEqual(json.load(f)["running"][0]["mem_peak_by_s"], 120.0)
 
     @unittest.skipUnless(sys.platform == "darwin", "libproc")
     def test_the_measured_footprint_is_within_15_percent_of_the_childs_own(self):

@@ -10,7 +10,7 @@ KEEP_PER_KEY = 50
 COMPACT_AT_LINES = 2000
 MIN_RUNS_TIME = 5
 MIN_RUNS_MEM = 3
-OPTIONAL_NUMBERS = ("mem_peak", "mem_need", "cores", "waited_s", "delayed_head_s")
+OPTIONAL_NUMBERS = ("mem_peak", "mem_peak_s", "mem_need", "cores", "waited_s", "delayed_head_s")
 
 
 def key_of(lane, kind):
@@ -31,7 +31,7 @@ def row_ok(r):
 def entry_row(entry, now, cause, host):
     wall = now - entry["since_ts"]
     return {"lane": entry["lane"], "kind": entry.get("kind"), "host": host, "cores": entry["cores"], "mem_need": entry.get("mem_need"),
-            "mem_peak": entry.get("mem_peak"), "wall_s": round(wall, 2), "waited_s": entry.get("waited"), "how": entry.get("how"), "cause": cause,
+            "mem_peak": entry.get("mem_peak"), "mem_peak_s": entry.get("mem_peak_s"), "wall_s": round(wall, 2), "waited_s": entry.get("waited"), "how": entry.get("how"), "cause": cause,
             "end_ts": now, "delayed_head_s": entry.get("delayed_s", 0)}
 
 
@@ -120,10 +120,18 @@ def estimates(rows, lane, kind):
     return {"low": percentile(runs, 0.25), "mid": percentile(runs, 0.5), "high": 1.25 * percentile(runs, 0.95)}
 
 
-def learned_mem(rows):
+def learned(rows, field):
     keys = {}
     for r in rows:
-        peak = r.get("mem_peak")
-        if r.get("cause") == "exited" and store.is_number(peak) and peak > 0:
-            keys.setdefault(key_of(r["lane"], r.get("kind")), []).append(peak)
+        peak, value = r.get("mem_peak"), r.get(field)
+        if r.get("cause") == "exited" and store.is_number(peak) and peak > 0 and store.is_number(value) and value >= 0:
+            keys.setdefault(key_of(r["lane"], r.get("kind")), []).append(value)
     return dict((k, round(percentile(v, 0.9) * knobs.MEM_PEAK_MARGIN, 3)) for k, v in keys.items() if len(v) >= MIN_RUNS_MEM)
+
+
+def learned_mem(rows):
+    return learned(rows, "mem_peak")
+
+
+def learned_peak_s(rows):
+    return learned(rows, "mem_peak_s")

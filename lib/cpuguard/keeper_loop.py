@@ -30,27 +30,23 @@ def degrade(ticket, why):
     log.warn("keeper for %s fell back to polling: %s" % (ticket, why))
 
 
-def sample(ticket, prev):
+def sample(ticket):
     try:
         table = proctable.table()
         with store.locked(timeout=3.0):
             state = store.load_state()
             run = keeper.running_of(state, ticket)
-            if run is None:
-                return prev
-            reading = usage.sample_job(run, table, prev)
-            run["mem_now"] = reading["mem_now"]
-            run["mem_peak"] = max(run.get("mem_peak", 0), reading["mem_now"])
+            now = time.time()
+            if run is None or not usage.due(run, now):
+                return
+            usage.sample_run(run, table, now)
             store.atomic_write(home.path_of("state.json"), state)
-        return reading
     except Exception as e:
         log.error("keeper for %s: usage not sampled: %s: %s" % (ticket, type(e).__name__, e))
-        return prev
 
 
 def event_loop(ticket, lock_fd, pids_fd, watched):
     kq = select.kqueue()
-    prev = None
     next_sample = time.time() + sample_s()
     try:
         kq.control([wake.vnode(lock_fd, select.KQ_NOTE_DELETE | select.KQ_NOTE_REVOKE),
@@ -66,7 +62,7 @@ def event_loop(ticket, lock_fd, pids_fd, watched):
                 elif ev.ident == pids_fd:
                     register(kq, keeper.read_pids(ticket), live)
             if live and time.time() >= next_sample:
-                prev = sample(ticket, prev)
+                sample(ticket)
                 next_sample = time.time() + sample_s()
         return True
     finally:
@@ -76,7 +72,6 @@ def event_loop(ticket, lock_fd, pids_fd, watched):
 def poll_loop(ticket, watched):
     step = float(os.environ.get("CPU_GUARD_KEEPER_POLL", "1"))
     live = set(watched)
-    prev = None
     next_sample = time.time() + sample_s()
     while True:
         live = proctable.live_pids(live | keeper.read_pids(ticket))
@@ -85,7 +80,7 @@ def poll_loop(ticket, watched):
         if not os.path.exists(slotfiles.path(ticket, "lock")):
             return False
         if time.time() >= next_sample:
-            prev = sample(ticket, prev)
+            sample(ticket)
             next_sample = time.time() + sample_s()
         time.sleep(step)
 
