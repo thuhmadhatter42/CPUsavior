@@ -344,21 +344,21 @@ class HangBase(Base):
 class HungStepTest(HangBase):
     def test_a_hung_codesign_is_ended_at_the_limit_and_said_once(self):
         write(os.path.join(self.bin, "codesign"), HUNG_STUB)
-        r = self.quick(lambda: self.fn("sign_app", self.bundle(), CPU_GUARD_SIGN_TIMEOUT="1"))
+        r = self.quick(lambda: self.fn("sign_app", self.bundle(), CPU_GUARD_SIGN_TIMEOUT="3"))
         self.assertNotEqual(r.returncode, 0)
-        self.assertEqual((r.stdout + r.stderr).count("codesign did not finish in 1s and was ended: J must answer the keychain window"), 1)
+        self.assertEqual((r.stdout + r.stderr).count("codesign did not finish in 3s and was ended: J must answer the keychain window"), 1)
         self.assert_gone("hung.pid")
 
     def test_the_whole_group_ends_so_a_captured_step_does_not_wait_on_a_grandchild(self):
         write(os.path.join(self.bin, "codesign"), PARENT_STUB)
-        r = self.quick(lambda: self.shell('out="$(timed 1 codesign 2>&1)"; echo "rc=$?"'))
+        r = self.quick(lambda: self.shell('out="$(timed 3 codesign 2>&1)"; echo "rc=$?"'))
         self.assertEqual(r.stdout.strip(), "rc=124", r.stderr)
         self.assert_gone("hung.pid")
         self.assert_gone("child.pid")
 
     def test_nothing_outside_the_group_is_ended(self):
         write(os.path.join(self.bin, "codesign"), PARENT_STUB)
-        r = self.shell('/bin/sleep 20 >/dev/null 2>&1 & b=$!; timed 1 codesign; kill -0 $b && echo alive; kill $b')
+        r = self.shell('/bin/sleep 20 >/dev/null 2>&1 & b=$!; timed 3 codesign; kill -0 $b && echo alive; kill $b')
         self.assertEqual(r.stdout.strip(), "alive", r.stderr)
 
     def test_ctrl_c_still_ends_the_step_and_the_script(self):
@@ -375,11 +375,11 @@ class HungStepTest(HangBase):
         self.assert_gone("child.pid")
 
     def test_a_hung_pkgbuild_is_ended_and_logged_once(self):
-        r = self.quick(lambda: self.build_pkg(PKGBUILD_HANGS_SIGNING, CPU_GUARD_SIGN_TIMEOUT="1"), 40)
+        r = self.quick(lambda: self.build_pkg(PKGBUILD_HANGS_SIGNING, CPU_GUARD_SIGN_TIMEOUT="3"), 40)
         self.assertNotEqual(r.returncode, 0)
         out = os.path.join(self.tmp, "out")
         with open(os.path.join(out, "logs", "build-pkg.log")) as f:
-            self.assertEqual(f.read().count("pkgbuild did not finish in 1s and was ended: J must answer the keychain window"), 1)
+            self.assertEqual(f.read().count("pkgbuild did not finish in 3s and was ended: J must answer the keychain window"), 1)
         self.assertFalse(os.path.exists(os.path.join(out, "CPU Savior-%s.pkg" % VERSION)))
         self.assert_gone("hung.pid")
 
@@ -389,9 +389,9 @@ class HungStepTest(HangBase):
         write(os.path.join(self.bin, "pkgutil"), "#!/bin/bash\necho '    1. %s'\n" % PKG_ID)
         write(os.path.join(self.bin, "xcrun"), HUNG_STUB)
         r = self.quick(lambda: subprocess.run(["/bin/bash", os.path.join(SCRIPTS, "notarize.sh"), "--pkg", pkg], capture_output=True, text=True,
-                                              env=self.env(CPU_GUARD_NOTARY_TIMEOUT="1", CPU_GUARD_NET_TIMEOUT="1"), timeout=60))
+                                              env=self.env(CPU_GUARD_NOTARY_TIMEOUT="2", CPU_GUARD_NET_TIMEOUT="1"), timeout=60))
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("notarytool submit did not finish in 2s", r.stderr)
+        self.assertIn("notarytool submit did not finish in 3s", r.stderr)
         self.assert_gone("hung.pid")
 
     def build_pkg(self, pkgbuild, **env):

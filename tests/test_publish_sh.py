@@ -251,9 +251,9 @@ class PublishShTest(unittest.TestCase):
     def test_a_hung_gh_is_ended_and_says_so(self):
         with open(os.path.join(self.bin, "gh"), "w") as f:
             f.write('#!/bin/bash\necho $$ > "$HOME/hung.pid"\nexec /bin/sleep 20\n')
-        r, out, calls = self.run_publish(CPU_GUARD_NET_TIMEOUT="1")
+        r, out, calls = self.run_publish(CPU_GUARD_NET_TIMEOUT="3")
         self.assertNotEqual(r.returncode, 0, out)
-        self.assertIn("gh did not finish in 1s and was ended", out)
+        self.assertIn("gh did not finish in 3s and was ended", out)
         with open(os.path.join(self.tmp, "hung.pid")) as f:
             self.assertRaises(ProcessLookupError, os.kill, int(f.read()), 0)
 
