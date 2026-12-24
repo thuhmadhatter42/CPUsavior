@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -176,6 +177,104 @@ class SampleJob(GuardCase):
     def test_parents_are_read_before_their_children(self):
         table = {30: {"ppid": 1}, 20: {"ppid": 30}, 10: {"ppid": 20}}
         self.assertEqual(cg.usage.parents_first(table, {10, 20, 30}), [30, 20, 10])
+
+
+class Idle(unittest.TestCase):
+    def setUp(self):
+        self.said = mock.patch.object(cg.log, "info").start()
+        self.addCleanup(mock.patch.stopall)
+        self.entry = {"ticket": "t-7", "lane": "L", "cores": 2, "pids": [4242], "since_ts": 0.0}
+        self.t = 1000.0
+        self.feed(None, 0.0)
+
+    def feed(self, cores, step=10.0, hidden={}):
+        self.t += step
+        cg.usage.cpu_update(self.entry, {"cpu_ns": 0, "t": self.t, "cores_now": cores, "unread": 0, "hidden": hidden, "tops": []})
+
+    def quiet(self, seconds):
+        for _ in range(int(seconds // 10)):
+            self.feed(0.01)
+
+    def lines(self):
+        return [c.args[0] for c in self.said.call_args_list]
+
+    def test_ten_quiet_minutes_are_idle_with_one_line_to_start_and_one_to_end(self):
+        self.quiet(590)
+        self.assertIsNone(cg.usage.idle_since(self.entry))
+        self.assertEqual(self.lines(), [])
+        self.quiet(800)
+        self.assertEqual(cg.usage.idle_since(self.entry), 1000.0)
+        self.assertEqual(self.lines(), ["idle t-7 lane=L: under 0.05 cores for 10m, may be waiting for a person"])
+        self.feed(0.05)
+        self.assertIsNone(cg.usage.idle_since(self.entry))
+        self.assertNotIn("quiet", self.entry)
+        self.assertEqual(self.lines()[1:], ["idle over t-7 lane=L after 23m: it is using CPU again"])
+
+    def test_a_busy_reading_before_ten_minutes_starts_over_without_a_line(self):
+        self.quiet(500)
+        self.feed(0.5)
+        self.quiet(500)
+        self.assertIsNone(cg.usage.idle_since(self.entry))
+        self.assertEqual(self.lines(), [])
+
+    def test_no_reading_is_unknown_and_not_idle(self):
+        for hidden in ({}, None):
+            self.quiet(600)
+            self.feed(None, hidden=hidden)
+            self.assertIsNone(cg.usage.idle_since(self.entry))
+            self.feed(None)
+        self.assertEqual([x.split(":")[1] for x in self.lines() if x.startswith("idle over")], [" no CPU reading"] * 2)
+
+    def test_the_sleep_of_the_mac_is_not_idle_time(self):
+        self.quiet(300)
+        self.feed(0.0, step=8 * 3600.0)
+        self.assertIsNone(cg.usage.idle_since(self.entry))
+        self.quiet(290)
+        self.assertIsNone(cg.usage.idle_since(self.entry))
+        self.quiet(10)
+        self.assertEqual(self.t - cg.usage.idle_since(self.entry), 600.0)
+
+    def test_readings_far_apart_never_add_up_to_idle(self):
+        for _ in range(20):
+            self.feed(0.0, step=61.0)
+        self.assertIsNone(cg.usage.idle_since(self.entry))
+
+    def test_a_clock_stepped_back_reads_as_no_figure(self):
+        got = cg.usage.sample_job({"pids": [os.getpid()]}, cg.proctable.table(), prev={"cpu_ns": 0, "t": 500.0, "hidden": {}, "tops": []}, now=400.0)
+        self.assertIsNone(got["cores_now"])
+
+    def test_readings_taken_by_an_older_guard_start_the_stretch_over(self):
+        self.quiet(700)
+        self.t += 10.0
+        self.entry["cpu_at"] = self.t
+        self.assertIsNone(cg.usage.idle_since(self.entry))
+        self.quiet(10)
+        self.assertEqual(self.entry["quiet"]["secs"], 10.0)
+
+    def test_a_failed_process_table_and_the_release_of_the_job_end_it(self):
+        self.quiet(700)
+        with mock.patch.object(cg.proctable, "table", side_effect=OSError("gone")), mock.patch.object(cg.log, "error"):
+            cg.usage.measure({"running": [self.entry]}, self.t + 100)
+        self.assertNotIn("quiet", self.entry)
+        self.feed(None)
+        self.quiet(700)
+        cg.keeper.finish({}, self.entry)
+        self.assertEqual(self.lines()[-1], "idle over t-7 lane=L after 11m: the job ended")
+
+    def test_the_state_file_takes_the_field_adopted_or_not_and_stays_small(self):
+        self.quiet(86400)
+        run = dict(self.entry, who="", label="x", since="s", seq=1, adopted=True)
+        cg.store._check_state({"running": [run], "queue": []})
+        self.assertLess(len(json.dumps(run["quiet"])), 60)
+        self.assertRaises(ValueError, cg.store._check_state, {"running": [dict(run, quiet={"secs": -1, "at": 1})], "queue": []})
+
+    def test_status_says_it_on_the_jobs_line_and_in_the_json(self):
+        self.quiet(1400)
+        ctx = {"config": cg.store.default_config(), "pool": 8, "used": {"t-7": 0.0}, "starting": []}
+        row = cg.status.running_core(ctx, dict(self.entry, who="", label="x", since="s"))
+        self.assertTrue(row["idle_since"].startswith("1969-12-31T") or row["idle_since"].startswith("1970-01-01T"), row["idle_since"])
+        self.assertEqual(cg.say.idle_text(23 * 60 + 5), "idle for 23m, may be waiting for a person")
+        self.assertEqual(cg.say.idle_text(9000), "idle for 2h30m, may be waiting for a person")
 
 
 if __name__ == "__main__":

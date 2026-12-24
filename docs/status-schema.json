@@ -317,6 +317,13 @@
             "minimum": 0,
             "description": "Cores the job really uses now, over its pids and everything below them: the CPU time gained between the last two samples, ended and waited-for children included, with ps's CPU time for processes the guard may not read (sudo); the summed ps %cpu / 100 only while there are not yet two readings. null = the process table could not be read (logged). Added 0.1.9."
           },
+          "idle_since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO time since which the job's whole process tree has used under 0.05 cores without a break, set once that has lasted 10 minutes; null = not idle, or unknown (no CPU reading, a job on a linked Mac). Time the Mac slept is left out, so now minus this is awake idle time. Information only. Added 0.1.19."
+          },
           "starting": {
             "type": "boolean",
             "description": "Let in less than ramp_s seconds ago: still charged at its full size. Added 0.1.9."

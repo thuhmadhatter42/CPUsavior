@@ -52,6 +52,11 @@ def wait_text(why, need, free, busy, limit, level, fraction, mem_need=None, mem_
     return why or "ready"
 
 
+def idle_text(secs):
+    minutes = int(max(0, secs) // 60)
+    return "idle for %s, may be waiting for a person" % ("%dm" % minutes if minutes < 60 else fmt_dur(secs))
+
+
 def outside_text(cores):
     return "%.1f cores busy outside the line" % cores
 

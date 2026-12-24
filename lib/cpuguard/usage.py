@@ -133,7 +133,39 @@ def recent_peak(entry):
     return seen["high"][0][1]
 
 
+def quiet_end(entry, why):
+    quiet = entry.pop("quiet", None)
+    if quiet and quiet["secs"] >= knobs.QUIET_AFTER_S:
+        log.info("idle over %s lane=%s after %dm: %s" % (entry["ticket"], entry["lane"], quiet["secs"] // 60, why))
+
+
+def quiet_update(entry, sample):
+    if sample["cores_now"] is None:
+        quiet_end(entry, "no CPU reading")
+        return
+    if sample["cores_now"] >= knobs.QUIET_CORES:
+        quiet_end(entry, "it is using CPU again")
+        return
+    since = entry["cpu_at"]
+    if entry.get("quiet", {}).get("at") != since:
+        quiet_end(entry, "readings were taken that did not follow it")
+    before = entry.get("quiet", {}).get("secs", 0.0)
+    span = sample["t"] - since
+    secs = round(before + span, 1) if span <= knobs.QUIET_GAP_S else before
+    entry["quiet"] = {"secs": secs, "at": sample["t"]}
+    if before < knobs.QUIET_AFTER_S <= secs:
+        log.info("idle %s lane=%s: under %g cores for %dm, may be waiting for a person" % (entry["ticket"], entry["lane"], knobs.QUIET_CORES, secs // 60))
+
+
+def idle_since(entry):
+    quiet = entry.get("quiet")
+    if not quiet or quiet["at"] != entry.get("cpu_at") or quiet["secs"] < knobs.QUIET_AFTER_S:
+        return None
+    return quiet["at"] - quiet["secs"]
+
+
 def cpu_update(entry, sample):
+    quiet_update(entry, sample)
     if sample["hidden"] is None:
         for key in ("cpu_ns", "cpu_at", "cpu_hidden", "cpu_tops", "cores_now"):
             entry.pop(key, None)
@@ -169,6 +201,7 @@ def measure(state, now):
         log.error("memory sample: the process table failed: %s: %s" % (type(e).__name__, e))
         for r in todo:
             r.pop("cores_now", None)
+            quiet_end(r, "no CPU reading")
         return False
     for r in todo:
         sample_run(r, table, now)

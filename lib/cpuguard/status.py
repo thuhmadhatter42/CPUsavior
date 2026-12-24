@@ -65,7 +65,12 @@ def running_core(ctx, r):
             "lane_cores": lanes.lane_cfg(config, r["lane"])["cores"], "asked": r.get("asked"),
             "cores_changed": lanes.cores_changed(config, r, pool),
             "adopted": r.get("adopted", False), "pids": r["pids"], "since": r["since"],
-            "cores_used": ctx["used"][r["ticket"]], "starting": r["ticket"] in ctx["starting"]}
+            "cores_used": ctx["used"][r["ticket"]], "starting": r["ticket"] in ctx["starting"], "idle_since": running_idle(r)}
+
+
+def running_idle(r):
+    since = usage.idle_since(r)
+    return None if since is None else iso_at(since)
 
 
 def queue_core(ctx, q):
@@ -262,8 +267,9 @@ def render(s):
         if r["starting"]:
             using += ", starting"
         ram = "RAM %s charged of %s booked" % (say.n_gb(r["mem_need_gb"]), say.n_gb(r["mem_booked_gb"]))
-        out.append("  %s  %-14s %d cores%s (%s)  %s  %s  %s  for %s" % (r["ticket"], r["lane"], r["cores"], note, using, ram, r["who"] or ("adopted" if r["adopted"] else "-"),
-                                                                    r["label"] or "-", _age(r["since"])))
+        idle = "" if r["idle_since"] is None else "  %s" % say.idle_text(time.time() - datetime.datetime.fromisoformat(r["idle_since"]).timestamp())
+        out.append("  %s  %-14s %d cores%s (%s)  %s  %s  %s  for %s%s" % (r["ticket"], r["lane"], r["cores"], note, using, ram, r["who"] or ("adopted" if r["adopted"] else "-"),
+                                                                    r["label"] or "-", _age(r["since"]), idle))
     out.append("")
     out.append("Line")
     if not s["queue"]:

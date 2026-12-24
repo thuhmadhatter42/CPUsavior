@@ -164,6 +164,11 @@ must not retry.
 - **`--first`** (`run`, `enter`, `adopt`): ahead of every lane priority, still through the gates; while it runs, disk jobs wait. It waits for a disk job that already runs, and the line passes it meanwhile. Several may
   run together. `adopt --first` marks a process that already runs, so a disk job running at that moment stays beside it. A marked job started inside a running marked job (`parents`) does not wait for it. Both flags live on the entry, so they end with it.
   `--disk` and `--first` jobs never go to a linked Mac.
+- **Idle jobs** (0.1.19). A running job whose whole process tree has used under 0.05 cores for 10 minutes without a break shows
+  `idle for 23m, may be waiting for a person` on its `status` line (`status --json`: `idle_since`, null when not idle), and `cpu-guard.log` gets one
+  `idle t-N ...` line when it starts and one `idle over t-N ...` line when it ends. It uses the job's own CPU samples (`usage.quiet_update`; the
+  keeper takes one every 10 s). No reading is not idle. A span of over 60 s between readings (the Mac slept, nobody looked) adds nothing. A job
+  on a linked Mac is judged there, not here. Information only: nothing is stopped, paused or re-booked and admission does not change.
 - **Where you stand**: `enter` / `run` print `CPU Savior: you're #3 in line for 4 cores (2 jobs ahead: t-1096 thekitchen,
   t-1097 thekitchen); 1.6 free now. t-1098, lane Artemis. You're in line; don't retry.` again at once when the place changes, and at
   most every 30 s for a new blocker or an outside-the-line figure that appears or moves by a whole core, and `CPU Savior: you're in — t-1098, lane Artemis, 4 cores, waited 3m10s.` The door's deny
@@ -259,7 +264,7 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | words | say.py | `n_cores`, `n_gb`, `wait_text`, `place_text`, `admit_text`, `fmt_dur`, `now_iso`, `put`, `tell`, `out`, `Relay` | every sentence people read: the one message, durations, the one writer to stdout and stderr, a closed one cannot end the wait |
 | processes | proctable.py | `libproc`, `live_pids`, `all_pids`, `exe_path`, `procargs`, `exec_path`, `env_session`, `uid_of`, `table`, `rusage`, `default_holder`, `parse_ps`, `read_states`, `read_ps`, `read_cwds`, `read_uids`, `read_sessions`, `cpu_times`, `held_tree`, `is_agent_row`, `is_runtime_row` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers, uids, Claude session files and the session id a process inherited, exact CPU time per pid (`proc_pid_rusage`) |
 | meter | meter.py | `read_rows`, `measure`, `classify`, `owners`, `tally`, `top_of`, `is_protected`, `tick`, `report`, `set_nice` | every process's CPU, named by who started it (in line, agent, Claude itself, J's apps, system, other); the one place that lowers a priority (nice 10, never a signal) |
-| use | usage.py | `job_cores_used`, `ps_cores`, `sample_job`, `sample_run`, `measure`, `mem_window`, `recent_peak`, `cpu_update` | the cores each running job really uses; its RAM footprint now and at peak |
+| use | usage.py | `job_cores_used`, `ps_cores`, `sample_job`, `sample_run`, `measure`, `mem_window`, `recent_peak`, `cpu_update`, `quiet_update`, `quiet_end`, `idle_since` | the cores each running job really uses, and how long it has used none; its RAM footprint now and at peak |
 | reload | reload.py | `code_stamp`, `module_files`, `reexec`, `resume_argv`, `remember_argv` | a waiter moves onto newly installed code (entry, release pointer or any module file) with its ticket and place |
 | slots | slots.py | `acquire`, `running_entry`, `drop_ticket`, `patch_remote`, `reap`, `caps_env` (with the jobserver exports), `install_signal_raiser` | wait in line, admit or route, release, clear dead holders |
 | keeper | keeper.py | `launch`, `spawn`, `holds`, `settle`, `finish`, `sweep`, `record_pid`, `read_pids` | spawn a job's keeper, probe its lock, audit the FIFO at release, remove the slot files |

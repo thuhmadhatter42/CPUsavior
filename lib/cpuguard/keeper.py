@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 
-from cpuguard import home, jobserver, log, proctable, slotfiles, store, tally
+from cpuguard import home, jobserver, log, proctable, slotfiles, store, tally, usage
 
 
 START_WAIT_S = 5.0
@@ -87,6 +87,7 @@ def read_pids(ticket):
 
 
 def finish(state, run):
+    usage.quiet_end(run, "the job ended")
     ticket = run["ticket"]
     keeper = run.get("keeper")
     if keeper and keeper.get("fifo") and holds(ticket):

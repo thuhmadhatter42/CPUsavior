@@ -263,6 +263,7 @@ _ENTRY_OPTIONAL = {
         "cpu_tops": _list_of(lambda v: isinstance(v, int) and not isinstance(v, bool)),
         "cores_now": _is_gb,
         "cores_peak": _is_gb,
+        "quiet": lambda v: isinstance(v, dict) and _is_gb(v.get("secs")) and is_number(v.get("at")),
         "mem_unread": lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0,
         "rule": _one_of("a", "b"),
         "struck": lambda v: isinstance(v, bool),
