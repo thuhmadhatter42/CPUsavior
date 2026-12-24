@@ -20,8 +20,8 @@ def n_gb(gb):
 
 def disk_text(rec):
     normal = "not learned yet" if rec["normal"] is None else "%g" % rec["normal"]
-    at = datetime.datetime.fromtimestamp(disk.let_by(rec)).strftime("%H:%M")
-    return "disk: %d programs waiting on disk, normal here %s, waits above %g, lets one job in at %s at the latest" % (rec["n"], normal, rec["limit"], at)
+    at = datetime.datetime.fromtimestamp(disk.opens_at(rec)).strftime("%H:%M")
+    return "disk: %s programs waiting on disk, normal here %s, waits above %g, one job may go in from %s" % ("?" if rec["n"] is None else rec["n"], normal, rec["limit"], at)
 
 
 def disk_job_text(entry, other):

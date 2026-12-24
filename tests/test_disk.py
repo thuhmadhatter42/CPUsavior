@@ -147,7 +147,8 @@ class Jam(Machine):
         rec = dict(feed(None, 54, T0, 60), normal=19.0, limit=57.0)
         clock = cg.say.iso_of(rec["from"] + 600)[11:16]
         self.assertEqual(cg.say.wait_text("disk", 2, 9.0, 0.0, None, 1, 0.5, held=rec),
-                         "disk: 54 programs waiting on disk, normal here 19, waits above 57, lets one job in at %s at the latest" % clock)
+                         "disk: 54 programs waiting on disk, normal here 19, waits above 57, one job may go in from %s" % clock)
+        self.assertIn("disk: ? programs", cg.say.wait_text("disk", 2, 9.0, 0.0, None, 1, 0.5, held=dict(rec, n=None)))
         self.assertEqual(cg.say.disk_job_text({"disk": True}, {"ticket": "t-12", "lane": "loops", "label": "recovery", "first": True}), "disk job: waits for t-12 loops (recovery, goes first)")
         self.assertEqual(cg.say.disk_job_text({"disk": True}, {"ticket": "t-12", "lane": "kitchen", "label": "x", "disk": True}), "disk job: waits for t-12 kitchen (also a disk job)")
 
@@ -228,6 +229,19 @@ class Normal(Machine):
             rec = feed(rec, 29, at, 5 * 3600)
             self.assertEqual((rec["normal"], rec["holding"]), (6, False), hours)
 
+    def test_a_long_climb_just_under_the_limit_cannot_teach_the_jam(self):
+        rec, at = learned()
+        for count in (22, 23, 29):
+            crept = feed(rec, count, at, 12 * 3600)
+            self.assertEqual((crept["normal"], crept["limit"]), (6, 30), count)
+            self.assertTrue(feed(crept, 54, at + 12 * 3600, 30, step=5)["holding"], count)
+
+    def test_readings_minutes_apart_do_not_teach_the_jam(self):
+        rec = None
+        for minute in range(0, 12 * 60, 2):
+            rec = cg.disk.judge(rec, 54, T0 + minute * 60, 24)
+        self.assertEqual((rec["normal"], rec["limit"]), (None, 48))
+
     def test_a_jam_before_anything_is_learned_is_held_and_not_learned(self):
         rec = feed(None, 54, T0, 8 * 3600)
         self.assertEqual((rec["normal"], rec["limit"], rec["holding"]), (None, 48, True))
@@ -266,12 +280,17 @@ class Normal(Machine):
         self.assertFalse(rec["holding"])
         self.assertTrue(all(h[0] < back // 3600 for h in rec["hours"]))
 
-    def test_an_unreadable_count_is_no_hold_and_a_short_gap_keeps_the_same_hold(self):
+    def test_an_unreadable_count_keeps_a_hold_for_a_minute_only_and_never_starts_one(self):
+        self.assertFalse(cg.disk.judge(None, None, T0, 24)["holding"])
+        self.assertFalse(cg.disk.judge(learned()[0], None, T0 + 7 * 3600, 24)["holding"])
         rec = feed(None, 54, T0, 100, step=5)
         since = rec["since"]
-        rec = cg.disk.judge(rec, None, T0 + 105, 24)
-        self.assertEqual((rec["holding"], rec["shut"]), (False, False))
-        self.assertEqual(cg.disk.judge(rec, 54, T0 + 110, 24)["since"], since)
+        for t in range(100, 155, 5):
+            rec = cg.disk.judge(rec, None, T0 + t, 24)
+            self.assertEqual((rec["holding"], rec["shut"], rec["since"]), (True, True, since), t)
+        self.assertEqual(cg.disk.judge(rec, 54, T0 + 155, 24)["since"], since)
+        gone = cg.disk.judge(rec, None, T0 + 156, 24)
+        self.assertEqual((gone["holding"], gone["shut"]), (False, False))
         self.assertFalse(cg.disk.judge(rec, 54, T0 + 900, 24)["holding"])
 
     def test_ps_failures_and_the_fake_read_as_unknown(self):
@@ -344,6 +363,20 @@ class Marks(Machine):
             sim.tick(T0 + 60 + i * 5, 0)
         self.assertEqual(sim.order(), ["t-3", "t-2"])
 
+    def test_a_marked_job_started_inside_the_first_job_does_not_wait_for_it(self):
+        first = running(job(1, "rec", first=True), 2, T0, pids=[77])
+        state = {"running": [first]}
+        self.assertEqual(cg.admission.turned_away(self.config, state, job(2, "a", disk=True, parents=[80, 90])), "disk job")
+        self.assertIsNone(cg.admission.turned_away(self.config, state, job(2, "a", disk=True, parents=[80, 77])))
+        state["running"].append(running(job(3, "b", disk=True), 2, T0, pids=[78]))
+        self.assertEqual(cg.admission.turned_away(self.config, state, job(2, "a", disk=True, parents=[80, 77])), "disk job")
+
+    def test_ancestors(self):
+        up = cg.proctable.ancestors(os.getpid())
+        self.assertEqual(up[0], os.getppid())
+        self.assertNotIn(1, up)
+        self.assertEqual(cg.proctable.ancestors(2 ** 30), [])
+
     def test_backfill_goes_on_past_a_held_disk_job(self):
         sim = Sim(self.config, [job(2, "d", disk=True), job(3, "big", asked=22), job(4, "s", asked=1)],
                   [running(job(1, "first", first=True), 40, T0 - 9000)])
@@ -385,6 +418,8 @@ class Marks(Machine):
                         sim.end(ticket)
                         del ends[ticket]
                 now += 20
+                if rng.random() < 0.01:
+                    now += rng.choice((-7200, -90, 90, 7200))
                 if not arrive and not sim.state["queue"] and not ends:
                     break
             self.assertEqual(sorted(sim.order()), sorted(e["ticket"] for e in jobs), seed)
@@ -413,7 +448,7 @@ class CommandLine(GuardCase):
         self.wait_until(lambda: [q for q in self.status()["queue"] if q["blocked_by"] == "disk"])
         s = self.status()
         self.assertEqual((s["disk_waiting"], s["disk_normal"], s["disk_limit"], s["disk_holding"]), (90, None, 20, True))
-        self.assertTrue(s["disk_let_in_by"])
+        self.assertTrue(s["disk_opens_at"])
         self.assertIn("disk: 90 programs waiting on disk · normal not learned yet · waits above 20 · holding", self.cli("status").stdout)
         self.write("waiting", "0")
         out, err = waiter.communicate(timeout=30)
@@ -445,6 +480,17 @@ class CommandLine(GuardCase):
         recovery.wait()
         self.assertIn("CPU_GUARD_TICKET", waiter.communicate(timeout=30)[0])
 
+    def test_a_disk_job_inside_an_adopted_recovery_runs(self):
+        self.assertEqual(self.cli("adopt", str(os.getpid()), "--lane", "loops", "--first").returncode, 0)
+        r = self.cli("run", "--lane", "loops", "--disk", "--", "/bin/echo", "inside", timeout=30)
+        self.assertEqual((r.returncode, r.stdout), (0, "inside\n"), r.stderr)
+        self.cli("leave", "--ticket", "t-1")
+
+    def test_an_unreadable_count_is_logged_once_over_many_calls(self):
+        for _ in range(3):
+            self.cli("status", env={"CPU_GUARD_FAKE_DISK_WAIT": "abc"})
+        self.assertEqual(self.log_text().count("disk wait reading unreadable"), 1)
+
     def test_run_keeps_both_flags_on_the_job(self):
         p = self.popen_cli("run", "--lane", "a", "--disk", "--first", "--", "/bin/cat", stdin=subprocess.PIPE)
         self.wait_until(lambda: self.status()["running"])
@@ -469,6 +515,10 @@ class CommandLine(GuardCase):
                 json.dump(dict(cg.store.default_state(), seq=1, queue=[entry]), f)
             cg.slots.acquire("a", "", "", holder.pid, resume="t-1")
         self.assertEqual(seen, {"disk": True, "first": True})
+
+    def test_status_never_promises_a_time_that_has_passed(self):
+        s = {"disk_waiting": 54, "disk_normal": 6, "disk_limit": 30, "disk_holding": True, "disk_opens_at": "2020-01-01T10:00:00-08:00"}
+        self.assertEqual(cg.status.disk_line(s), "disk: 54 programs waiting on disk · normal 6 · waits above 30 · holding, one job may go in now")
 
     def test_help(self):
         for command in ("run", "enter"):

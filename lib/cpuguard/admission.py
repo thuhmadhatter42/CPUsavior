@@ -18,18 +18,14 @@ Mem = collections.namedtuple("Mem", "free learned cap")
 
 UNKNOWN_CPU = {"user": 0.0, "system": 0.0, "idle": 100.0, "window_s": 0.0}
 READ_FAILURES = (errors.GuardError, OSError, ValueError)
-_unreadable = set()
 
 
 def read_or_unknown(name, read, unknown):
     try:
         value = read()
     except READ_FAILURES as e:
-        if name not in _unreadable:
-            _unreadable.add(name)
-            log.warn("%s reading unreadable, treated as unknown with no hold: %s: %s" % (name, type(e).__name__, e))
+        log.failing("unreadable-" + name.replace(" ", "-"), "%s reading unreadable, treated as unknown with no hold: %s: %s" % (name, type(e).__name__, e))
         return unknown
-    _unreadable.discard(name)
     return value
 
 
@@ -416,7 +412,8 @@ def paced(state, now, tick):
 def disk_blocker(state, entry):
     against = ("first", "disk") if entry.get("disk") else ("disk",) if entry.get("first") else ()
     running = local_running(state)
-    return next((r for mark in against for r in running if r.get(mark)), None)
+    around = set(entry.get("parents", ()))
+    return next((r for mark in against for r in running if r.get(mark) and not around.intersection(r["pids"])), None)
 
 
 def turned_away(config, state, entry):

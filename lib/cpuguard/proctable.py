@@ -155,6 +155,14 @@ def table():
     return rows
 
 
+def ancestors(pid):
+    rows, up = table(), []
+    while pid in rows and rows[pid]["ppid"] > 1 and rows[pid]["ppid"] not in up:
+        pid = rows[pid]["ppid"]
+        up.append(pid)
+    return up
+
+
 _TIMEBASE = []
 
 

@@ -31,6 +31,14 @@ def running_entry(ticket, seq, lane, who, label, cores, pids, waited, adopted=Fa
     return run
 
 
+def own_parents(pid):
+    try:
+        return proctable.ancestors(pid)
+    except (errors.GuardError, OSError) as e:
+        log.error("the parents of pid %d could not be read; a marked job started inside a --first job would wait for it: %s: %s" % (pid, type(e).__name__, e))
+        return []
+
+
 def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, kind=None, assessment=None, kept=None, marks=None):
     label = lanes.clean_label(label)
     if not resume and not savior.present():
@@ -42,6 +50,7 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
     stamp = reload.code_stamp()
     seen = None
     ticket, proof, watch = resume, None, None
+    parents = own_parents(me) if marks else []
     try:
         while True:
             try:
@@ -56,7 +65,7 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                             raise errors.GuardError("resume: %s is not in the line under waiter %d" % (resume, me))
                         t0 = mine[0]["since_ts"]
                         lane, who, label, holder, asked = mine[0]["lane"], mine[0]["who"], mine[0]["label"], mine[0]["holder"], mine[0].get("asked")
-                        mem_asked, kind, marks = mine[0].get("mem_asked"), mine[0].get("kind"), admission.marks(mine[0])
+                        mem_asked, kind = mine[0].get("mem_asked"), mine[0].get("kind")
                         proof = claim.waiting(resume)
                         log.info("resumed %s lane=%s waiter=%d on the new code" % (resume, lane, me))
                     else:
@@ -75,7 +84,8 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                             entry["mem_asked"] = mem_asked
                         if kind:
                             entry["kind"] = kind
-                        entry.update(marks or {})
+                        if marks:
+                            entry.update(marks, parents=parents)
                         if assessment is not None:
                             entry.update(route=assessment["route"], offload=assessment["offload"], returns=assessment["returns"])
                         state["queue"].append(entry)

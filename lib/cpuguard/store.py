@@ -278,6 +278,7 @@ _ENTRY_OPTIONAL = {
         "returns": _list_of(_is_text),
         "disk": _is_flag,
         "first": _is_flag,
+        "parents": _list_of(is_pid),
     },
 }
 

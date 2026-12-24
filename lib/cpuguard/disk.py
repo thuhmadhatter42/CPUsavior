@@ -41,10 +41,12 @@ def blank():
             "shut": False, "told": None, "lasting": False, "sampled": None, "hour": None, "hours": []}
 
 
+def quarter(values):
+    return sorted(values)[(len(values) + 3) // 4 - 1]
+
+
 def figure(samples):
-    if len(samples) < HOUR_MIN:
-        return None
-    return sorted(samples)[(len(samples) + 3) // 4 - 1]
+    return None if len(samples) < HOUR_MIN else quarter(samples)
 
 
 def roll(rec, now):
@@ -63,7 +65,7 @@ def learned(rec, cpus):
     figures = [f for f in [h[1] for h in rec["hours"]] + [figure(rec["hour"][1])] if f is not None]
     if len(figures) < LEARN_HOURS:
         return None, float(UNLEARNED_PER_CPU * cpus)
-    normal = float(statistics.median(figures))
+    normal = float(quarter(figures))
     return normal, max(LIMIT_TIMES * normal, normal + LIMIT_PLUS)
 
 
@@ -87,7 +89,8 @@ def judge(prev, count, now, cpus):
         rec.update(recent=[], since=None)
         rec["from"] = None
     if count is None:
-        rec.update(n=None, holding=False, shut=False)
+        held = rec["since"] is not None
+        rec.update(n=None, holding=held, shut=held and now - rec["from"] < LET_S)
         return rec
     if not rec["recent"] or now - rec["at"] >= STEP_S:
         rec["recent"] = (rec["recent"] + [count])[-3:]
@@ -104,7 +107,7 @@ def judge(prev, count, now, cpus):
     elif rec["since"] is None:
         rec["since"] = rec["from"] = now
     if rec["sampled"] is None or now - rec["sampled"] >= SAMPLE_S:
-        rec["hour"][2 if holding else 1].append(count)
+        rec["hour"][2 if holding or count >= LET_GO_SHARE * rec["limit"] else 1].append(count)
         rec["sampled"] = now
     rec["holding"] = holding
     rec["shut"] = holding and now - rec["from"] < LET_S
@@ -144,5 +147,5 @@ def shut(state):
     return bool((state.get("disk") or {}).get("shut"))
 
 
-def let_by(rec):
+def opens_at(rec):
     return rec["from"] + LET_S if rec and rec["holding"] else None

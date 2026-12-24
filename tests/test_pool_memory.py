@@ -62,7 +62,6 @@ class MemoryReading(PoolCase):
             self.cli("leave", "--ticket", re.search(r"CPU_GUARD_TICKET=\W*(t-\d+)", r.stdout).group(1))
 
     def test_a_warning_is_logged_once_while_a_reading_stays_bad(self):
-        self.addCleanup(cg.admission._unreadable.clear)
         with InProcess(self, CPU_GUARD_FAKE_MEMORY="lots"):
             config = cg.store.load_config()
             for _ in range(3):

@@ -126,9 +126,9 @@ def ram_part(ctx):
 
 def disk_part(ctx):
     rec = ctx["state"]["disk"]
-    by = disk.let_by(rec)
-    return {"disk_waiting": rec["n"], "disk_normal": rec["normal"], "disk_limit": rec["limit"] if rec["n"] is not None else None,
-            "disk_holding": rec["holding"], "disk_let_in_by": None if by is None else iso_at(by)}
+    by = disk.opens_at(rec)
+    return {"disk_waiting": rec["n"], "disk_normal": rec["normal"], "disk_limit": rec["limit"] if rec["n"] is not None or rec["holding"] else None,
+            "disk_holding": rec["holding"], "disk_opens_at": None if by is None else iso_at(by)}
 
 
 def lanes_part(ctx):
@@ -221,13 +221,15 @@ def _age(iso):
 
 
 def disk_line(s):
-    if s["disk_waiting"] is None:
+    if s["disk_waiting"] is None and not s["disk_holding"]:
         return "disk: programs waiting on disk could not be read, no hold"
     normal = "normal not learned yet" if s["disk_normal"] is None else "normal %g" % s["disk_normal"]
     held = "not holding"
     if s["disk_holding"]:
-        held = "holding, lets one job in at %s at the latest" % datetime.datetime.fromisoformat(s["disk_let_in_by"]).strftime("%H:%M")
-    return "disk: %d programs waiting on disk · %s · waits above %g · %s" % (s["disk_waiting"], normal, s["disk_limit"], held)
+        opens = datetime.datetime.fromisoformat(s["disk_opens_at"])
+        late = opens <= datetime.datetime.now(opens.tzinfo)
+        held = "holding, " + ("one job may go in now" if late else "one job may go in from %s" % opens.strftime("%H:%M"))
+    return "disk: %s programs waiting on disk · %s · waits above %g · %s" % ("?" if s["disk_waiting"] is None else s["disk_waiting"], normal, s["disk_limit"], held)
 
 
 def render(s):

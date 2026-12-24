@@ -153,16 +153,16 @@ must not retry.
   processes whose `ps -axo state=` starts with `U` (`disk.waiting`), smoothed as the median of the last three readings taken at least 1.5 s apart
   (one spike never holds; a job that arrives on the very first high reading still goes). While the count is over the limit no new job starts,
   head or backfill (`blocked_by: "disk"`); it lets go below 0.8 of the limit. With nothing of ours running the head still goes.
-  **Normal** is this Mac's own: one figure per clock hour (25th percentile of its samples, at most one per 5 min, at least 3), the median of the
-  last 7 days, learned from 6 counted hours on. **Limit** = max(3 x normal, normal + 24); until learned, 2 x logical CPUs. Samples taken while
-  holding are set aside, so a jam cannot raise its own normal; only a hold 24 h unbroken is a lasting change, and then the set-aside hours
+  **Normal** is this Mac's own: one figure per clock hour (25th percentile of its samples, at most one per 5 min, at least 3), the lowest quarter of the
+  last 7 days (so three hours in four must be busy before it moves), learned from 6 counted hours on. **Limit** = max(3 x normal, normal + 24); until learned, 2 x logical CPUs. Samples taken while
+  holding or at 0.8 of the limit and up are set aside, so a jam cannot raise its own normal; only a hold 24 h unbroken is a lasting change, and then the set-aside hours
   become the history. After 10 min of holding one job (the head, by the normal gates) is let in, then the 10 min start over; no backfill
-  while holding. A count that cannot be read holds nothing. A linked Mac that reports `disk_holding` takes nothing beside its running jobs.
+  while holding. A count that cannot be read holds nothing, except that a hold already on stays on for at most 60 s of unread counts. A linked Mac that reports `disk_holding` takes nothing beside its running jobs.
   Nothing is ever killed, paused or lowered.
 - **`--disk`** (`run`, `enter`): the job fills or mounts disks. One at a time, and never started beside a running `--first` job
   (`blocked_by: "disk job"`). The line passes a held disk job as it passes a closed lane; it keeps its place.
 - **`--first`** (`run`, `enter`, `adopt`): ahead of every lane priority, still through the gates; while it runs, disk jobs wait. It waits for a disk job that already runs, and the line passes it meanwhile. Several may
-  run together. `adopt --first` marks a process that already runs, so a disk job running at that moment stays beside it. Both flags live on the entry, so they end with it.
+  run together. `adopt --first` marks a process that already runs, so a disk job running at that moment stays beside it. A marked job started inside a running marked job (`parents`) does not wait for it. Both flags live on the entry, so they end with it.
   `--disk` and `--first` jobs never go to a linked Mac.
 - **Where you stand**: `enter` / `run` print `CPU Savior: you're #3 in line for 4 cores (2 jobs ahead: t-1096 thekitchen,
   t-1097 thekitchen); 1.6 free now. t-1098, lane Artemis. You're in line; don't retry.` again at once when the place changes, and at
@@ -254,7 +254,7 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | knobs | knobs.py | `pool_size`, `auto_pool`, `busy_limit`, `memory_holds`, `gate_memory`, `start_fraction`, `ceiling_factor`, `mem_reserve_gb`, `backfill_mode` | pool, reserve, load gate, memory gate, start fraction, ceiling, RAM kept for J, backfill mode: the settings admission reads |
 | lanes | lanes.py | `lane_cfg`, `ensure_lane`, `lane_need`, `lane_option`, `derive_lane`, `resolve_lane`, `clean_label` | a lane's settings and optional fields; the lane of a folder; a job's size from its lane |
 | admission | admission.py | `need`, `mem_need`, `mem_booked`, `charge`, `past_peak_use`, `headroom`, `view`, `View`, `decide`, `settle`, `preview`, `blocked_by`, `line_head`, `wait_reasons`, `mem_needs`, `line_place`, `shadow`, `fits_beside`, `holds_head`, `backfill_pick`, `beside_notes`, `head_eta`, `first_fit_after`, `read_disk`, `marks`, `keep_readings`, `disk_blocker`, `turned_away`, `smooth_idle`, `smooth_mem`, `free_cores`, `ceiling`, `booked`, `paced` | who goes in next (the head, a job passed over a stalled head, or a backfill that cannot delay the head), why the rest wait, where a job stands |
-| disk | disk.py | `waiting`, `judge`, `tell`, `let_in`, `holding`, `shut`, `let_by` | programs waiting on disk, this Mac's normal and limit, whether new jobs are held |
+| disk | disk.py | `waiting`, `judge`, `tell`, `let_in`, `holding`, `shut`, `opens_at` | programs waiting on disk, this Mac's normal and limit, whether new jobs are held |
 | history | history.py | `record`, `load`, `estimates`, `learned_mem`, `learned_peak_s`, `trim` | one line per finished job in `history.jsonl`; what a lane and kind usually take in time and RAM, and by when they peak |
 | words | say.py | `n_cores`, `n_gb`, `wait_text`, `place_text`, `admit_text`, `fmt_dur`, `now_iso`, `put`, `tell`, `out`, `Relay` | every sentence people read: the one message, durations, the one writer to stdout and stderr, a closed one cannot end the wait |
 | processes | proctable.py | `libproc`, `live_pids`, `all_pids`, `exe_path`, `procargs`, `exec_path`, `env_session`, `uid_of`, `table`, `rusage`, `default_holder`, `parse_ps`, `read_states`, `read_ps`, `read_cwds`, `read_uids`, `read_sessions`, `cpu_times`, `held_tree`, `is_agent_row`, `is_runtime_row` | the process table: liveness (libproc, zombie = dead), the shell that called us, ps and lsof readers, uids, Claude session files and the session id a process inherited, exact CPU time per pid (`proc_pid_rusage`) |
