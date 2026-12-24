@@ -71,8 +71,23 @@ def warn(msg):
     _log("warning", msg)
 
 
+def _stamp(key):
+    return os.path.join(home.guard_home(), "logs", ".failing-" + key)
+
+
+def recovered(key, msg):
+    stamp = _stamp(key)
+    try:
+        if 0 <= time.time() - os.path.getmtime(stamp) < REPEAT_S:
+            return
+        os.unlink(stamp)
+    except OSError:
+        return
+    info(msg)
+
+
 def failing(key, msg):
-    stamp = os.path.join(home.guard_home(), "logs", ".failing-" + key)
+    stamp = _stamp(key)
     try:
         if 0 <= time.time() - os.path.getmtime(stamp) < REPEAT_S:
             return

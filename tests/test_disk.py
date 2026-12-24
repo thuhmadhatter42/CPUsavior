@@ -185,13 +185,13 @@ class Normal(Machine):
         for rec, start in ((None, T0), learned(0, cpus=10), learned(1, cpus=10)):
             rec = feed(rec, lambda t: int(t / 50) % 4, start, 3600, cpus=10)
             self.assertFalse(rec["holding"])
-        self.assertEqual((learned(0, cpus=10)[0]["limit"], learned(1, cpus=10)[0]["limit"], learned()[0]["limit"]), (24, 25, 30))
+        self.assertEqual((learned(0, cpus=10)[0]["limit"], learned(1, cpus=10)[0]["limit"], learned()[0]["limit"]), (24, 25, 36))
 
     def test_fewer_than_six_counted_hours_is_not_learned(self):
         rec = feed(None, 6, T0, 5 * 3600)
         self.assertEqual((rec["normal"], rec["limit"]), (None, 48))
         rec = feed(None, 6, T0, 6 * 3600)
-        self.assertEqual((rec["normal"], rec["limit"]), (6, 30))
+        self.assertEqual((rec["normal"], rec["limit"]), (6, 36))
 
     def test_an_hour_counts_its_lowest_quarter_and_needs_three_samples(self):
         self.assertIsNone(cg.disk.figure([1, 2]))
@@ -215,13 +215,26 @@ class Normal(Machine):
     def test_it_lets_go_below_four_fifths_of_the_limit_so_busy_but_fine_frees_the_line(self):
         rec, at = learned()
         rec = feed(rec, 54, at, 30, step=5)
-        self.assertTrue(feed(rec, 25, at + 30, 30, step=5)["holding"])
+        self.assertTrue(feed(rec, 30, at + 30, 30, step=5)["holding"])
         self.assertFalse(feed(rec, 22, at + 30, 30, step=5)["holding"])
+
+    def test_a_mac_quiet_at_night_is_not_held_by_day_after_a_spike(self):
+        rec = None
+        for day in range(7):
+            rec = feed(rec, 1, T0 + day * 86400, 8 * 3600)
+            rec = feed(rec, 22, T0 + day * 86400 + 8 * 3600, 16 * 3600)
+        self.assertEqual((rec["normal"], rec["limit"]), (1, 36))
+        at = T0 + 7 * 86400
+        for busy in (22, 30):
+            spiked = feed(rec, 50, at, 120, step=5)
+            self.assertTrue(spiked["holding"])
+            self.assertFalse(feed(spiked, busy, at + 120, 660, step=5)["holding"], busy)
+            self.assertFalse(feed(rec, busy, at, 3600)["holding"], busy)
 
     def test_a_12_hour_jam_leaves_the_normal_and_still_holds(self):
         rec, at = learned()
         rec = feed(rec, 54, at, 12 * 3600)
-        self.assertEqual((rec["normal"], rec["limit"], rec["holding"]), (6, 30, True))
+        self.assertEqual((rec["normal"], rec["limit"], rec["holding"]), (6, 36, True))
 
     def test_five_hours_just_under_the_limit_do_not_move_the_normal(self):
         for hours in (6, 7 * 24):
@@ -231,9 +244,9 @@ class Normal(Machine):
 
     def test_a_long_climb_just_under_the_limit_cannot_teach_the_jam(self):
         rec, at = learned()
-        for count in (22, 23, 29):
+        for count in (22, 28, 29, 35):
             crept = feed(rec, count, at, 12 * 3600)
-            self.assertEqual((crept["normal"], crept["limit"]), (6, 30), count)
+            self.assertEqual((crept["normal"], crept["limit"]), (6, 36), count)
             self.assertTrue(feed(crept, 54, at + 12 * 3600, 30, step=5)["holding"], count)
 
     def test_readings_minutes_apart_do_not_teach_the_jam(self):
@@ -265,7 +278,7 @@ class Normal(Machine):
         rec = None
         for day in range(4):
             rec = feed(rec, 6, T0 + day * 86400, 2 * 3600)
-        self.assertEqual((rec["normal"], rec["limit"]), (6, 30))
+        self.assertEqual((rec["normal"], rec["limit"]), (6, 36))
 
     def test_figures_older_than_seven_days_are_dropped(self):
         rec, at = learned(6, 8)
@@ -490,6 +503,17 @@ class CommandLine(GuardCase):
         for _ in range(3):
             self.cli("status", env={"CPU_GUARD_FAKE_DISK_WAIT": "abc"})
         self.assertEqual(self.log_text().count("disk wait reading unreadable"), 1)
+
+    def test_a_reading_that_works_again_is_logged_once(self):
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(cg.log, "info") as info:
+            cg.log.failing("unreadable-x", "x")
+            cg.log.recovered("unreadable-x", "x works again")
+            self.assertEqual(info.call_count, 0)
+            stamp = os.path.join(self.home, "logs", ".failing-unreadable-x")
+            os.utime(stamp, (1, 1))
+            cg.log.recovered("unreadable-x", "x works again")
+            cg.log.recovered("unreadable-x", "x works again")
+        self.assertEqual([c.args[0] for c in info.call_args_list], ["x works again"])
 
     def test_run_keeps_both_flags_on_the_job(self):
         p = self.popen_cli("run", "--lane", "a", "--disk", "--first", "--", "/bin/cat", stdin=subprocess.PIPE)

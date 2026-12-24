@@ -151,7 +151,7 @@ _is_flag = lambda v: isinstance(v, bool)
 
 
 _is_disk = _object_of(**{"at": _is_time, "recent": _list_of(_is_gb), "n": _nullable(_is_gb), "normal": _nullable(_is_gb), "limit": _is_gb,
-                         "holding": _is_flag, "since": _is_time, "from": _is_time, "shut": _is_flag, "told": _is_time, "lasting": _is_flag,
+                         "holding": _is_flag, "since": _is_time, "from": _is_time, "high": is_number, "shut": _is_flag, "told": _is_time, "lasting": _is_flag,
                          "sampled": _is_time, "hour": _nullable(_is_hour), "hours": _list_of(_is_past_hour)})
 
 

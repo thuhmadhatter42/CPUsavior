@@ -1423,7 +1423,7 @@ def run():
                 display_path(cli_path()), shlex.quote(lane), sizes, shlex.quote(who), shlex.quote(label), shlex.quote(rewritten))
         else:
             gated = gated_command(cli_path(), lane, sizes, who, label, rewritten)
-        reason = ("CPU Savior: heavy command, so it waits its turn in line (lane %s). It goes in when the Mac has its cores free%s. "
+        reason = ("CPU Savior: heavy command, so it waits its turn in line (lane %s). It goes in when the Mac has room for it%s. "
                   "Send exactly this instead%s:\n%s" % (lane, "; it may run on Sofia if this Mac is still full in 15 s" if to_peer else "",
                                                        " (change --cores N or --mem GB if the job needs another size)" if line else "", gated))
         if line is None:

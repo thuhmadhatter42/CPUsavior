@@ -17,6 +17,7 @@ LET_S = 600.0
 UNLEARNED_PER_CPU = 2
 LIMIT_TIMES = 3
 LIMIT_PLUS = 24
+LIMIT_PER_CPU = 1.5
 LET_GO_SHARE = 0.8
 
 
@@ -37,7 +38,7 @@ def waiting():
 
 
 def blank():
-    return {"at": None, "recent": [], "n": None, "normal": None, "limit": 0.0, "holding": False, "since": None, "from": None,
+    return {"at": None, "recent": [], "n": None, "normal": None, "limit": 0.0, "holding": False, "since": None, "from": None, "high": 0.0,
             "shut": False, "told": None, "lasting": False, "sampled": None, "hour": None, "hours": []}
 
 
@@ -66,14 +67,17 @@ def learned(rec, cpus):
     if len(figures) < LEARN_HOURS:
         return None, float(UNLEARNED_PER_CPU * cpus)
     normal = float(quarter(figures))
-    return normal, max(LIMIT_TIMES * normal, normal + LIMIT_PLUS)
+    return normal, max(LIMIT_TIMES * normal, normal + LIMIT_PLUS, LIMIT_PER_CPU * cpus)
 
 
-def over(rec, cpus, held):
+def over(rec, cpus, held, now):
     rec["normal"], rec["limit"] = learned(rec, cpus)
     floor = rec["normal"] or 0.0
     smoothed = statistics.median(rec["recent"] + [floor] * (3 - len(rec["recent"])))
-    return smoothed > rec["limit"] or (held and smoothed >= LET_GO_SHARE * rec["limit"])
+    if smoothed > rec["limit"]:
+        rec["high"] = now
+        return True
+    return held and smoothed >= LET_GO_SHARE * rec["limit"] and now - rec["high"] < LET_S
 
 
 def take_as_normal(rec, since):
@@ -97,11 +101,11 @@ def judge(prev, count, now, cpus):
         rec["at"] = now
     rec["n"] = count
     roll(rec, now)
-    holding = over(rec, cpus, rec["since"] is not None)
+    holding = over(rec, cpus, rec["since"] is not None, now)
     if holding and rec["since"] is not None and now - rec["since"] >= LASTING_S:
         take_as_normal(rec, rec["since"])
         rec["since"] = None
-        holding = over(rec, cpus, False)
+        holding = over(rec, cpus, False, now)
     if not holding:
         rec["since"] = rec["from"] = None
     elif rec["since"] is None:

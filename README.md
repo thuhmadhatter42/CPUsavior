@@ -152,11 +152,11 @@ must not retry.
 - **Disk hold** (0.1.18). Programs stuck waiting on disk use no CPU, so the free-core check cannot see a disk jam. Every poll counts the
   processes whose `ps -axo state=` starts with `U` (`disk.waiting`), smoothed as the median of the last three readings taken at least 1.5 s apart
   (one spike never holds; a job that arrives on the very first high reading still goes). While the count is over the limit no new job starts,
-  head or backfill (`blocked_by: "disk"`); it lets go below 0.8 of the limit. With nothing of ours running the head still goes.
+  head or backfill (`blocked_by: "disk"`); it lets go below 0.8 of the limit, and in any case once the count has not been over the limit for 10 min, so a spike cannot hold a busy day. With nothing of ours running the head still goes.
   **Normal** is this Mac's own: one figure per clock hour (25th percentile of its samples, at most one per 5 min, at least 3), the lowest quarter of the
-  last 7 days (so three hours in four must be busy before it moves), learned from 6 counted hours on. **Limit** = max(3 x normal, normal + 24); until learned, 2 x logical CPUs. Samples taken while
+  last 7 days (so three hours in four must be busy before it moves), learned from 6 counted hours on. **Limit** = max(3 x normal, normal + 24, 1.5 x logical CPUs); until learned, 2 x logical CPUs. Samples taken while
   holding or at 0.8 of the limit and up are set aside, so a jam cannot raise its own normal; only a hold 24 h unbroken is a lasting change, and then the set-aside hours
-  become the history. After 10 min of holding one job (the head, by the normal gates) is let in, then the 10 min start over; no backfill
+  become the history (seven days just under the limit count as normal too, once every older figure is out). After 10 min of holding one job (the head, by the normal gates) is let in, then the 10 min start over; no backfill
   while holding. A count that cannot be read holds nothing, except that a hold already on stays on for at most 60 s of unread counts. A linked Mac that reports `disk_holding` takes nothing beside its running jobs.
   Nothing is ever killed, paused or lowered.
 - **`--disk`** (`run`, `enter`): the job fills or mounts disks. One at a time, and never started beside a running `--first` job
@@ -248,7 +248,7 @@ for later lanes: fields not sent yet are `x-pending` in the schemas and optional
 | entry | bin/cpu-guard | `locate`, `attach`, `__version__` | find the package (release pointer or repo layout), load it, hand it the entry path and version |
 | errors | errors.py | `GuardError`, `Corrupt`, `Interrupted` | the three ways the guard stops |
 | paths | home.py | `guard_home`, `path_of`, `set_entry`, `entry_path`, `version`, `locate` | the data folder; where the entry is and which package it loaded |
-| log | log.py | `get_log`, `info`, `error`, `failing`, `log_paths` | the house log (houselog beside the package), or stderr with the cause; a failure that repeats is one line per 5 min |
+| log | log.py | `get_log`, `info`, `error`, `failing`, `recovered`, `log_paths` | the house log (houselog beside the package), or stderr with the cause; a failure that repeats is one line per 5 min |
 | files | store.py | `locked`, `atomic_write`, `default_config`, `default_state`, `_check_config`, `_check_state`, `load_config`, `load_state`, `after_unlock` | lock (slow work is put off until it is free), atomic write, check, self-heal; every 0.1.10 field is checked when present and defaulted when absent |
 | machine | machine.py | `sysctl_int`, `logical_cpus`, `ram_gb`, `cpu_ticks`, `cpu_reading`, `cpu_busy`, `memory_reading`, `mem_avail_gb`, `vm_pages`, `load_avg`, `host_name` | the one CPU reading (host_statistics, 0.25 s window), the one pressure reading, the one available-RAM reading (host_statistics64: free + inactive + purgeable pages), the one libSystem handle |
 | knobs | knobs.py | `pool_size`, `auto_pool`, `busy_limit`, `memory_holds`, `gate_memory`, `start_fraction`, `ceiling_factor`, `mem_reserve_gb`, `backfill_mode` | pool, reserve, load gate, memory gate, start fraction, ceiling, RAM kept for J, backfill mode: the settings admission reads |

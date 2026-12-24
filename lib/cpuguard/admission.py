@@ -21,11 +21,13 @@ READ_FAILURES = (errors.GuardError, OSError, ValueError)
 
 
 def read_or_unknown(name, read, unknown):
+    key = "unreadable-" + name.replace(" ", "-")
     try:
         value = read()
     except READ_FAILURES as e:
-        log.failing("unreadable-" + name.replace(" ", "-"), "%s reading unreadable, treated as unknown with no hold: %s: %s" % (name, type(e).__name__, e))
+        log.failing(key, "%s reading unreadable, treated as unknown with no hold: %s: %s" % (name, type(e).__name__, e))
         return unknown
+    log.recovered(key, "%s reading works again" % name)
     return value
 
 

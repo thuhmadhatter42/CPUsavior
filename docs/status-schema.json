@@ -580,7 +580,7 @@
     },
     "disk_waiting": {"type": ["integer", "null"], "minimum": 0, "description": "Processes waiting on disk now (ps state U). null = could not be read, and then nothing is held. Added 0.1.18."},
     "disk_normal": {"type": ["number", "null"], "minimum": 0, "description": "This Mac's own normal: the lowest quarter over 7 days of each clock hour's lowest quarter of samples taken while not holding. null until 6 hours are counted. Added 0.1.18."},
-    "disk_limit": {"type": ["number", "null"], "minimum": 0, "description": "New jobs wait while more programs than this wait on disk: max(3 x normal, normal + 24), or 2 x logical CPUs until a normal is learned. Added 0.1.18."},
+    "disk_limit": {"type": ["number", "null"], "minimum": 0, "description": "New jobs wait while more programs than this wait on disk: max(3 x normal, normal + 24, 1.5 x logical CPUs), or 2 x logical CPUs until a normal is learned. Added 0.1.18."},
     "disk_holding": {"type": "boolean", "description": "The disk hold is on. A linked Mac that says true takes no job beside its running ones; one that does not send it holds nothing. Added 0.1.18."},
     "disk_opens_at": {"type": ["string", "null"], "description": "While holding: from when one job may go in, by the normal gates. Added 0.1.18."},
     "backfill": {
