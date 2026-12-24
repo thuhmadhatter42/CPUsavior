@@ -262,20 +262,20 @@ class BuildPkgGateTest(Base):
         repo = os.path.join(self.tmp, "repo")
         scripts = os.path.join(repo, "app", "scripts")
         os.makedirs(scripts)
-        shutil.copy(os.path.join(APP_DIR, "build-pkg.sh"), os.path.join(repo, "app"))
+        shutil.copy(os.path.join(APP_DIR, "make-pkg.sh"), os.path.join(repo, "app"))
         for n in ("release.conf", "signing.sh", "version.sh"):
             shutil.copy(os.path.join(SCRIPTS, n), scripts)
         write(os.path.join(repo, "VERSION"), VERSION + "\n", 0o644)
-        write(os.path.join(repo, "app", "build-app.sh"), FAKE_BUILD_APP)
+        write(os.path.join(repo, "app", "make-app.sh"), FAKE_BUILD_APP)
         write(os.path.join(scripts, "release.sh"), "#!/bin/bash\nexit 0\n")
         write(os.path.join(self.bin, "pkgbuild"), PKGBUILD_DROPS_SIGNING)
-        r = subprocess.run(["/bin/bash", os.path.join(repo, "app", "build-pkg.sh")], capture_output=True, text=True,
+        r = subprocess.run(["/bin/bash", os.path.join(repo, "app", "make-pkg.sh")], capture_output=True, text=True,
                            env=self.env(FAKE_VERSION=VERSION), timeout=120)
         out = os.path.join(self.tmp, "out")
         self.assertNotEqual(r.returncode, 0, r.stderr)
         self.assertIn("is not signed", r.stderr)
         self.assertFalse(os.path.exists(os.path.join(out, "CPU Savior-%s.pkg" % VERSION)), "nothing to publish is left")
-        with open(os.path.join(out, "logs", "build-pkg.log")) as f:
+        with open(os.path.join(out, "logs", "make-pkg.log")) as f:
             self.assertIn("FAIL", f.read())
 
 
@@ -284,14 +284,14 @@ class BuildPkgInnerAppTest(Base):
         repo = os.path.join(self.tmp, "repo")
         scripts = os.path.join(repo, "app", "scripts")
         os.makedirs(scripts)
-        shutil.copy(os.path.join(APP_DIR, "build-pkg.sh"), os.path.join(repo, "app"))
+        shutil.copy(os.path.join(APP_DIR, "make-pkg.sh"), os.path.join(repo, "app"))
         for n in ("release.conf", "signing.sh", "version.sh"):
             shutil.copy(os.path.join(SCRIPTS, n), scripts)
         write(os.path.join(repo, "VERSION"), VERSION + "\n", 0o644)
-        write(os.path.join(repo, "app", "build-app.sh"), FAKE_BUILD_APP)
+        write(os.path.join(repo, "app", "make-app.sh"), FAKE_BUILD_APP)
         write(os.path.join(scripts, "release.sh"), "#!/bin/bash\nexit 0\n")
         write(os.path.join(self.bin, "pkgbuild"), PKGBUILD_DROPS_SIGNING)
-        r = subprocess.run(["/bin/bash", os.path.join(repo, "app", "build-pkg.sh")], capture_output=True, text=True,
+        r = subprocess.run(["/bin/bash", os.path.join(repo, "app", "make-pkg.sh")], capture_output=True, text=True,
                            env=self.env(FAKE_VERSION=VERSION, STUB_SIGNER=PKG_ID, STUB_VERIFY_RC="1"), timeout=120)
         self.assertNotEqual(r.returncode, 0, r.stderr)
         self.assertIn("the app inside the package", r.stderr)
@@ -378,7 +378,7 @@ class HungStepTest(HangBase):
         r = self.quick(lambda: self.build_pkg(PKGBUILD_HANGS_SIGNING, CPU_GUARD_SIGN_TIMEOUT="8"), 40)
         self.assertNotEqual(r.returncode, 0)
         out = os.path.join(self.tmp, "out")
-        with open(os.path.join(out, "logs", "build-pkg.log")) as f:
+        with open(os.path.join(out, "logs", "make-pkg.log")) as f:
             self.assertEqual(f.read().count("pkgbuild did not finish in 8s and was ended: J must answer the keychain window"), 1)
         self.assertFalse(os.path.exists(os.path.join(out, "CPU Savior-%s.pkg" % VERSION)))
         self.assert_gone("hung.pid")
@@ -398,24 +398,24 @@ class HungStepTest(HangBase):
         repo = os.path.join(self.tmp, "repo")
         scripts = os.path.join(repo, "app", "scripts")
         os.makedirs(scripts)
-        shutil.copy(os.path.join(APP_DIR, "build-pkg.sh"), os.path.join(repo, "app"))
+        shutil.copy(os.path.join(APP_DIR, "make-pkg.sh"), os.path.join(repo, "app"))
         for n in ("release.conf", "signing.sh", "version.sh"):
             shutil.copy(os.path.join(SCRIPTS, n), scripts)
         write(os.path.join(repo, "VERSION"), VERSION + "\n", 0o644)
-        write(os.path.join(repo, "app", "build-app.sh"), FAKE_BUILD_APP)
+        write(os.path.join(repo, "app", "make-app.sh"), FAKE_BUILD_APP)
         write(os.path.join(scripts, "release.sh"), "#!/bin/bash\nexit 0\n")
         write(os.path.join(self.bin, "pkgbuild"), pkgbuild)
-        return subprocess.run(["/bin/bash", os.path.join(repo, "app", "build-pkg.sh")], capture_output=True, text=True,
+        return subprocess.run(["/bin/bash", os.path.join(repo, "app", "make-pkg.sh")], capture_output=True, text=True,
                               env=self.env(FAKE_VERSION=VERSION, **env), timeout=120)
 
 
 class StartedInsideASlotTest(Base):
-    SCRIPTS_THAT_SIGN = ("build-app.sh", "build-pkg.sh", "scripts/release.sh", "scripts/notarize.sh", "scripts/publish.sh")
+    SCRIPTS_THAT_SIGN = ("make-app.sh", "make-pkg.sh", "scripts/release.sh", "scripts/notarize.sh", "scripts/publish.sh")
 
     def test_every_script_that_signs_refuses_before_any_work(self):
         app = os.path.join(self.tmp, "repo", "app")
         shutil.copytree(SCRIPTS, os.path.join(app, "scripts"))
-        for n in ("build-app.sh", "build-pkg.sh"):
+        for n in ("make-app.sh", "make-pkg.sh"):
             shutil.copy(os.path.join(APP_DIR, n), app)
         write(os.path.join(self.tmp, "repo", "VERSION"), VERSION + "\n", 0o644)
         for n in ("swift", "git", "security", "gh", "pkgbuild", "codesign", "xcrun", "pkgutil", "curl"):
@@ -444,7 +444,7 @@ class StartedInsideASlotTest(Base):
 
 class BuildAppStampTest(unittest.TestCase):
     def test_stamps_go_in_and_symbols_come_out_before_signing(self):
-        with open(os.path.join(APP_DIR, "build-app.sh")) as f:
+        with open(os.path.join(APP_DIR, "make-app.sh")) as f:
             s = f.read()
         signing = s.index('sign_app "$APP"')
         for step in ("<key>CPUCommit</key>", "<key>CPUDirty</key>", "<key>CPUSmokeTested</key>", "dsymutil ", "strip -S "):

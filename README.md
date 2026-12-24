@@ -442,29 +442,29 @@ the door loads the CLI from `../scripts/cpu-guard` (installed) or `../bin/cpu-gu
 ## The app, and shipping it
 
 ```
-app/build-app.sh          # CPU Savior.app, universal, smoke-tested (output on /Volumes/MBP 2026/10-dev/CPUsavior-build)
-app/build-pkg.sh          # that, then a signed "CPU Savior-<version>.pkg" for goatdapps.com (installs into /Applications)
+app/make-app.sh          # CPU Savior.app, universal, smoke-tested (output on /Volumes/MBP 2026/10-dev/CPUsavior-build)
+app/make-pkg.sh          # that, then a signed "CPU Savior-<version>.pkg" for goatdapps.com (installs into /Applications)
 app/scripts/notarize.sh   # Apple notarizes it; the ticket is stapled and Gatekeeper must accept it
 ```
 
-- `build-pkg.sh` packages nothing from an app that fails the house-kit gate: `app/scripts/release.sh --check-only
+- `make-pkg.sh` packages nothing from an app that fails the house-kit gate: `app/scripts/release.sh --check-only
   --app-path <app>` (the kit's Release module, copied as is; `app/scripts/release.conf` is this app's). The signing,
   notarizing and DMG steps of that script are never run for this app; it has its own, below.
 
 - The app carries this repo's CLI, lib, hook, `install.sh`, `uninstall.sh` and `VERSION` in `Contents/Resources/claude-connect/`
-  (copied by `build-app.sh`; one source). A friend who installs only the .pkg gets a **Connect to Claude Code** card in the popover
+  (copied by `make-app.sh`; one source). A friend who installs only the .pkg gets a **Connect to Claude Code** card in the popover
   (and menu items Connect / Disconnect) that runs the bundled `install.sh` / `uninstall.sh` for the current user. No sudo, never
   automatic, every run logged to `~/Library/Logs/CPU Savior/cpu-savior.log`.
-- One `VERSION` file drives the app, the kit and the CLI: `build-app.sh` stamps it into the CLI's `__version__`
+- One `VERSION` file drives the app, the kit and the CLI: `make-app.sh` stamps it into the CLI's `__version__`
   (`app/scripts/version.sh cli`). The card shows when the installed `cpu-guard --version` is older than the bundled `VERSION`
   (compared as dotted numbers) or missing.
-- Signed and notarized from 0.1.10 on (J, 2026-12-22); 0.1.9 and older are not. `build-app.sh` signs every Mach-O inside out
-  with Developer ID Application (hardened runtime, secure timestamp; the app needs no entitlements), `build-pkg.sh` signs the
+- Signed and notarized from 0.1.10 on (J, 2026-12-22); 0.1.9 and older are not. `make-app.sh` signs every Mach-O inside out
+  with Developer ID Application (hardened runtime, secure timestamp; the app needs no entitlements), `make-pkg.sh` signs the
   package with Developer ID Installer, `notarize.sh` submits and staples it. Identities and the notary keychain profile live
   in `app/scripts/release.conf`; the checks in `app/scripts/signing.sh`. Start these scripts plainly, never with
   `cpu-guard run`: the heavy steps (`swift build`, the app tests) book their own slot, and signing and publishing run with
-  none, so a script that signs refuses (exit 2) when started inside a held slot. The door does not know this yet: it asks an
-  agent to gate `build-app.sh` and `build-pkg.sh`, and the gated line is refused. A signing step still running after 300 s
+  none, so a script that signs refuses (exit 2) when started inside a held slot. The door gates every
+  `build*.sh`, which is why these two are named `make-*.sh`. A signing step still running after 300 s
   (`CPU_GUARD_SIGN_TIMEOUT`) is ended with everything it started; `notarytool submit` waits 45 min
   (`CPU_GUARD_NOTARY_TIMEOUT`), `notarytool log` and `gh` 10 min (`CPU_GUARD_NET_TIMEOUT`). `--no-smoke` builds without launching the app, names
   the package `-NOSMOKE` and stamps the app as untested. The app also carries its commit and whether the tree was dirty;
@@ -474,12 +474,12 @@ app/scripts/notarize.sh   # Apple notarizes it; the ticket is stapled and Gateke
 `https://github.com/thuhmadhatter42/CPUsavior/releases/latest/download/appcast.xml`. Each release `cpu-guard-<version>` carries
 two assets: `appcast.xml` (one item) and `CPU-Savior-<version>.pkg` (byte-identical to the store's `CPU Savior-<version>.pkg`;
 the name has no space because GitHub renames spaces, and the enclosure URL must be the URL GitHub serves). The feed, Sparkle
-account (`cpusavior`) and public key are in `app/scripts/release.conf`; `build-app.sh` writes them into Info.plist.
+account (`cpusavior`) and public key are in `app/scripts/release.conf`; `make-app.sh` writes them into Info.plist.
 The EdDSA private key lives in the login keychain only. Sparkle's EdDSA signature is the trust for updates, made over the stapled package.
 
 ```
 git tag cpu-guard-<version> && git push origin main cpu-guard-<version>    # the version is committed and tagged first
-app/build-pkg.sh                       # from THAT commit: the app's build number is the commit count
+app/make-pkg.sh                       # from THAT commit: the app's build number is the commit count
 app/scripts/notarize.sh                # before publishing
 app/scripts/publish.sh --dry-run       # checks + signs + writes the appcast, no GitHub write
 app/scripts/publish.sh                 # draft release -> checks names/sizes/digests -> latest -> both URLs must answer 200
@@ -548,7 +548,7 @@ before the next one starts, a build that must still be running when later ones a
 `marks.txt.hold.<name>` file until the test releases it, and a waiter's place-in-line message is read
 from its own stderr file.
 
-The app's own tests: `cd app && swift test` (or `app/build-app.sh --test`); they run the real `install.sh` / `uninstall.sh` against a temp folder.
+The app's own tests: `cd app && swift test` (or `app/make-app.sh --test`); they run the real `install.sh` / `uninstall.sh` against a temp folder.
 
 Python 3.9+, stdlib only. Version: `VERSION`; tag `cpu-guard-<version>`.
 

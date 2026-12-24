@@ -36,7 +36,7 @@ trap 'say "FAIL unexpected error at line $LINENO: $BASH_COMMAND"' ERR
 refuse_held "$LOG"
 V="$("$HERE/version.sh" --file "$REPO/VERSION" show)" || die "bad VERSION"
 PKG="${PKG_ARG:-$OUT/$APP_NAME-$V.pkg}"
-[ -f "$PKG" ] || die "no package at $PKG: run app/build-pkg.sh"
+[ -f "$PKG" ] || die "no package at $PKG: run app/make-pkg.sh"
 why="$(check_signed_pkg "$PKG")" || die "$why"
 
 field() { printf '%s' "$answer" | plutil -extract "$1" raw -o - - 2>/dev/null || true; }

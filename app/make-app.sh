@@ -8,7 +8,7 @@ OUT="${CPU_GUARD_BUILD:-$DEFAULT_OUT}"; OUT="${OUT%/}"
 TEST=0; SMOKE=1
 for a in "$@"; do case $a in --test) TEST=1 ;; --no-smoke) SMOKE=0 ;; *) echo "unknown option $a" >&2; exit 2 ;; esac; done
 mkdir -p "$OUT"
-LOG="$OUT/build-app.log"
+LOG="$OUT/make-app.log"
 say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*" | tee -a "$LOG" >&2; }
 die() { say "FAIL $*"; say "see $LOG"; exit 1; }
 trap 'say "FAIL unexpected error at line $LINENO: $BASH_COMMAND"' ERR

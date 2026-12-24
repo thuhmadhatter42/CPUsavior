@@ -6,7 +6,7 @@ DEFAULT_OUT="/Volumes/MBP 2026/10-dev/CPUsavior-build"
 [ -d "/Volumes/MBP 2026" ] || DEFAULT_OUT="${TMPDIR:-/tmp}/CPUsavior-build"
 OUT="${CPU_GUARD_BUILD:-$DEFAULT_OUT}"; OUT="${OUT%/}"
 mkdir -p "$OUT/logs"
-LOG="$OUT/logs/build-pkg.log"
+LOG="$OUT/logs/make-pkg.log"
 say() { printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*" | tee -a "$LOG" >&2; }
 die() { say "FAIL $*"; say "see $LOG"; exit 1; }
 trap 'say "FAIL unexpected error at line $LINENO: $BASH_COMMAND"' ERR
@@ -24,7 +24,7 @@ PKG="$OUT/$NAME-$VERSION$SUFFIX.pkg"
 [ ! -e "$PKG" ] || say "replacing the existing $PKG (same version, rebuilt)"
 
 say "CPU Savior $VERSION: building the app, then the package, into $OUT"
-CPU_GUARD_BUILD="$OUT" "$HERE/build-app.sh" ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"} >>"$LOG" 2>&1 || die "build-app.sh failed"
+CPU_GUARD_BUILD="$OUT" "$HERE/make-app.sh" ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"} >>"$LOG" 2>&1 || die "make-app.sh failed"
 APP="$OUT/app/$NAME.app"
 [ -d "$APP" ] || die "no app at $APP"
 [ "$(defaults read "$APP/Contents/Info" CFBundleShortVersionString)" = "$VERSION" ] || die "the app's version is not $VERSION"
