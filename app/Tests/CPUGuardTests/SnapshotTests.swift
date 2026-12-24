@@ -195,6 +195,39 @@ final class SnapshotTests: DecodingTestCase {
         for s in c.stores { await s.reset() }
     }
 
+    func testALongLaneNameLeavesHotAndTheSteppersWhole() async throws {
+        let cli = Decoded.cli(path: GuardTests.fakeDir.appendingPathComponent("cpu-guard").path)
+        let model = GuardModel(cli: cli)
+        let agents = AgentsModel(cli: cli, guardModel: model)
+        model.refresh()
+        try await waitUntil { model.status != nil }
+        for s in CustomizeCenter.shared.stores { await s.reset() }
+        let rows = try XCTUnwrap(CustomizeCenter.shared.store("rows")), colors = try XCTUnwrap(CustomizeCenter.shared.store("colors"))
+        var job = try XCTUnwrap(model.status?.running.first)
+        job.coresChanged = true
+        job.idleSince = nil
+        agents.hot = [99]
+        func render(_ name: String) throws -> NSBitmapImageRep {
+            let row = WorkRow(lane: name, running: [job], agents: [ProcsSnapshot.Agent(claudePid: 99, lane: name, cpu: 400)])
+            return try Offscreen.render(WorkRowView(row: row, model: model, agents: agents, store: rows, colors: colors).background(Look.bg),
+                                        size: CGSize(width: PopoverView.width, height: 28), scale: 1)
+        }
+        func columns(_ rep: NSBitmapImageRep, _ count: Int) throws -> [[UInt8]] {
+            let data = try XCTUnwrap(rep.bitmapData)
+            return (rep.pixelsWide - count..<rep.pixelsWide).map { x in
+                (0..<rep.pixelsHigh).flatMap { y in (0..<3).map { data[y * rep.bytesPerRow + x * rep.samplesPerPixel + $0] } }
+            }
+        }
+        for all in [false, true] {
+            await rows.set("mem", all)
+            let short = try render("qq"), long = try render("a-very-long-lane-name-that-goes-on-and-on-forever")
+            let controls = Int(NSHostingView(rootView: LaneControls(lane: "qq", model: model, store: rows)).fittingSize.width) + 12
+            XCTAssertGreaterThan(controls, all ? 160 : 100, "a control is missing")
+            XCTAssertEqual(try columns(short, controls), try columns(long, controls), "the long name moved or cut the row's controls, all controls: \(all)")
+        }
+        await rows.reset()
+    }
+
     func testIdleAndDiskSnapshots() async throws {
         guard let path = ProcessInfo.processInfo.environment["CPU_GUARD_SNAPSHOT_DIR"], !path.isEmpty else {
             throw XCTSkip("set CPU_GUARD_SNAPSHOT_DIR to write the PNGs")
@@ -271,6 +304,22 @@ final class SnapshotTests: DecodingTestCase {
             view(hotJob)
             view(WorkRow(lane: long, running: [row(long) { $0.coresChanged = true }.running[0]], agents: hotJob.agents))
         }.background(Look.bg), size: CGSize(width: PopoverView.width, height: 70), to: dir)
+        func busy(_ lane: String, _ changed: Bool) -> WorkRow {
+            WorkRow(lane: lane, running: [row(lane) { $0.idleSince = nil; $0.coresChanged = changed }.running[0]], agents: hotJob.agents)
+        }
+        try shoot("p6-hot-long", VStack(spacing: 0) {
+            view(busy("Jtools", true))
+            view(busy("plugin-formats-research", true))
+            view(busy(long, false))
+            view(busy(long, true))
+        }.background(Look.bg), size: CGSize(width: PopoverView.width, height: 126), to: dir)
+        await store.set("mem", true)
+        try shoot("p7-hot-long-all-controls", VStack(spacing: 0) {
+            view(busy("Jtools", true))
+            view(busy("plugin-formats-research", true))
+            view(busy(long, true))
+        }.background(Look.bg), size: CGSize(width: PopoverView.width, height: 98), to: dir)
+        await store.reset()
         agents.hot = []
         try shoot("p2-idle-expanded", view(row("cpusavior-ckapp"), expanded: true).background(Look.bg),
                   size: CGSize(width: PopoverView.width, height: 200), to: dir)
@@ -353,5 +402,12 @@ final class PillTests: DecodingTestCase {
         XCTAssertGreaterThan(roomy, 60, "the pill did not draw")
         let squeezed = try rightEdge(HStack(spacing: 0) { pill }.frame(width: 30, alignment: .leading).frame(width: 160, alignment: .leading), width: 160)
         XCTAssertLessThanOrEqual(abs(squeezed - roomy), 3, "the squeezed pill was cut (right edge \(squeezed) vs \(roomy))")
+    }
+
+    func testHotKeepsItsWholeWordWhenTheRowIsSqueezed() throws {
+        let roomy = try rightEdge(HStack(spacing: 0) { HotBadge(); Spacer() }, width: 160)
+        XCTAssertGreaterThan(roomy, 20, "the badge did not draw")
+        let squeezed = try rightEdge(HStack(spacing: 0) { HotBadge() }.frame(width: 12, alignment: .leading).frame(width: 160, alignment: .leading), width: 160)
+        XCTAssertLessThanOrEqual(abs(squeezed - roomy), 3, "HOT was cut (right edge \(squeezed) vs \(roomy))")
     }
 }

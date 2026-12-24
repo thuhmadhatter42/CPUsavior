@@ -89,7 +89,9 @@ final class WorkRowsTests: DecodingTestCase {
         XCTAssertEqual(Fit.widths(items, in: 230, spacing: 8), [nil, 96, 40, 60, 10], "text is cut short before a fact is dropped")
         XCTAssertEqual(Fit.widths(items, in: 180, spacing: 8), [nil, 64, 40, 60, nil], "the last fact goes first")
         XCTAssertEqual(Fit.widths(items, in: 70, spacing: 8), [nil, 70, nil, nil, nil])
-        XCTAssertEqual(Fit.widths(items, in: 50, spacing: 8), [nil, 50, nil, nil, nil], "the first text always stays")
+        XCTAssertEqual(Fit.widths(items, in: 50, spacing: 8), [nil, 50, nil, nil, nil], "the first text stays while it can be read")
+        XCTAssertEqual(Fit.widths(items, in: 29, spacing: 8), [nil, nil, nil, nil, nil], "a scrap of a text is left out whole")
+        XCTAssertEqual(Fit.widths([(20, 60)], in: 24, spacing: 8), [20], "a text that fits whole stays however short")
         XCTAssertEqual(Fit.widths(items, in: 0, spacing: 8), [nil, nil, nil, nil, nil])
     }
 

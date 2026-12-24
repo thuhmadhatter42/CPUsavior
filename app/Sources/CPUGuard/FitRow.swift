@@ -15,12 +15,14 @@ struct FitItem: Identifiable {
 }
 
 enum Fit {
+    static let readable: CGFloat = 30
+
     static func widths(_ items: [(ideal: CGFloat, floor: CGFloat?)], in available: CGFloat, spacing: CGFloat) -> [CGFloat?] {
         guard available > 0 else { return [CGFloat?](repeating: nil, count: items.count) }
         let first = items.firstIndex { $0.ideal > 0 }
         func least(_ i: Int) -> CGFloat {
             guard let floor = items[i].floor else { return items[i].ideal }
-            return min(floor, items[i].ideal, i == first ? available : floor)
+            return min(floor, items[i].ideal, i == first && available >= readable ? available : floor)
         }
         func room(_ kept: [Int]) -> CGFloat { available - spacing * CGFloat(max(0, kept.count - 1)) }
         var kept = items.indices.filter { items[$0].ideal > 0 }

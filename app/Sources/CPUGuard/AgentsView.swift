@@ -58,6 +58,7 @@ struct HotBadge: View {
             .padding(.horizontal, 5).padding(.vertical, 1.5)
             .background(Look.pill.fill(Look.alarm.opacity(0.16)))
             .overlay(Look.pill.strokeBorder(Look.alarm.opacity(0.55), lineWidth: 0.75))
+            .fixedSize()
             .accessibilityLabel("Hot")
     }
 }
