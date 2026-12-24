@@ -1,7 +1,60 @@
 # shellcheck shell=bash
 
+SIGN_TIMEOUT="${CPU_GUARD_SIGN_TIMEOUT:-300}"
+NOTARY_TIMEOUT="${CPU_GUARD_NOTARY_TIMEOUT:-2700}"
+NET_TIMEOUT="${CPU_GUARD_NET_TIMEOUT:-600}"
+
+refuse_held() {
+  [ -n "${CPU_GUARD_HELD:-}${CPU_GUARD_TICKET:-}${CPU_GUARD_JOBSERVER:-}" ] || return 0
+  mkdir -p "$(dirname "$1")"
+  printf '%s %s: start me without `cpu-guard run`, I book my own slots\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "${0##*/}" | tee -a "$1" >&2
+  exit 2
+}
+
+blame() {
+  if [ "$1" = 124 ]; then
+    echo "$2 did not finish in ${3}s and was ended: J must answer the keychain window on this Mac if one is open, then run this again"
+  else
+    echo "$4"
+  fi
+}
+
+timed() {
+  python3 -I -c '
+import os, signal, subprocess, sys
+
+class Stop(BaseException):
+    pass
+
+def stop(signum, frame):
+    raise Stop(signum)
+
+def end():
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    child.wait()
+
+for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    if signal.getsignal(s) != signal.SIG_IGN:
+        signal.signal(s, stop)
+child = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, preexec_fn=os.setpgrp)
+try:
+    rc = child.wait(timeout=float(sys.argv[1]))
+except subprocess.TimeoutExpired:
+    end()
+    sys.exit(124)
+except Stop as e:
+    end()
+    signal.signal(e.args[0], signal.SIG_DFL)
+    os.kill(os.getpid(), e.args[0])
+sys.exit(rc if rc >= 0 else 128 - rc)' "$@"
+}
+
 sign_code() {
-  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$@" || { echo "codesign failed: ${!#}"; return 1; }
+  timed "$SIGN_TIMEOUT" codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$@" \
+    || { echo "$(blame $? codesign "$SIGN_TIMEOUT" "codesign failed"): ${!#}"; return 1; }
 }
 
 is_macho() {

@@ -615,6 +615,7 @@ class Live(GuardCase):
         return [r for r in rows if r["pid"] in keep], mine
 
     def test_a_busy_loop_under_a_claude_ancestor_reaches_nice_10_and_keeps_running(self):
+        own = os.getpriority(os.PRIO_PROCESS, 0)
         p = self.spawn_agent()
         time.sleep(1.0)
         rows, mine = self.tree_rows(p.pid)
@@ -629,9 +630,9 @@ class Live(GuardCase):
         self.assertEqual(first["lowered"], [])
         rows, mine = self.tree_rows(p.pid)
         second = cg.meter.tick(rows, cfg, state, now + 2, mine, 10)
-        self.assertEqual([e["pid"] for e in second["lowered"]], [pid])
-        self.assertEqual(os.getpriority(os.PRIO_PROCESS, pid), 10)
-        self.assertEqual(os.getpriority(os.PRIO_PROCESS, p.pid), os.getpriority(os.PRIO_PROCESS, os.getpid()))
+        self.assertEqual([e["pid"] for e in second["lowered"]], [pid] if own < cg.meter.NICE else [])
+        self.assertEqual(os.getpriority(os.PRIO_PROCESS, pid), max(own, cg.meter.NICE))
+        self.assertEqual(os.getpriority(os.PRIO_PROCESS, p.pid), own)
         out = subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
         self.assertNotIn("T", out)
         self.assertIsNone(p.poll())

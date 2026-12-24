@@ -8,12 +8,13 @@ OUT="${CPU_GUARD_BUILD:-$DEFAULT_OUT}"; OUT="${OUT%/}"
 TEST=0; SMOKE=1
 for a in "$@"; do case $a in --test) TEST=1 ;; --no-smoke) SMOKE=0 ;; *) echo "unknown option $a" >&2; exit 2 ;; esac; done
 mkdir -p "$OUT"
-LOG="$OUT/build-app.log"
+LOG="$OUT/make-app.log"
 say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*" | tee -a "$LOG" >&2; }
 die() { say "FAIL $*"; say "see $LOG"; exit 1; }
 trap 'say "FAIL unexpected error at line $LINENO: $BASH_COMMAND"' ERR
 . "$HERE/scripts/release.conf"
 . "$HERE/scripts/signing.sh"
+refuse_held "$LOG"
 
 VERSION="$("$HERE/scripts/version.sh" --file "$REPO/VERSION" show)" || die "bad VERSION"
 SCRATCH="$OUT/swiftpm"
@@ -21,7 +22,7 @@ ARCHS=(--arch arm64 --arch x86_64)
 
 GUARD="$HOME/.claude/scripts/cpu-guard"
 gated() {
-  if [ -x "$GUARD" ] && [ "${CPU_GUARD_HELD:-}" != 1 ]; then
+  if [ -x "$GUARD" ]; then
     "$GUARD" run --lane cpu-guard -- /bin/sh -c "$1"
   else
     CPU_GUARD_JOBS=2 /bin/sh -c "$1"

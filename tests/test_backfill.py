@@ -3,6 +3,7 @@ import os
 import subprocess
 import time
 import unittest
+from unittest import mock
 
 import helpers
 from helpers import GuardCase
@@ -297,8 +298,7 @@ class History(GuardCase):
 
     def test_the_file_is_trimmed_to_fifty_per_lane_and_kind_past_two_thousand_lines(self):
         cg_local = helpers.load_cli_module()
-        os.environ["CPU_GUARD_HOME"] = self.home
-        try:
+        with mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home}):
             with open(os.path.join(self.home, "history.jsonl"), "w") as f:
                 for i in range(1999):
                     f.write(json.dumps(exited("A", "k", [1.0])[0] | {"end_ts": float(i)} if False else dict(exited("A", "k", [1.0])[0], end_ts=float(i))) + "\n")
@@ -307,19 +307,14 @@ class History(GuardCase):
             self.assertEqual(len(self.rows()), 2000)
             cg_local.history.record(entry, time.time(), "exited", "h")
             self.assertEqual(len(self.rows()), 50)
-        finally:
-            os.environ.pop("CPU_GUARD_HOME", None)
 
     def test_a_corrupt_history_is_moved_aside_and_backfill_goes_on_without_it(self):
-        os.environ["CPU_GUARD_HOME"] = self.home
-        try:
+        with mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home}):
             with open(os.path.join(self.home, "history.jsonl"), "w") as f:
                 f.write("not json\n")
             self.assertEqual(cg.history.load(), [])
             self.assertFalse(os.path.exists(os.path.join(self.home, "history.jsonl")))
             self.assertTrue([n for n in os.listdir(self.home) if n.startswith("history.jsonl.corrupt-")])
-        finally:
-            os.environ.pop("CPU_GUARD_HOME", None)
 
     def test_adopted_jobs_leave_no_history(self):
         h = self.holder()

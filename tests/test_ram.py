@@ -4,6 +4,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 import helpers
 from helpers import GuardCase, validate
@@ -396,12 +397,9 @@ class Replay(Env):
 class Writers(GuardCase):
     def setUp(self):
         GuardCase.setUp(self)
-        self.old = os.environ.get("CPU_GUARD_HOME")
-        os.environ["CPU_GUARD_HOME"] = self.home
-
-    def tearDown(self):
-        os.environ["CPU_GUARD_HOME"] = self.old
-        GuardCase.tearDown(self)
+        env = mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home})
+        env.start()
+        self.addCleanup(env.stop)
 
     def test_the_keeper_writes_the_same_memory_figures_as_the_waiter_pass(self):
         now = time.time()

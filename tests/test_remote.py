@@ -1,5 +1,4 @@
 import glob
-import importlib
 import json
 import os
 import shlex
@@ -496,7 +495,7 @@ class UnreadableRecord(helpers.GuardCase):
         self.assertIn("skipped", self.log_text())
 
     def test_a_resumed_waiter_turned_down_by_the_peer_queues_here_under_a_new_ticket(self):
-        run = importlib.import_module("cpuguard.cmd.run")
+        run = cg.cmd_run
         args = mock.Mock(lane="repo", who="", label="x", cores=1, mem=None, kind=None, resume_ticket="t-1")
         granted = {"ticket": "t-1", "seq": 1, "since_ts": 5.0, "waited": 0.0, "remote": {"peer": "sofia", "cores": 1}}
         with mock.patch.object(run.remote, "execute", side_effect=cg.remote.NotStarted("no")), mock.patch.object(run.slots, "drop_ticket"), \
@@ -1507,7 +1506,9 @@ class PerlMissing(PeerCase):
         self.assertIn("no /usr/bin/perl", parsed["unusable"])
         parsed["checked_ts"] = time.time() + 3600
         self.ok("link", "refresh", "sofia")
-        cg.peers.write.__globals__["os"].environ["CPU_GUARD_HOME"] = self.home
+        env = mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home})
+        env.start()
+        self.addCleanup(env.stop)
         with open(os.path.join(self.home, "peers", "sofia.json"), "w") as f:
             json.dump(parsed, f)
         self.hog()

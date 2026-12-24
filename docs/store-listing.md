@@ -26,7 +26,7 @@ J, 2026-12-22: signed with Developer ID and notarized by Apple, from 0.1.10 on (
 | status | **draft** until J says live |
 | version number | 0.1.15 |
 | version notes | First public release. Menu-bar window onto the CPU door; see which Claude session is using your CPU; one-click Connect to Claude Code. |
-| file | `CPU Savior-0.1.15.pkg` (signed and notarized: `app/build-pkg.sh`, then `app/scripts/notarize.sh`; lives in `/Volumes/MBP 2026/10-dev/CPUsavior-build/`) |
+| file | `CPU Savior-0.1.15.pkg` (signed and notarized: `app/make-pkg.sh`, then `app/scripts/notarize.sh`; lives in `/Volumes/MBP 2026/10-dev/CPUsavior-build/`) |
 | icon | "Six of Eight" (J's pick 2026-12-08 21:26), built into the app; upload `design/icon/final/cpusavior-mac.png` (1024) |
 | screenshots | The popover with a few lanes, and the Connect card. Made from the fake CLI (`app/Tests/fake-cpu-guard`) so no real project names show. |
 

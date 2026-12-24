@@ -248,6 +248,15 @@ class PublishShTest(unittest.TestCase):
         self.assertIn("does not exist", out)
         self.assertEqual(self.writes(calls), [])
 
+    def test_a_hung_gh_is_ended_and_says_so(self):
+        with open(os.path.join(self.bin, "gh"), "w") as f:
+            f.write('#!/bin/bash\necho $$ > "$HOME/hung.pid"\nexec /bin/sleep 60\n')
+        r, out, calls = self.run_publish(CPU_GUARD_NET_TIMEOUT="8")
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertIn("gh did not finish in 8s and was ended", out)
+        with open(os.path.join(self.tmp, "hung.pid")) as f:
+            self.assertRaises(ProcessLookupError, os.kill, int(f.read()), 0)
+
     def test_a_everything_good(self):
         r, out, calls = self.run_publish()
         self.assertEqual(r.returncode, 0, out)

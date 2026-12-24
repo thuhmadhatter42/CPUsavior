@@ -6,12 +6,13 @@ DEFAULT_OUT="/Volumes/MBP 2026/10-dev/CPUsavior-build"
 [ -d "/Volumes/MBP 2026" ] || DEFAULT_OUT="${TMPDIR:-/tmp}/CPUsavior-build"
 OUT="${CPU_GUARD_BUILD:-$DEFAULT_OUT}"; OUT="${OUT%/}"
 mkdir -p "$OUT/logs"
-LOG="$OUT/logs/build-pkg.log"
+LOG="$OUT/logs/make-pkg.log"
 say() { printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*" | tee -a "$LOG" >&2; }
 die() { say "FAIL $*"; say "see $LOG"; exit 1; }
 trap 'say "FAIL unexpected error at line $LINENO: $BASH_COMMAND"' ERR
 . "$HERE/scripts/release.conf"
 . "$HERE/scripts/signing.sh"
+refuse_held "$LOG"
 
 BUILD_ARGS=(); SUFFIX=""
 for a in "$@"; do case $a in --test) BUILD_ARGS+=(--test) ;; --no-smoke) BUILD_ARGS+=(--no-smoke); SUFFIX="-NOSMOKE" ;; *) echo "unknown option $a" >&2; exit 2 ;; esac; done
@@ -23,7 +24,7 @@ PKG="$OUT/$NAME-$VERSION$SUFFIX.pkg"
 [ ! -e "$PKG" ] || say "replacing the existing $PKG (same version, rebuilt)"
 
 say "CPU Savior $VERSION: building the app, then the package, into $OUT"
-CPU_GUARD_BUILD="$OUT" "$HERE/build-app.sh" ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"} >>"$LOG" 2>&1 || die "build-app.sh failed"
+CPU_GUARD_BUILD="$OUT" "$HERE/make-app.sh" ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"} >>"$LOG" 2>&1 || die "make-app.sh failed"
 APP="$OUT/app/$NAME.app"
 [ -d "$APP" ] || die "no app at $APP"
 [ "$(defaults read "$APP/Contents/Info" CFBundleShortVersionString)" = "$VERSION" ] || die "the app's version is not $VERSION"
@@ -66,8 +67,9 @@ say "component plist: $(grep -c '<key>BundleIsRelocatable</key>' "$WORK/componen
 
 rm -f "$PKG"
 NEW="$WORK/$NAME-$VERSION$SUFFIX.pkg"
-pkgbuild --root "$ROOT" --component-plist "$WORK/components.plist" --identifier "$ID" --version "$VERSION" \
-  --install-location / --ownership recommended --sign "$PKG_IDENTITY" --timestamp "$NEW" >>"$LOG" 2>&1 || die "pkgbuild failed (if a keychain prompt is the reason, J unlocks the keychain; never work around it)"
+timed "$SIGN_TIMEOUT" pkgbuild --root "$ROOT" --component-plist "$WORK/components.plist" --identifier "$ID" --version "$VERSION" \
+  --install-location / --ownership recommended --sign "$PKG_IDENTITY" --timestamp "$NEW" >>"$LOG" 2>&1 \
+  || die "$(blame $? pkgbuild "$SIGN_TIMEOUT" "pkgbuild failed (if a keychain prompt is the reason, J unlocks the keychain; never work around it)")"
 [ -f "$NEW" ] || die "no package at $NEW"
 
 why="$(check_signed_pkg "$NEW")" || die "$why"

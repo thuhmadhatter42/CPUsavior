@@ -36,6 +36,7 @@ SCRIPT_LABEL="release"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib/common.sh
 . "$HERE/lib/common.sh"
+. "$HERE/signing.sh"
 
 SIGN_IDENTITY="${SIGN_IDENTITY:-Developer ID Application: J Shriver (9WTFGV63S2)}"
 TEAM_ID="${TEAM_ID:-9WTFGV63S2}"
@@ -79,6 +80,7 @@ smoke_extra() { return 0; }
 [ -n "$VERSION" ] || { echo "no version: VERSION file missing/empty and --version not given" >&2; exit 2; }
 grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' <<<"$VERSION" || { echo "bad version '$VERSION' (want N.N.N)" >&2; exit 2; }
 [ -n "$OUT_DIR" ] || OUT_DIR="$REPO_ROOT/dist"
+[ "$CHECK_ONLY" -eq 1 ] || refuse_held "$OUT_DIR/release-$VERSION.log"
 
 house_gate() {
   local app="$1" res="$1/Contents/Resources" plist="$1/Contents/Info.plist" bad=0 f alt found ver
@@ -149,7 +151,8 @@ if ! security find-identity -v -p codesigning | grep -qF "$SIGN_IDENTITY"; then
   die "signing identity not in keychain: '$SIGN_IDENTITY'. Check: security find-identity -v -p codesigning"
 fi
 if [ "$NOTARIZE" -eq 1 ]; then
-  capture xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" || die "notary profile '$NOTARY_PROFILE' not usable (see output above). Re-store: xcrun notarytool store-credentials $NOTARY_PROFILE"
+  capture timed "$SIGN_TIMEOUT" xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" \
+    || die "$(blame $? "notarytool history" "$SIGN_TIMEOUT" "notary profile '$NOTARY_PROFILE' not usable (see output above). Re-store: xcrun notarytool store-credentials $NOTARY_PROFILE")"
 fi
 
 rm -rf "$BUILD"; mkdir -p "$BUILD/stage"
@@ -188,8 +191,8 @@ if [ -d "$HELPERS" ] && [ -n "$(ls -A "$HELPERS")" ]; then
     ent="$(helper_entitlements "$n")" || die "no entitlements for helper '$n' (define helper_entitlements in release.conf)"
     case "$ent" in /*) ;; *) ent="$REPO_ROOT/$ent" ;; esac
     [ -f "$ent" ] || die "entitlements file for helper $n not found: $ent"
-    run codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
-        --identifier "$BUNDLE_ID_PREFIX.helper.$n" --entitlements "$ent" "$f" || die "codesign failed for helper $n"
+    run timed "$SIGN_TIMEOUT" codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
+        --identifier "$BUNDLE_ID_PREFIX.helper.$n" --entitlements "$ent" "$f" || die "$(blame $? codesign "$SIGN_TIMEOUT" "codesign failed for helper $n")"
   done
 else
   log "2. no Contents/Helpers: nothing to sign there"
@@ -197,16 +200,16 @@ fi
 
 step "3. sign nested code (frameworks/XPC/plugins/dylibs) and the app"
 for f in "$APP"/Contents/Frameworks/Sparkle.framework/Versions/*/Autoupdate; do
-  [ -f "$f" ] && [ ! -L "$f" ] && { run codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$f" || die "codesign failed: $f"; }
+  [ -f "$f" ] && [ ! -L "$f" ] && { run timed "$SIGN_TIMEOUT" codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$f" || die "$(blame $? codesign "$SIGN_TIMEOUT" "codesign failed: $f")"; }
 done
 find "$APP/Contents" \( -name '*.framework' -o -name '*.xpc' -o -name '*.appex' -o -name '*.app' -o -name '*.dylib' -o -name '*.bundle' \) \
      -not -path "$HELPERS/*" -print 2>/dev/null \
   | awk '{ n=gsub("/","/"); print n "\t" $0 }' | sort -rn | cut -f2- \
   | while IFS= read -r nested; do
-      run codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$nested" || die "codesign failed: $nested"
+      run timed "$SIGN_TIMEOUT" codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$nested" || die "$(blame $? codesign "$SIGN_TIMEOUT" "codesign failed: $nested")"
     done
-run codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --entitlements "$ENTITLEMENTS" "$APP" \
-    || die "codesign failed for app"
+run timed "$SIGN_TIMEOUT" codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --entitlements "$ENTITLEMENTS" "$APP" \
+    || die "$(blame $? codesign "$SIGN_TIMEOUT" "codesign failed for app")"
 run codesign --verify --deep --strict --verbose=2 "$APP" || die "app does not verify after signing"
 
 notarize() {
@@ -214,7 +217,7 @@ notarize() {
   [ "$NOTARIZE" -eq 1 ] || { warn "skipping notarization of $label (--no-notarize)"; return 0; }
   step "notarize $label ($(du -h "$file" | cut -f1))"
   set +e
-  out="$(xcrun notarytool submit "$file" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json 2>&1)"
+  out="$(timed $((NOTARY_TIMEOUT + NET_TIMEOUT)) xcrun notarytool submit "$file" --keychain-profile "$NOTARY_PROFILE" --wait --timeout "${NOTARY_TIMEOUT}s" --output-format json 2>&1)"
   local rc=$?
   set -e
   printf '%s\n' "$out" >> "$LOG_FILE"
@@ -225,9 +228,10 @@ notarize() {
     printf '%s\n' "$out" >&2
     if [ -n "$id" ]; then
       warn "fetching notarytool log for $id"
-      xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" 2>&1 | tee -a "$LOG_FILE" >&2 || true
+      timed "$NET_TIMEOUT" xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" 2>&1 | tee -a "$LOG_FILE" >&2 \
+        || warn "$(blame $? "notarytool log" "$NET_TIMEOUT" "could not fetch the notary log of $id")"
     fi
-    die "notarization of $label FAILED (status=${status:-unknown}); log above"
+    die "$(blame "$rc" "notarytool submit" $((NOTARY_TIMEOUT + NET_TIMEOUT)) "notarization of $label FAILED (status=${status:-unknown}); log above")"
   fi
   log "$label: notarization Accepted"
 }
@@ -285,7 +289,7 @@ fi
 log "DMG built ($([ "$MADE_FANCY" -eq 1 ] && echo create-dmg || echo plain-hdiutil)): $(du -h "$DMG_OUT" | cut -f1)"
 
 step "6. sign + notarize + staple DMG"
-run codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_OUT" || die "codesign of DMG failed"
+run timed "$SIGN_TIMEOUT" codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_OUT" || die "$(blame $? codesign "$SIGN_TIMEOUT" "codesign of DMG failed")"
 notarize "$DMG_OUT" "$DMG_NAME"
 staple "$DMG_OUT" "$DMG_NAME"
 

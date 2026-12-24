@@ -125,6 +125,13 @@ class Fixtures(DoorCase):
                     "cd build && ls", "go version", "yarn install", "npm run lint", "./scripts/deploy.sh", "xcrun --find clang"):
             self.passes(cmd)
 
+    def test_the_app_scripts_that_refuse_a_slot_are_not_gated(self):
+        for name in ("make-app.sh", "make-pkg.sh", "scripts/release.sh", "scripts/notarize.sh", "scripts/publish.sh"):
+            self.assertTrue(os.path.exists(os.path.join(ROOT, "app", name)), name)
+            self.passes("app/" + name)
+            self.passes("bash app/%s 1.2.3" % name)
+        self.gated("app/build-app.sh")
+
     def test_browser_jobs_are_gated_without_j_edits(self):
         rs = "~/.claude/skills/real-search/scripts"
         incident = "timeout 100 python3 %s/render.py https://example.com/page" % rs

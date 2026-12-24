@@ -398,13 +398,11 @@ class RealUse(unittest.TestCase):
 class Cleanup(GuardCase):
     def setUp(self):
         GuardCase.setUp(self)
-        os.environ["CPU_GUARD_HOME"] = self.home
+        env = mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home})
+        env.start()
+        self.addCleanup(env.stop)
         cg.log.reset_logs()
-
-    def tearDown(self):
-        cg.log.reset_logs()
-        os.environ.pop("CPU_GUARD_HOME", None)
-        GuardCase.tearDown(self)
+        self.addCleanup(cg.log.reset_logs)
 
     def dead_pid(self):
         p = self.spawn(["true"])
