@@ -319,18 +319,21 @@ class Normal(Machine):
     def test_ps_failures_and_the_fake_read_as_unknown(self):
         with mock.patch.dict(os.environ, {}):
             os.environ.pop("CPU_GUARD_FAKE_DISK_WAIT", None)
-            with mock.patch.object(cg.proctable, "read_states", return_value=["U", "U+", "Ss", "R"]):
-                self.assertEqual(cg.disk.waiting(), 2)
-            for boom in (subprocess.TimeoutExpired("ps", 2), OSError("no ps")):
-                with mock.patch.object(cg.proctable, "read_states", side_effect=boom):
-                    self.assertIsNone(cg.admission.read_disk())
+            rows = [{"state": x} for x in ("U", "U+", "Ss", "R")]
+            with mock.patch.object(cg.proctable, "read_table", return_value=rows):
+                self.assertEqual(cg.admission.read_processes(), (2, rows))
+            for boom in (cg.errors.GuardError("ps did not answer"), OSError("no ps")):
+                with mock.patch.object(cg.proctable, "read_table", side_effect=boom):
+                    self.assertEqual(cg.admission.read_processes(), (None, None))
             os.environ["CPU_GUARD_FAKE_DISK_WAIT"] = "many"
-            self.assertIsNone(cg.admission.read_disk())
+            self.assertIsNone(cg.admission.read_processes()[0])
             os.environ["CPU_GUARD_FAKE_DISK_WAIT"] = "7"
-            self.assertEqual(cg.disk.waiting(), 7)
+            self.assertEqual(cg.disk.waiting(None), 7)
 
     def test_the_real_ps_answers(self):
-        self.assertTrue(cg.proctable.read_states())
+        self.assertIn(os.getpid(), [r["pid"] for r in cg.proctable.read_table()])
+        with mock.patch.object(cg.proctable.subprocess, "run", side_effect=subprocess.TimeoutExpired("ps", 2)):
+            self.assertRaises(cg.errors.GuardError, cg.proctable.read_table)
 
     def test_state_files_old_new_and_corrupt(self):
         base = {"running": [], "queue": []}

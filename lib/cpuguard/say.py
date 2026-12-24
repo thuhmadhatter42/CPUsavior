@@ -57,8 +57,11 @@ def idle_text(secs):
     return "idle for %s, may be waiting for a person" % ("%dm" % minutes if minutes < 60 else fmt_dur(secs))
 
 
-def outside_text(cores):
-    return "%.1f cores busy outside the line" % cores
+def outside_text(cores, users=()):
+    text = "%.1f cores busy outside the line" % cores
+    if users:
+        text += ": " + ", ".join("%s %.1f" % (u["name"], u["cores"]) for u in users)
+    return text
 
 
 def line_news(shown, place, stays, now):
@@ -88,7 +91,7 @@ def place_text(place, lead):
     holds, behind = place["holds"], place["wait"]["behind"]
     if holds["why"] == "cores":
         if holds["outside"] is not None:
-            text += "; %s" % outside_text(holds["outside"])
+            text += "; %s" % outside_text(holds["outside"], place.get("users", ()))
     elif holds["why"] == "disk job":
         text += "; %s" % holds["reason"]
     elif holds["why"] != "ready":

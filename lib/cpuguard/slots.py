@@ -119,12 +119,12 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                         stamp = now_stamp
                     proof = claim.waiting(ticket)
                 seen = now_stamp
-            reading, level, avail, waiting = admission.read_machine(config)
+            reading, level, avail, waiting, table = admission.read_machine(config)
             rows = history.load()
             mine_peers, offload_note = offload.candidates(config, assessment, time.time() - t0)
             if mine_peers:
                 mine_peers = offload.confirm(config, store.load_state(heal=False), ticket, assessment, mine_peers,
-                                             {"cpu": reading, "level": level, "now": time.time(), "avail_gb": avail, "disk_waiting": waiting, "history": rows})
+                                             {"cpu": reading, "level": level, "now": time.time(), "avail_gb": avail, "disk_waiting": waiting, "table": table, "history": rows})
             try:
                 with store.locked():
                     config = store.load_config()
@@ -137,7 +137,7 @@ def acquire(lane, who, label, holder, asked=None, resume=None, mem_asked=None, k
                         raise errors.GuardError("ticket %s vanished from the line" % ticket)
                     now = time.time()
                     usage.measure(state, now)
-                    decision = admission.decide(config, state, {"cpu": reading, "level": level, "now": now, "tick": poll, "avail_gb": avail, "disk_waiting": waiting, "history": rows}, ticket)
+                    decision = admission.decide(config, state, {"cpu": reading, "level": level, "now": now, "tick": poll, "avail_gb": avail, "disk_waiting": waiting, "table": table, "history": rows}, ticket)
                     view = decision.view
                     admission.keep_readings(state, view, now)
                     for note in admission.settle(state, decision, now):

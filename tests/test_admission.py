@@ -152,6 +152,38 @@ class Admission(unittest.TestCase):
         self.assertTrue(cg.say.place_text(p, "you're").endswith("0.5 free now; 6.0 cores busy outside the line"))
         self.assertEqual(cg.admission.wait_reasons(c, st, 8, free=0.5, outside=0.4)["a"]["reason"], "0.5 free, needs 2 to start (4 cores)")
 
+    def test_the_biggest_users_outside_the_line_are_named(self):
+        c = cfg(pool=8, A={"cores": 4})
+        st = state(running=[run("r", "A", 4)], queue=[job("a", "A", 1)])
+        pid = st["running"][0]["pids"][0]
+
+        def row(p, ppid, cpu, name):
+            return {"state": "R", "pid": p, "ppid": ppid, "cpu": cpu, "name": name}
+
+        rows = [row(pid, 1, 100.0, "make"), row(900001, pid, 400.0, "clang"), row(900002, 1, 210.0, "WindowServer"),
+                row(900003, 1, 100.0, "Xcode"), row(900004, 1, 80.0, "Xcode"), row(900005, 1, 120.0, "python3"),
+                row(900006, 1, 50.0, "mds"), row(os.getpid(), 1, 900.0, "guard"), row(900007, os.getpid(), 900.0, "ps")]
+        users = cg.admission.outside_users(st, rows)
+        self.assertEqual(users, [{"name": "WindowServer", "cores": 2.1}, {"name": "Xcode", "cores": 1.8}, {"name": "python3", "cores": 1.2}])
+        self.assertEqual(cg.admission.outside_users(st, None), [])
+        said = "6.0 cores busy outside the line: WindowServer 2.1, Xcode 1.8, python3 1.2"
+        w = cg.admission.wait_reasons(c, st, 8, free=0.5, outside=6.0, users=users)["a"]
+        self.assertEqual(w["reason"], "0.5 free, needs 2 to start (4 cores); " + said)
+        p = cg.admission.line_place(c, st, st["queue"][0], 8, free=0.5, outside=6.0, users=users)
+        self.assertTrue(cg.say.place_text(p, "you're").endswith(said))
+        first = cg.say.line_news(None, p, None, 0.0)
+        other = cg.admission.line_place(c, st, st["queue"][0], 8, free=0.5, outside=6.0, users=users[1:])
+        self.assertIsNone(cg.say.line_news(first, other, None, 60.0))
+
+    def test_only_the_program_name_is_taken_for_a_versioned_binary(self):
+        row = {"pid": 5, "name": "2.1.3"}
+        with mock.patch.object(cg.proctable, "exe_path", return_value="/u/.local/share/claude/versions/2.1.3"):
+            self.assertEqual(cg.proctable.program_name(row), "claude")
+        with mock.patch.object(cg.proctable, "exe_path", return_value="/u/private client/2.1.3"):
+            self.assertEqual(cg.proctable.program_name(row), "2.1.3")
+        self.assertEqual(cg.proctable.parse_table("Ss 12 1 3.5 Google Chrome Helper\njunk\n"),
+                         [{"state": "Ss", "pid": 12, "ppid": 1, "cpu": 3.5, "name": "Google Chrome Helper"}])
+
     def test_the_line_prints_a_new_place_at_once_and_a_new_reason_every_30_s_at_most(self):
         def place(why, outside=None, position=2):
             return {"position": position, "ahead": [], "holds": {"why": why, "outside": outside}}

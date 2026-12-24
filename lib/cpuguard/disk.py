@@ -1,8 +1,7 @@
 import os
 import statistics
-import subprocess
 
-from cpuguard import errors, knobs, log, proctable
+from cpuguard import errors, knobs, log
 
 
 STEP_S = 1.5
@@ -21,7 +20,7 @@ LIMIT_PER_CPU = 1.5
 LET_GO_SHARE = 0.8
 
 
-def waiting():
+def waiting(rows):
     fake = os.environ.get("CPU_GUARD_FAKE_DISK_WAIT")
     if fake is not None:
         if fake.startswith("@"):
@@ -30,11 +29,7 @@ def waiting():
         if not fake.isdigit():
             raise errors.GuardError("CPU_GUARD_FAKE_DISK_WAIT read %r, not a count" % fake)
         return int(fake)
-    try:
-        states = proctable.read_states()
-    except subprocess.TimeoutExpired as e:
-        raise errors.GuardError("ps did not answer within %gs" % e.timeout)
-    return sum(1 for s in states if s.startswith("U"))
+    return None if rows is None else sum(1 for r in rows if r["state"].startswith("U"))
 
 
 def blank():

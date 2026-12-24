@@ -315,11 +315,55 @@ def ps_times(pids):
     return times
 
 
-def read_states():
-    out = subprocess.run([PS, "-axo", "state="], capture_output=True, text=True, timeout=2)
-    if out.returncode != 0 or not out.stdout.strip():
+def read_table():
+    fake = os.environ.get("CPU_GUARD_FAKE_TABLE")
+    if fake:
+        with open(fake) as f:
+            return parse_table(f.read())
+    try:
+        out = subprocess.run([PS, "-axco", "state=,pid=,ppid=,pcpu=,comm="], capture_output=True, text=True, errors="replace", timeout=2)
+    except subprocess.TimeoutExpired as e:
+        raise errors.GuardError("ps did not answer within %gs" % e.timeout)
+    rows = parse_table(out.stdout)
+    if out.returncode != 0 or not rows:
         raise errors.GuardError("ps failed: %s" % out.stderr.strip()[:200])
-    return out.stdout.split()
+    return rows
+
+
+def parse_table(text):
+    rows = []
+    for line in text.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) == 5 and parts[1].isdigit() and parts[2].isdigit():
+            rows.append({"state": parts[0], "pid": int(parts[1]), "ppid": int(parts[2]), "cpu": float(parts[3].replace(",", ".")), "name": parts[4].strip()})
+    return rows
+
+
+NAME_CAP = 40
+
+
+def program_name(row):
+    name = row["name"]
+    if _VERSIONISH.match(name):
+        try:
+            path = exe_path(row["pid"]) or ""
+        except errors.GuardError as e:
+            log.failing("program-name", "the program name of pid %d stays %s: %s" % (row["pid"], name, e))
+            path = ""
+        if "/claude/versions/" in path:
+            name = "claude"
+    return "".join(c for c in name if c.isprintable())[:NAME_CAP] or "?"
+
+
+def biggest_users(rows, roots, top=3, least=0.1):
+    held = held_tree(rows, [{"pids": roots}])
+    used = {}
+    for r in rows:
+        if r["pid"] not in held and r["cpu"] > 0:
+            name = program_name(r)
+            used[name] = used.get(name, 0.0) + r["cpu"] / 100.0
+    ranked = sorted(used.items(), key=lambda x: (-x[1], x[0]))
+    return [{"name": n, "cores": round(c, 1)} for n, c in ranked[:top] if c >= least]
 
 
 def parse_lsof(text):

@@ -8,7 +8,7 @@ from cpuguard import admission, cap, cleanup, disk, history, home, knobs, lanes,
 def inputs():
     cpu = machine.cpu_reading()
     memory = machine.memory_reading()
-    waiting = admission.read_disk()
+    waiting, table = admission.read_processes()
     with store.locked():
         config = store.load_config()
         state = store.load_state()
@@ -16,7 +16,7 @@ def inputs():
         now = time.time()
         rows = history.load()
         usage.measure(state, now)
-        v = admission.view(config, state, {"cpu": cpu, "level": memory["level"], "avail_gb": machine.mem_avail_gb(), "disk_waiting": waiting, "history": rows}, now)
+        v = admission.view(config, state, {"cpu": cpu, "level": memory["level"], "avail_gb": machine.mem_avail_gb(), "disk_waiting": waiting, "table": table, "history": rows}, now)
         idle = v.idle
         admission.keep_readings(state, v, now)
         store.atomic_write(home.path_of("state.json"), state)
@@ -116,7 +116,7 @@ def pool_part(ctx):
             "memory_limit": knobs.memory_gate_mode(config), "start_fraction": knobs.start_fraction(config),
             "default_cores": lanes.LANE_DEFAULTS["cores"], "cores_in_use": sum(r["cores"] for r in running),
             "cores_counted": round(ctx["view"].booked, 1),
-            "cores_busy": round(admission.busy_cores(idle), 1), "cores_free": round(free, 1), "cpu_idle_smoothed": round(idle, 1),
+            "cores_busy": round(admission.busy_cores(idle), 1), "outside_line": {"cores": round(ctx["view"].outside, 1), "top": ctx["view"].users}, "cores_free": round(free, 1), "cpu_idle_smoothed": round(idle, 1),
             "ceiling": admission.ceiling(config, pool), "ceiling_factor": knobs.ceiling_factor(config),
             "cores_starting": sum(r["cores"] for r in running if r["starting"]), "ramp_s": admission.RAMP_S}
 
@@ -205,7 +205,7 @@ def snapshot():
     config, state = ctx["config"], ctx["state"]
     ctx["running"] = [dict((k, v) for f in RUNNING_FIELDS for k, v in f(ctx, r).items()) for r in sorted(state["running"], key=lambda r: r["seq"])]
     v = ctx["view"]
-    ctx["why"] = admission.wait_reasons(config, state, ctx["pool"], v.busy, v.level, v.cores_free, v.mem, v.outside)
+    ctx["why"] = admission.wait_reasons(config, state, ctx["pool"], v.busy, v.level, v.cores_free, v.mem, v.outside, v.users)
     refine_reasons(ctx)
     ctx["mem_needs"] = admission.mem_needs(config, state, ctx["pool"], v.mem)
     order = admission.service_order(config, state["queue"])

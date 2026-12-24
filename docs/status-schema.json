@@ -154,6 +154,42 @@
       "minimum": 0,
       "description": "Cores the whole Mac is using now: logical_cpus minus the idle cores of cpu_idle_smoothed. Added 0.1.9."
     },
+    "outside_line": {
+      "type": "object",
+      "required": [
+        "cores",
+        "top"
+      ],
+      "properties": {
+        "cores": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Cores busy that the running jobs do not account for."
+        },
+        "top": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "cores"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "cores": {
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          },
+          "description": "The biggest CPU users that belong to no running job, grouped by program name (never arguments or paths), from ps %cpu, which is a decaying average, so they need not add up to cores. Empty when nothing uses 0.1 of a core or the process table could not be read."
+        }
+      },
+      "description": "Who uses the Mac outside the line. Added 0.1.19."
+    },
     "cores_free": {
       "type": "number",
       "description": "What admission sees: idle cores (cpu_idle_smoothed) minus reserve minus cores_starting. The head of the line goes in when its cores fit in this (and under the ceiling). May be below 0. Added 0.1.9."

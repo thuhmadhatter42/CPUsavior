@@ -1,8 +1,9 @@
 import collections
 import math
+import os
 import time
 
-from cpuguard import disk, errors, history, knobs, lanes, log, machine, say, store, sweep, usage
+from cpuguard import disk, errors, history, knobs, lanes, log, machine, proctable, say, store, sweep, usage
 
 
 RAMP_S = 30
@@ -34,19 +35,19 @@ def read_or_unknown(name, read, unknown):
 def read_machine(config):
     return (read_or_unknown("cpu", machine.cpu_reading, UNKNOWN_CPU),
             read_or_unknown("memory level", lambda: knobs.gate_memory(config), None),
-            read_or_unknown("available memory", machine.mem_avail_gb, None),
-            read_disk())
+            read_or_unknown("available memory", machine.mem_avail_gb, None)) + read_processes()
 
 
-def read_disk():
-    return read_or_unknown("disk wait", disk.waiting, None)
+def read_processes():
+    rows = read_or_unknown("process table", proctable.read_table, None)
+    return read_or_unknown("disk wait", lambda: disk.waiting(rows), None), rows
 
 
 def marks(entry):
     return dict((m, True) for m in MARKS if entry.get(m))
 
 
-class View(collections.namedtuple("View", "pool booked ceiling cores_free idle running busy level mem_free_gb mem_avail_gb mem_reserve_gb mem_total_gb learned outside")):
+class View(collections.namedtuple("View", "pool booked ceiling cores_free idle running busy level mem_free_gb mem_avail_gb mem_reserve_gb mem_total_gb learned outside users")):
     def mem_with(self, free):
         if free is None:
             return None
@@ -133,7 +134,7 @@ def view(config, state, readings, now):
         learned = history.learned_mem(readings.get("history", []))
     return View(pool=pool, booked=booked(state), ceiling=ceiling(config, pool), cores_free=free_cores(config, state, idle, now), idle=idle,
                 running=len(local_running(state)), busy=machine.cpu_busy(readings["cpu"]), level=readings["level"], mem_free_gb=free,
-                mem_avail_gb=avail_now, mem_reserve_gb=reserve, mem_total_gb=total, learned=learned, outside=outside_cores(state, idle))
+                mem_avail_gb=avail_now, mem_reserve_gb=reserve, mem_total_gb=total, learned=learned, outside=outside_cores(state, idle), users=outside_users(state, readings.get("table")))
 
 
 def keep_readings(state, v, now):
@@ -145,6 +146,12 @@ def keep_readings(state, v, now):
 
 def outside_cores(state, idle):
     return max(0.0, busy_cores(idle) - sum(r.get("cores_now", r["cores"]) for r in local_running(state)))
+
+
+def outside_users(state, rows):
+    if rows is None:
+        return []
+    return proctable.biggest_users(rows, [os.getpid()] + [p for r in state["running"] for p in r["pids"]])
 
 
 def mem_need(config, entry, cores, mem):
@@ -190,7 +197,7 @@ def decide(config, state, readings, ticket):
             change["notes"].append("backfill holds the head %s lane=%s: no more backfill until it is in" % (head["ticket"], head["lane"]))
     go = pick is not None and pick.entry["ticket"] == ticket and not paced(state, now, readings["tick"])
     how = None if not go else ("backfill" if pick.rule else "head")
-    place = line_place(config, state, mine, v.pool, v.busy, v.level, v.cores_free, v.mem, v.outside)
+    place = line_place(config, state, mine, v.pool, v.busy, v.level, v.cores_free, v.mem, v.outside, v.users)
     delayed = (now - delay["since"]) if go and delay and delay["head"] == ticket else 0.0
     return Decision(admit=ticket if go else None, how=how, head=head, head_why=head_why, places={ticket: place}, view=v,
                     rule=pick.rule if go else None, est_end=pick.est_end if go else None, delayed_s=delayed, change=change)
@@ -343,11 +350,11 @@ def preview(lane, kind=None):
     state = store.load_state(heal=False)
     sweep.reap(state, quiet=True)
     now = time.time()
-    cpu, level, avail, waiting = read_machine(config)
-    readings = {"cpu": cpu, "level": level, "now": now, "tick": 0.0, "avail_gb": avail, "disk_waiting": waiting, "history": history.load()}
+    cpu, level, avail, waiting, table = read_machine(config)
+    readings = {"cpu": cpu, "level": level, "now": now, "tick": 0.0, "avail_gb": avail, "disk_waiting": waiting, "table": table, "history": history.load()}
     v = view(config, state, readings, now)
     probe = {"ticket": "~new", "seq": 10 ** 12, "lane": lane, "kind": kind}
-    place = line_place(config, state, probe, v.pool, v.busy, v.level, v.cores_free, v.mem, v.outside)
+    place = line_place(config, state, probe, v.pool, v.busy, v.level, v.cores_free, v.mem, v.outside, v.users)
     with_probe = dict(state, queue=state["queue"] + [probe])
     head, head_why, _ = line_head(config, with_probe, v.pool, v.busy, v.level, v.cores_free, v.mem)
     beside = False
@@ -457,7 +464,7 @@ def line_head(config, state, pool, busy=None, level=None, free=None, mem=None):
     return None, None, None
 
 
-def wait_reasons(config, state, pool, busy=None, level=None, free=None, mem=None, outside=None):
+def wait_reasons(config, state, pool, busy=None, level=None, free=None, mem=None, outside=None, users=()):
     head, head_why, head_pos = line_head(config, state, pool, busy, level, free, mem)
     out = {}
     for e in service_order(config, state["queue"]):
@@ -471,7 +478,7 @@ def wait_reasons(config, state, pool, busy=None, level=None, free=None, mem=None
                                  state.get("disk"), e, disk_blocker(state, e))
             if own == "cores" and outside is not None and outside >= max(1.0, cores * knobs.start_fraction(config) - free):
                 from_outside = outside
-                text += "; %s" % say.outside_text(outside)
+                text += "; %s" % say.outside_text(outside, users)
         else:
             behind = head["ticket"]
             text = "behind %s (%s, #%d)" % (head["lane"], behind, head_pos)
@@ -485,15 +492,15 @@ def mem_needs(config, state, pool, mem):
     return dict((e["ticket"], round(mem_need(config, e, need(config, e, pool), mem)[0], 2)) for e in state["queue"])
 
 
-def line_place(config, state, entry, pool, busy=None, level=None, free=None, mem=None, outside=None):
+def line_place(config, state, entry, pool, busy=None, level=None, free=None, mem=None, outside=None, users=()):
     queue = [q for q in state["queue"] if q["ticket"] != entry["ticket"]] + [entry]
     order = [e for e in service_order(config, queue) if e is entry or not turned_away(config, state, e)]
     ahead = order[:[i for i, e in enumerate(order) if e is entry][0]]
-    reasons = wait_reasons(config, dict(state, queue=queue), pool, busy, level, free, mem, outside)
+    reasons = wait_reasons(config, dict(state, queue=queue), pool, busy, level, free, mem, outside, users)
     wait = reasons[entry["ticket"]]
     holds = reasons[wait["behind"]] if wait["behind"] else wait
     gb = None if mem is None else mem_need(config, entry, wait["needs"], mem)[0]
-    return {"position": len(ahead) + 1, "ahead": ahead, "needs": wait["needs"], "free": free, "wait": wait, "holds": holds, "mem_needs": gb}
+    return {"position": len(ahead) + 1, "ahead": ahead, "needs": wait["needs"], "free": free, "wait": wait, "holds": holds, "mem_needs": gb, "users": users}
 
 
 def peer_blocked_by(peer, cores):
