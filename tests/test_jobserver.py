@@ -389,6 +389,59 @@ class TheTableOfGrants(unittest.TestCase):
         self.assertRaises(RecursionError, rewrite, ["sh", "-c", "$(" * 1000 + "make" + ")" * 1000], 3)
 
 
+class TheFitStepNeverStopsTheJob(unittest.TestCase):
+    argv = ["make", "-j9", "all"]
+
+    def setUp(self):
+        self.home = helpers.tempfile.mkdtemp(prefix="home-", dir=helpers.TMPROOT)
+        self.addCleanup(helpers.shutil.rmtree, self.home, True)
+        for patch in (mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home}), mock.patch.object(cg.rules, "_DOOR", [])):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def fit(self):
+        return cg.cmd_run.fit_argv(self.argv, dict(os.environ, CPU_GUARD_JOBS="2"))
+
+    def logged(self):
+        with open(os.path.join(self.home, "logs", "cpu-guard.log")) as f:
+            return f.read().count("could not be capped")
+
+    def door_file(self, text):
+        path = os.path.join(self.home, "door.py")
+        if text is not None:
+            with open(path, "w") as f:
+                f.write(text)
+        patch = mock.patch.object(cg.rules, "door_path", lambda: path)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def runs_as_given(self, text, error):
+        self.door_file(text)
+        self.assertEqual(self.fit(), self.argv)
+        self.assertEqual(self.logged(), 1)
+        with open(os.path.join(self.home, "logs", "cpu-guard.log")) as f:
+            self.assertIn(error, f.read())
+
+    def test_a_door_from_before_fit_argv(self):
+        self.runs_as_given("X = 1\n", "AttributeError")
+
+    def test_a_door_that_takes_other_arguments(self):
+        self.runs_as_given("def fit_argv(argv):\n    return argv\n", "TypeError")
+
+    def test_a_missing_door(self):
+        self.runs_as_given(None, "GuardError")
+
+    def test_a_door_that_does_not_compile(self):
+        self.runs_as_given("def (:\n", "SyntaxError")
+
+    def test_an_interrupt_is_not_swallowed(self):
+        for stop in (KeyboardInterrupt(), cg.errors.Interrupted(15)):
+            door = mock.Mock()
+            door.fit_argv.side_effect = stop
+            with mock.patch.object(cg.rules, "load_door", lambda: door):
+                self.assertRaises(type(stop), self.fit)
+
+
 FAKE_TOOL = '#!/bin/sh\nif [ "$1" = --version ]; then echo "${FAKE_NINJA_VERSION:-1.12.1}"; exit 0; fi\necho "args=[$*] J=[$CPU_GUARD_JOBS] CARGO=[$CARGO_BUILD_JOBS] CMAKE=[$CMAKE_BUILD_PARALLEL_LEVEL] FIFO=[${CPU_GUARD_JOBSERVER:+yes}]"\n'
 
 
