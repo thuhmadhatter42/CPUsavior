@@ -330,11 +330,14 @@ def read_table():
     return rows
 
 
+UCOMM_MAX = 16
+
+
 def parse_table(text):
     rows = []
-    for line in text.splitlines():
+    for line in text.split("\n"):
         parts = line.split(None, 4)
-        if len(parts) == 5 and parts[1].isdigit() and parts[2].isdigit():
+        if len(parts) == 5 and parts[1].isdigit() and parts[2].isdigit() and len(line) - len(parts[4]) > UCOMM_MAX:
             rows.append({"state": parts[0], "pid": int(parts[1]), "ppid": int(parts[2]), "cpu": float(parts[3].replace(",", ".")), "name": parts[4].strip()})
     return rows
 

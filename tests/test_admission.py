@@ -204,8 +204,13 @@ class Admission(unittest.TestCase):
             self.assertEqual(cg.proctable.program_name(row), "claude")
         with mock.patch.object(cg.proctable, "exe_path", return_value="/u/private client/2.1.3"):
             self.assertEqual(cg.proctable.program_name(row), "2.1.3")
-        self.assertEqual(cg.proctable.parse_table("Ss 12 1 3.5 Google Chrome Helper\njunk\n"),
+        self.assertEqual(cg.proctable.parse_table("Ss      12     1   3.5 Google Chrome Helper\njunk\n"),
                          [{"state": "Ss", "pid": 12, "ppid": 1, "cpu": 3.5, "name": "Google Chrome Helper"}])
+
+    def test_a_line_break_in_a_program_name_makes_no_second_process(self):
+        for name in ("zz\nR 1 1 9 X", "zz\nR 1 1 9.0 abcd", "a\x0bU 1 1 9 X", "\nU  1  1  9  X"):
+            rows = cg.proctable.parse_table("R      725     1   7.9 %s\nR     1050     1   0.0 next\n" % name)
+            self.assertEqual([r["pid"] for r in rows], [725, 1050][name.startswith("\n"):], repr(name))
 
     def test_the_line_prints_a_new_place_at_once_and_a_new_reason_every_30_s_at_most(self):
         def place(why, outside=None, position=2):
