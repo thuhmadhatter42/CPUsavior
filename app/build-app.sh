@@ -96,6 +96,7 @@ grep -a -q -F "Sources/CPUGuard" "$DSYM/Contents/Resources/DWARF/"* || die "$DSY
 strip -S "$APP/Contents/MacOS/$APP_NAME" >>"$LOG" 2>&1 || die "strip -S failed"
 ! grep -a -q -F -e "$REPO/" -e "$SCRATCH/" "$APP/Contents/MacOS/$APP_NAME" || die "the executable still names local paths after strip -S"
 say "debug symbols kept in $DSYM, stripped from the app"
+leave_line 2>>"$LOG" || die "could not give the line slot back: not signing while holding it"
 why="$(sign_app "$APP" 2>>"$LOG")" || die "signing failed: $why (if a keychain prompt or errSecInternalComponent is in $LOG, J unlocks the keychain; never work around it)"
 why="$(check_signed_app "$APP")" || die "$why"
 say "signed with '$SIGN_IDENTITY', hardened runtime, secure timestamp, no entitlements of its own"

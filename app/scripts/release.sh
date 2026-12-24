@@ -36,6 +36,7 @@ SCRIPT_LABEL="release"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib/common.sh
 . "$HERE/lib/common.sh"
+. "$HERE/signing.sh"
 
 SIGN_IDENTITY="${SIGN_IDENTITY:-Developer ID Application: J Shriver (9WTFGV63S2)}"
 TEAM_ID="${TEAM_ID:-9WTFGV63S2}"
@@ -145,11 +146,12 @@ for c in codesign xcrun ditto hdiutil spctl shasum plutil file vtool otool lipo;
 [ -f "$ENTITLEMENTS" ] || die "app entitlements not found: $ENTITLEMENTS"
 plutil -lint "$ENTITLEMENTS" >/dev/null || die "bad plist: $ENTITLEMENTS"
 if grep -q '<!--' "$ENTITLEMENTS"; then die "$ENTITLEMENTS contains an XML comment; AMFI may reject it. Put notes in a README instead."; fi
+leave_line || die "could not give the line slot back: not signing while holding it"
 if ! security find-identity -v -p codesigning | grep -qF "$SIGN_IDENTITY"; then
   die "signing identity not in keychain: '$SIGN_IDENTITY'. Check: security find-identity -v -p codesigning"
 fi
 if [ "$NOTARIZE" -eq 1 ]; then
-  capture xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" || die "notary profile '$NOTARY_PROFILE' not usable (see output above). Re-store: xcrun notarytool store-credentials $NOTARY_PROFILE"
+  capture timed xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" || die "notary profile '$NOTARY_PROFILE' not usable (see output above). Re-store: xcrun notarytool store-credentials $NOTARY_PROFILE"
 fi
 
 rm -rf "$BUILD"; mkdir -p "$BUILD/stage"
@@ -188,7 +190,7 @@ if [ -d "$HELPERS" ] && [ -n "$(ls -A "$HELPERS")" ]; then
     ent="$(helper_entitlements "$n")" || die "no entitlements for helper '$n' (define helper_entitlements in release.conf)"
     case "$ent" in /*) ;; *) ent="$REPO_ROOT/$ent" ;; esac
     [ -f "$ent" ] || die "entitlements file for helper $n not found: $ent"
-    run codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
+    run timed codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
         --identifier "$BUNDLE_ID_PREFIX.helper.$n" --entitlements "$ent" "$f" || die "codesign failed for helper $n"
   done
 else
@@ -197,15 +199,15 @@ fi
 
 step "3. sign nested code (frameworks/XPC/plugins/dylibs) and the app"
 for f in "$APP"/Contents/Frameworks/Sparkle.framework/Versions/*/Autoupdate; do
-  [ -f "$f" ] && [ ! -L "$f" ] && { run codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$f" || die "codesign failed: $f"; }
+  [ -f "$f" ] && [ ! -L "$f" ] && { run timed codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$f" || die "codesign failed: $f"; }
 done
 find "$APP/Contents" \( -name '*.framework' -o -name '*.xpc' -o -name '*.appex' -o -name '*.app' -o -name '*.dylib' -o -name '*.bundle' \) \
      -not -path "$HELPERS/*" -print 2>/dev/null \
   | awk '{ n=gsub("/","/"); print n "\t" $0 }' | sort -rn | cut -f2- \
   | while IFS= read -r nested; do
-      run codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$nested" || die "codesign failed: $nested"
+      run timed codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$nested" || die "codesign failed: $nested"
     done
-run codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --entitlements "$ENTITLEMENTS" "$APP" \
+run timed codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --entitlements "$ENTITLEMENTS" "$APP" \
     || die "codesign failed for app"
 run codesign --verify --deep --strict --verbose=2 "$APP" || die "app does not verify after signing"
 
@@ -285,7 +287,7 @@ fi
 log "DMG built ($([ "$MADE_FANCY" -eq 1 ] && echo create-dmg || echo plain-hdiutil)): $(du -h "$DMG_OUT" | cut -f1)"
 
 step "6. sign + notarize + staple DMG"
-run codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_OUT" || die "codesign of DMG failed"
+run timed codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_OUT" || die "codesign of DMG failed"
 notarize "$DMG_OUT" "$DMG_NAME"
 staple "$DMG_OUT" "$DMG_NAME"
 

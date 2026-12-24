@@ -1,7 +1,35 @@
 # shellcheck shell=bash
 
+SIGN_TIMEOUT="${CPU_GUARD_SIGN_TIMEOUT:-300}"
+
+leave_line() {
+  [ "${CPU_GUARD_HELD:-}" = 1 ] || return 0
+  "$HOME/.claude/scripts/cpu-guard" leave --ticket "${CPU_GUARD_TICKET:?CPU_GUARD_HELD is set without a ticket}" || return 1
+  unset CPU_GUARD_HELD CPU_GUARD_TICKET CPU_GUARD_JOBSERVER CPU_GUARD_JOBS MAKEFLAGS JOBS CMAKE_BUILD_PARALLEL_LEVEL CARGO_BUILD_JOBS
+}
+
+hung() {
+  echo "${1##*/} did not finish in ${SIGN_TIMEOUT}s and was ended: J must answer the keychain window on this Mac, then run this again"
+}
+
+timed() {
+  local rc=0
+  python3 -I -c '
+import subprocess, sys
+try:
+    rc = subprocess.run(sys.argv[2:], timeout=float(sys.argv[1])).returncode
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+sys.exit(rc if rc >= 0 else 128 - rc)' "$SIGN_TIMEOUT" "$@" || rc=$?
+  [ "$rc" -ne 124 ] || hung "$1" >&2
+  return "$rc"
+}
+
 sign_code() {
-  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$@" || { echo "codesign failed: ${!#}"; return 1; }
+  local rc=0
+  timed codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$@" || rc=$?
+  [ "$rc" -ne 124 ] || hung codesign
+  [ "$rc" = 0 ] || { echo "codesign failed: ${!#}"; return 1; }
 }
 
 is_macho() {

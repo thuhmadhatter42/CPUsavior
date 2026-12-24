@@ -296,6 +296,103 @@ class BuildPkgInnerAppTest(Base):
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "out", "CPU Savior-%s.pkg" % VERSION)))
 
 
+HANG = 'echo $$ > "$HOME/hung.pid"; exec /usr/bin/tail -f /dev/null'
+
+HUNG_STUB = "#!/bin/bash\n" + HANG + "\n"
+
+PKGBUILD_RECORDS_SIGNING = r'''#!/bin/bash
+case " $* " in *" --sign "*)
+  echo "pkgbuild-sign held=${CPU_GUARD_HELD:-no} jobs=${CPU_GUARD_JOBS:-no}" >> "$CALL_LOG"
+  [ -z "${STUB_HANG:-}" ] || { @HANG@; } ;;
+esac
+args=()
+while [ $# -gt 0 ]; do
+  case "$1" in --sign) shift 2 ;; --timestamp) shift ;; *) args+=("$1"); shift ;; esac
+done
+exec /usr/bin/pkgbuild "${args[@]}"
+'''.replace("@HANG@", HANG)
+
+LINE_STUB = r'''#!/bin/bash
+echo "cpu-guard $*" >> "$CALL_LOG"
+exit "${STUB_LEAVE_RC:-0}"
+'''
+
+
+class SigningNeverWaitsInTheLineTest(Base):
+    HELD = {"CPU_GUARD_HELD": "1", "CPU_GUARD_TICKET": "t-9", "CPU_GUARD_JOBS": "2"}
+
+    def setUp(self):
+        Base.setUp(self)
+        write(os.path.join(self.tmp, ".claude", "scripts", "cpu-guard"), LINE_STUB)
+
+    def build_pkg(self, **env):
+        repo = os.path.join(self.tmp, "repo")
+        scripts = os.path.join(repo, "app", "scripts")
+        os.makedirs(scripts)
+        shutil.copy(os.path.join(APP_DIR, "build-pkg.sh"), os.path.join(repo, "app"))
+        for n in ("release.conf", "signing.sh", "version.sh"):
+            shutil.copy(os.path.join(SCRIPTS, n), scripts)
+        write(os.path.join(repo, "VERSION"), VERSION + "\n", 0o644)
+        write(os.path.join(repo, "app", "build-app.sh"), FAKE_BUILD_APP)
+        write(os.path.join(scripts, "release.sh"), "#!/bin/bash\nexit 0\n")
+        write(os.path.join(self.bin, "pkgbuild"), PKGBUILD_RECORDS_SIGNING)
+        return subprocess.run(["/bin/bash", os.path.join(repo, "app", "build-pkg.sh")], capture_output=True, text=True,
+                              env=self.env(FAKE_VERSION=VERSION, STUB_SIGNER=PKG_ID, **env), timeout=120)
+
+    def assert_hung_process_is_gone(self):
+        with open(os.path.join(self.tmp, "hung.pid")) as f:
+            pid = int(f.read())
+        self.assertRaises(ProcessLookupError, os.kill, pid, 0)
+
+    def signing_calls(self):
+        return [c for c in self.calls() if c.startswith(("cpu-guard", "pkgbuild-sign"))]
+
+    def test_a_held_slot_is_given_back_before_the_package_is_signed(self):
+        self.build_pkg(**self.HELD)
+        self.assertEqual(self.signing_calls(), ["cpu-guard leave --ticket t-9", "pkgbuild-sign held=no jobs=no"])
+
+    def test_without_a_slot_nothing_is_given_back(self):
+        self.build_pkg()
+        self.assertEqual(self.signing_calls(), ["pkgbuild-sign held=no jobs=no"])
+
+    def test_a_slot_that_cannot_be_given_back_stops_before_signing(self):
+        r = self.build_pkg(STUB_LEAVE_RC="1", **self.HELD)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("could not give the line slot back", r.stderr)
+        self.assertEqual(self.signing_calls(), ["cpu-guard leave --ticket t-9"])
+
+    def test_a_hung_pkgbuild_is_ended_and_says_what_J_must_do(self):
+        r = self.build_pkg(STUB_HANG="1", CPU_GUARD_SIGN_TIMEOUT="1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("pkgbuild did not finish in 1s and was ended: J must answer the keychain window", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "out", "CPU Savior-%s.pkg" % VERSION)))
+        self.assert_hung_process_is_gone()
+
+    def test_a_hung_codesign_is_ended_and_says_what_J_must_do(self):
+        write(os.path.join(self.bin, "codesign"), HUNG_STUB)
+        r = self.fn("sign_app", self.bundle(), CPU_GUARD_SIGN_TIMEOUT="1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("codesign did not finish in 1s and was ended: J must answer the keychain window", r.stdout)
+        self.assert_hung_process_is_gone()
+
+    def test_notarize_gives_the_slot_back_before_asking_the_keychain(self):
+        pkg = os.path.join(self.tmp, "x.pkg")
+        write(pkg, "x", 0o644)
+        write(os.path.join(self.bin, "pkgutil"), "#!/bin/bash\necho '    1. %s'\n" % PKG_ID)
+        r = subprocess.run(["/bin/bash", os.path.join(SCRIPTS, "notarize.sh"), "--pkg", pkg], capture_output=True, text=True,
+                           env=self.env(**self.HELD), timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([c.split()[:2] for c in self.calls()[:2]], [["cpu-guard", "leave"], ["xcrun", "notarytool"]])
+
+    def test_every_script_gives_the_slot_back_before_its_first_signing_step(self):
+        for name, first in (("build-app.sh", 'sign_app "$APP"'), ("scripts/release.sh", "security find-identity -v -p codesigning |"),
+                            ("scripts/publish.sh", 'timed "$SPARKLE_BIN/')):
+            with open(os.path.join(APP_DIR, name)) as f:
+                s = f.read()
+            self.assertIn("leave_line ", s, name)
+            self.assertLess(s.index("leave_line "), s.index(first), name)
+
+
 class BuildAppStampTest(unittest.TestCase):
     def test_stamps_go_in_and_symbols_come_out_before_signing(self):
         with open(os.path.join(APP_DIR, "build-app.sh")) as f:

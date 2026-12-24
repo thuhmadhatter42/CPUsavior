@@ -56,6 +56,7 @@ PKG="${PKG_ARG:-$OUT/$APP_NAME-$V.pkg}"
 WORK="$OUT/publish-$V"
 
 echo "== publishing $APP_NAME $V ($TAG) to $GITHUB_REPO$( [ "$DRY" = 1 ] && echo ', DRY RUN: no GitHub write')"
+leave_line || fail "could not give the line slot back: not asking the keychain while holding it"
 echo "== phase 1: checks (read-only)"
 [[ $V =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "VERSION '$V' is not N.N.N"
 [ -f "$PKG" ] || fail "no package at $PKG: run app/build-pkg.sh"
@@ -119,7 +120,7 @@ case "$NOTES_HTML" in *']]>'*) fail "the $V What's New text contains ']]>'" ;; e
 ok "What's New $V found"
 
 [ -x "$SPARKLE_BIN/sign_update" ] && [ -x "$SPARKLE_BIN/generate_keys" ] || fail "no sign_update / generate_keys in $SPARKLE_BIN (build the app once so SwiftPM fetches Sparkle, or set SPARKLE_BIN)"
-KEYCHAIN_PUB="$("$SPARKLE_BIN/generate_keys" --account "$SPARKLE_ACCOUNT" -p 2>&1)" || fail "could not read the public key of keychain account '$SPARKLE_ACCOUNT': $KEYCHAIN_PUB"
+KEYCHAIN_PUB="$(timed "$SPARKLE_BIN/generate_keys" --account "$SPARKLE_ACCOUNT" -p 2>&1)" || fail "could not read the public key of keychain account '$SPARKLE_ACCOUNT': $KEYCHAIN_PUB"
 [ "$KEYCHAIN_PUB" = "$SPARKLE_PUBLIC_KEY" ] || fail "the keychain account '$SPARKLE_ACCOUNT' holds public key '$KEYCHAIN_PUB', the app embeds '$SPARKLE_PUBLIC_KEY': updates signed now would never validate"
 ok "keychain account '$SPARKLE_ACCOUNT' is the key the app embeds"
 
@@ -146,12 +147,12 @@ else
 fi
 
 echo "== phase 2: appcast.xml"
-SIGN_OUT="$("$SPARKLE_BIN/sign_update" --account "$SPARKLE_ACCOUNT" "$WORK/$ASSET" 2>&1)" || fail "sign_update failed: $SIGN_OUT"
+SIGN_OUT="$(timed "$SPARKLE_BIN/sign_update" --account "$SPARKLE_ACCOUNT" "$WORK/$ASSET" 2>&1)" || fail "sign_update failed: $SIGN_OUT"
 ED_SIG="$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' <<<"$SIGN_OUT")"
 ED_LEN="$(sed -n 's/.*length="\([0-9]*\)".*/\1/p' <<<"$SIGN_OUT")"
 [ -n "$ED_SIG" ] && [ -n "$ED_LEN" ] || fail "sign_update printed no signature/length: $SIGN_OUT"
 [ "$ED_LEN" = "$PKG_SIZE" ] || fail "sign_update's length $ED_LEN is not the file's $PKG_SIZE"
-"$SPARKLE_BIN/sign_update" --verify --account "$SPARKLE_ACCOUNT" "$WORK/$ASSET" "$ED_SIG" >"$WORK/verify.log" 2>&1 || fail "the signature does not verify against $ASSET ($(cat "$WORK/verify.log"))"
+timed "$SPARKLE_BIN/sign_update" --verify --account "$SPARKLE_ACCOUNT" "$WORK/$ASSET" "$ED_SIG" >"$WORK/verify.log" 2>&1 || fail "the signature does not verify against $ASSET ($(cat "$WORK/verify.log"))"
 ok "signed and verified: length $ED_LEN"
 PUB_DATE="$(LC_ALL=C date '+%a, %d %b %Y %H:%M:%S %z')"
 cat > "$WORK/appcast.xml" <<XML

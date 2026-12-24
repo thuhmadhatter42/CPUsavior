@@ -66,8 +66,12 @@ say "component plist: $(grep -c '<key>BundleIsRelocatable</key>' "$WORK/componen
 
 rm -f "$PKG"
 NEW="$WORK/$NAME-$VERSION$SUFFIX.pkg"
-pkgbuild --root "$ROOT" --component-plist "$WORK/components.plist" --identifier "$ID" --version "$VERSION" \
-  --install-location / --ownership recommended --sign "$PKG_IDENTITY" --timestamp "$NEW" >>"$LOG" 2>&1 || die "pkgbuild failed (if a keychain prompt is the reason, J unlocks the keychain; never work around it)"
+leave_line >>"$LOG" 2>&1 || die "could not give the line slot back: not signing while holding it"
+signed=0
+timed pkgbuild --root "$ROOT" --component-plist "$WORK/components.plist" --identifier "$ID" --version "$VERSION" \
+  --install-location / --ownership recommended --sign "$PKG_IDENTITY" --timestamp "$NEW" >>"$LOG" 2>&1 || signed=$?
+[ "$signed" -ne 124 ] || die "$(hung pkgbuild)"
+[ "$signed" = 0 ] || die "pkgbuild failed (if a keychain prompt is the reason, J unlocks the keychain; never work around it)"
 [ -f "$NEW" ] || die "no package at $NEW"
 
 why="$(check_signed_pkg "$NEW")" || die "$why"
