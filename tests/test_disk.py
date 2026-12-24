@@ -216,7 +216,17 @@ class Normal(Machine):
         rec, at = learned()
         rec = feed(rec, 54, at, 30, step=5)
         self.assertTrue(feed(rec, 30, at + 30, 30, step=5)["holding"])
-        self.assertFalse(feed(rec, 22, at + 30, 30, step=5)["holding"])
+        self.assertFalse(feed(rec, 22, at + 30, 80, step=5)["holding"])
+
+    def test_a_swinging_count_does_not_flap(self):
+        rng = random.Random(1)
+        for name, count in (("37/27", lambda t: 37 if int(t / 2) % 2 else 27), ("20 to 50", lambda t: rng.randint(20, 50)), ("around 36", lambda t: max(0, int(rng.gauss(36, 6))))):
+            rec, at = learned()
+            changes, was = 0, False
+            for i in range(43200):
+                rec = cg.disk.judge(rec, count(at + i * 2), at + i * 2, 24)
+                changes, was = changes + (rec["holding"] != was), rec["holding"]
+            self.assertLess(changes, 100, name)
 
     def test_a_mac_quiet_at_night_is_not_held_by_day_after_a_spike(self):
         rec = None
@@ -454,6 +464,7 @@ class CommandLine(GuardCase):
         return holder, self.popen_cli("enter", "--lane", lane, "--holder", str(holder.pid), "--cores", "1", *extra)
 
     def test_a_waiter_is_held_by_the_disk_and_let_in_when_it_clears(self):
+        self.env["CPU_GUARD_DISK_CALM"] = "1"
         self.enter("a")[1].communicate(timeout=30)
         self.write("waiting", "90")
         self.wait_until(lambda: self.status()["disk_holding"])

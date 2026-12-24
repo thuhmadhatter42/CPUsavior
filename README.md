@@ -152,7 +152,7 @@ must not retry.
 - **Disk hold** (0.1.18). Programs stuck waiting on disk use no CPU, so the free-core check cannot see a disk jam. Every poll counts the
   processes whose `ps -axo state=` starts with `U` (`disk.waiting`), smoothed as the median of the last three readings taken at least 1.5 s apart
   (one spike never holds; a job that arrives on the very first high reading still goes). While the count is over the limit no new job starts,
-  head or backfill (`blocked_by: "disk"`); it lets go below 0.8 of the limit, and in any case once the count has not been over the limit for 10 min, so a spike cannot hold a busy day. With nothing of ours running the head still goes.
+  head or backfill (`blocked_by: "disk"`); it lets go after 60 s below 0.8 of the limit (so a swinging count does not flap), and in any case once the count has not been over the limit for 10 min, so a spike cannot hold a busy day. With nothing of ours running the head still goes.
   **Normal** is this Mac's own: one figure per clock hour (25th percentile of its samples, at most one per 5 min, at least 3), the lowest quarter of the
   last 7 days (so three hours in four must be busy before it moves), learned from 6 counted hours on. **Limit** = max(3 x normal, normal + 24, 1.5 x logical CPUs); until learned, 2 x logical CPUs. Samples taken while
   holding or at 0.8 of the limit and up are set aside, so a jam cannot raise its own normal; only a hold 24 h unbroken is a lasting change, and then the set-aside hours

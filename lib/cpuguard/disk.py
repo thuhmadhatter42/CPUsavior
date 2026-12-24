@@ -2,7 +2,7 @@ import os
 import statistics
 import subprocess
 
-from cpuguard import errors, log, proctable
+from cpuguard import errors, knobs, log, proctable
 
 
 STEP_S = 1.5
@@ -38,7 +38,7 @@ def waiting():
 
 
 def blank():
-    return {"at": None, "recent": [], "n": None, "normal": None, "limit": 0.0, "holding": False, "since": None, "from": None, "high": 0.0,
+    return {"at": None, "recent": [], "n": None, "normal": None, "limit": 0.0, "holding": False, "since": None, "from": None, "high": 0.0, "calm": None,
             "shut": False, "told": None, "lasting": False, "sampled": None, "hour": None, "hours": []}
 
 
@@ -75,9 +75,14 @@ def over(rec, cpus, held, now):
     floor = rec["normal"] or 0.0
     smoothed = statistics.median(rec["recent"] + [floor] * (3 - len(rec["recent"])))
     if smoothed > rec["limit"]:
-        rec["high"] = now
+        rec["high"], rec["calm"] = now, None
         return True
-    return held and smoothed >= LET_GO_SHARE * rec["limit"] and now - rec["high"] < LET_S
+    if not held or smoothed >= LET_GO_SHARE * rec["limit"]:
+        rec["calm"] = None
+        return held and now - rec["high"] < LET_S
+    if rec["calm"] is None:
+        rec["calm"] = now
+    return now - rec["calm"] < knobs.disk_calm_s()
 
 
 def take_as_normal(rec, since):

@@ -34,6 +34,7 @@ LINK_OFFERS = ("tests", "all")
 OFFLOAD_AFTER_S = 15.0
 OFFLOAD_MAX_MB = 500
 APP_GONE_S = 15.0
+DISK_CALM_S = 60.0
 PEER_TTL_S = 15.0
 PEER_DISK_MARGIN_GB = 5.0
 CLEANUP_GRACE_S = 20.0
@@ -66,6 +67,10 @@ def app_mode():
 
 def app_gone_s():
     return env_number("CPU_GUARD_APP_GONE", APP_GONE_S)
+
+
+def disk_calm_s():
+    return env_number("CPU_GUARD_DISK_CALM", DISK_CALM_S)
 
 
 def offload_after_s():
