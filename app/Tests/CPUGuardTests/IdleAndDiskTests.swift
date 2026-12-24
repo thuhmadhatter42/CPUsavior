@@ -129,10 +129,35 @@ final class IdleAndDiskTests: DecodingTestCase {
         XCTAssertEqual(self.log().components(separatedBy: "the programs outside the line").count, 2)
     }
 
-    func testEachProgramNameHasOneSource() throws {
-        XCTAssertEqual(CPUDetail.top(try procs()).map(\.name), ["ffmpeg", "Jtools"])
-        let o = try outside(#"{"cores":2.1,"top":[{"name":"ffmpeg","cores":2.1}]}"#)
-        XCTAssertEqual(CPUDetail.top(try procs(), outside: o).map(\.name), ["Jtools"])
+    func testTheProcsListStaysCompleteAndTheLineOnlyAdds() throws {
+        var p = try procs()
+        p.agents = [ProcsSnapshot.Agent(claudePid: 1, lane: "Jtools", cpu: 100, top: [.init(comm: "python3")])]
+        let top = CPUDetail.top(p)
+        XCTAssertEqual(top.map(\.name), ["ffmpeg", "Jtools"])
+        let o = try outside(#"{"cores":3.5,"top":[{"name":"ffmpeg","cores":2.1},{"name":"python3","cores":0.6},{"name":"Xcode","cores":0.8}]}"#)
+        XCTAssertEqual(CPUDetail.outsideText(o, shown: top.flatMap(\.programs)), "Outside the line: Xcode 0.8")
+    }
+
+    func testNamesAlreadyShownCountAsNamedForTheEnding() throws {
+        let o = try outside(#"{"cores":4.0,"top":[{"name":"ffmpeg","cores":2.0},{"name":"Xcode","cores":1.5}]}"#)
+        XCTAssertEqual(CPUDetail.outsideText(o, shown: ["ffmpeg"]), "Outside the line: Xcode 1.5")
+        let short = try outside(#"{"cores":4.0,"top":[{"name":"ffmpeg","cores":2.0},{"name":"Xcode","cores":0.5}]}"#)
+        XCTAssertEqual(CPUDetail.outsideText(short, shown: ["ffmpeg"]), "Outside the line: Xcode 0.5; the rest is short-lived or system")
+    }
+
+    func testNothingLeftToAddMeansNoLineAndALongNameStillMatches() throws {
+        let o = try outside(#"{"cores":9,"top":[{"name":"com.apple.WebKit","cores":2.0}]}"#)
+        XCTAssertNil(CPUDetail.outsideText(o, shown: ["com.apple.WebKit.GPU"]))
+    }
+
+    func testBadgesStayAheadOfTheNameAndTheIdleChip() {
+        let items: [(ideal: CGFloat, floor: CGFloat?)] = [(30, nil), (70, nil), (100, 60)]
+        let fit = Fit.widths(lead: (300, 60), items, always: 1, keep: 1, in: 240, spacing: 8)
+        XCTAssertEqual(fit.lead, 124)
+        XCTAssertEqual(fit.items, [30, 70, nil])
+        let narrow = Fit.widths(lead: (300, 60), items, always: 1, keep: 1, in: 150, spacing: 8)
+        XCTAssertEqual(narrow.lead, 112)
+        XCTAssertEqual(narrow.items, [30, nil, nil])
     }
 
     func testAnIdleTimeFarFromNowIsLoggedOnceAndAFewSecondsAheadIsNot() throws {

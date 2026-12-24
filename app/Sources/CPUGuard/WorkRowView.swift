@@ -41,7 +41,15 @@ struct WorkRowView: View {
             Button(action: toggle) {
                 HStack(spacing: 8) {
                     ActivityRing(state: row.activity)
-                    FitRow(lead: nameItem, items: badgeItems + lineItems, keep: JobChip.Kind.idle.rawValue)
+                    if row.lead.flatMap({ JobText.idleChip($0, now: model.now) }) == nil {
+                        name.layoutPriority(3)
+                        if hot { HotBadge() }
+                        if row.lead?.coresChanged == true { ChangedBadge() }
+                        FitRow(items: lineItems)
+                    } else {
+                        FitRow(lead: FitItem("name", floor: Self.shortest(row.name)) { name }, items: badgeItems + lineItems,
+                               always: badgeItems.count, keep: JobChip.Kind.idle.rawValue)
+                    }
                 }
                 .contentShape(Rectangle())
             }
@@ -69,10 +77,8 @@ struct WorkRowView: View {
         return (kept as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width.rounded(.up) + 2
     }
 
-    private var nameItem: FitItem {
-        FitItem("name", floor: Self.shortest(row.name)) {
-            Text(row.name).font(Look.font(12, .medium)).foregroundColor(Look.text).lineLimit(1).truncationMode(.middle)
-        }
+    private var name: some View {
+        Text(row.name).font(Look.font(12, .medium)).foregroundColor(Look.text).lineLimit(1).truncationMode(.middle)
     }
 
     private var badgeItems: [FitItem] {

@@ -260,19 +260,30 @@ final class SnapshotTests: DecodingTestCase {
             view(row("cpusavior-ckapp"))
             view(row("plugin-formats-research"))
             view(row(long))
+            view(row(long) { $0.coresChanged = true })
             view(row("Jtools") { $0.how = "backfill" })
             view(row("Jtools") { $0.keeper = "polling" })
             view(WorkRow(lane: "Jtools", running: [row("Jtools").running[0], row("Jtools") { $0.keeper = "polling"; $0.how = "backfill" }.running[0]]))
-        }.background(Look.bg), size: CGSize(width: PopoverView.width, height: 290), to: dir)
+        }.background(Look.bg), size: CGSize(width: PopoverView.width, height: 320), to: dir)
+        let hotJob = WorkRow(lane: long, running: [row(long).running[0]], agents: [ProcsSnapshot.Agent(claudePid: 99, lane: long, cpu: 400)])
+        agents.hot = [99]
+        try shoot("p5-hot-idle-long", VStack(spacing: 0) {
+            view(hotJob)
+            view(WorkRow(lane: long, running: [row(long) { $0.coresChanged = true }.running[0]], agents: hotJob.agents))
+        }.background(Look.bg), size: CGSize(width: PopoverView.width, height: 70), to: dir)
+        agents.hot = []
         try shoot("p2-idle-expanded", view(row("cpusavior-ckapp"), expanded: true).background(Look.bg),
                   size: CGSize(width: PopoverView.width, height: 200), to: dir)
         let outside = GuardStatus.OutsideLine(cores: 5, top: [.init(name: "ffmpeg", cores: 2.1), .init(name: "Xcode", cores: 1.0),
-                                                              .init(name: "WindowServer", cores: 0.4)])
+                                                              .init(name: "python3", cores: 0.6)])
+        var shown = ProcsSnapshot()
+        shown.agents = [ProcsSnapshot.Agent(claudePid: 1, lane: "Jtools", cpu: 100, top: [.init(comm: "python3")])]
+        shown.other = [ProcsSnapshot.Other(pid: 2, comm: "ffmpeg", cpu: 210, rssMB: 1)]
         let machine = MachineModel()
         machine.sample()
         try await Task.sleep(nanoseconds: 400_000_000)
         machine.sample()
-        try shoot("p4-cpu-hover", CPUDetail(cpu: machine.cpu, load: model.status?.load ?? [], procs: agents.snapshot, outside: outside)
+        try shoot("p4-cpu-hover", CPUDetail(cpu: machine.cpu, load: model.status?.load ?? [], procs: shown, outside: outside)
             .background(Look.bg), size: CGSize(width: 236, height: 300), to: dir)
     }
 }

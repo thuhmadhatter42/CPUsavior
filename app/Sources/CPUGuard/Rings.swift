@@ -244,8 +244,8 @@ struct CPUDetail: View {
             if load.count >= 3 {
                 DetailLine(label: "Load 1 · 5 · 15m", value: load.prefix(3).map { Shown.load($0) }.joined(separator: " · "))
             }
-            let top = CPUDetail.top(procs, outside: outside)
-            let others = CPUDetail.outsideText(outside)
+            let top = CPUDetail.top(procs)
+            let others = CPUDetail.outsideText(outside, shown: top.flatMap(\.programs))
             if !top.isEmpty || others != nil { Rectangle().fill(Look.stroke).frame(height: 1).padding(.vertical, 2) }
             ForEach(top, id: \.name) { DetailLine(label: $0.name, value: Shown.pointsPhrase($0.cpu)) }
             if let others {
@@ -254,18 +254,21 @@ struct CPUDetail: View {
         }
     }
 
-    static func outsideText(_ outside: GuardStatus.OutsideLine?) -> String? {
-        guard let outside, !outside.top.isEmpty else { return nil }
-        let text = "Outside the line: " + outside.top.map { "\($0.name) \(Shown.cores($0.cores))" }.joined(separator: ", ")
+    static func outsideText(_ outside: GuardStatus.OutsideLine?, shown: [String] = []) -> String? {
+        guard let outside else { return nil }
+        let already = Set(shown.map { String($0.prefix(16)) })
+        let added = outside.top.filter { !already.contains(String($0.name.prefix(16))) }
+        guard !added.isEmpty else { return nil }
+        let text = "Outside the line: " + added.map { "\($0.name) \(Shown.cores($0.cores))" }.joined(separator: ", ")
         let unnamed = outside.cores - outside.top.reduce(0) { $0 + $1.cores }
         return unnamed >= outside.cores / 4 ? text + "; the rest is short-lived or system" : text
     }
 
-    static func top(_ p: ProcsSnapshot?, outside: GuardStatus.OutsideLine? = nil) -> [(name: String, cpu: Double)] {
+    static func top(_ p: ProcsSnapshot?) -> [(name: String, cpu: Double, programs: [String])] {
         guard let p else { return [] }
-        let programs = outsideText(outside) == nil ? p.other.map { ($0.comm, $0.cpu) } : []
-        let all = p.agents.map { ($0.name, $0.cpu) } + programs
-        return all.sorted { $0.1 > $1.1 }.prefix(4).map { (name: $0.0, cpu: $0.1) }
+        let all = p.agents.map { (name: $0.name, cpu: $0.cpu, programs: $0.top.map(\.comm)) }
+            + p.other.map { (name: $0.comm, cpu: $0.cpu, programs: [$0.comm]) }
+        return Array(all.sorted { $0.cpu > $1.cpu }.prefix(4))
     }
 }
 

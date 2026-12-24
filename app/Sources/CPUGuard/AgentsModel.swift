@@ -9,7 +9,7 @@ final class AgentsModel: ObservableObject {
     @Published private(set) var snapshot: ProcsSnapshot?
     @Published private(set) var error: CLIError?
     @Published private(set) var unsupported = false
-    @Published private(set) var hot: Set<Int> = []
+    @Published var hot: Set<Int> = []
     @Published private(set) var gating: Set<String> = []
     @Published private(set) var gatedHere: Set<String> = []
     @Published private(set) var gateError: [String: String] = [:]
