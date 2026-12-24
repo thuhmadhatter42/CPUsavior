@@ -222,12 +222,13 @@ struct GuardStatus: Decodable, Equatable {
         var estEnd: String?
         var jobserver: Bool?
         var coresChanged: Bool?
+        var idleSince: Date?
         var id: String { ticket }
 
         enum CodingKeys: String, CodingKey {
             case ticket, lane, who, label, cores, pids, since, starting, kind, how, keeper, host, remote, jobserver
             case coresUsed = "cores_used", memNeedGB = "mem_need_gb", memSource = "mem_source", memNowGB = "mem_now_gb"
-            case memPeakGB = "mem_peak_gb", memBookedGB = "mem_booked_gb", keeperWhy = "keeper_why", estEnd = "est_end", coresChanged = "cores_changed"
+            case memPeakGB = "mem_peak_gb", memBookedGB = "mem_booked_gb", keeperWhy = "keeper_why", estEnd = "est_end", coresChanged = "cores_changed", idleSince = "idle_since"
         }
         init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self)
@@ -254,6 +255,13 @@ struct GuardStatus: Decodable, Equatable {
             estEnd = try c.decodeIfPresent(String.self, forKey: .estEnd)
             jobserver = try c.decodeIfPresent(Bool.self, forKey: .jobserver)
             coresChanged = try c.decodeIfPresent(Bool.self, forKey: .coresChanged)
+            idleSince = RowDrops.extra(d, "the idle time of \(ticket)") { () throws -> Date? in
+                guard let text = try c.decodeIfPresent(String.self, forKey: .idleSince) else { return nil }
+                guard let date = Elapsed.date(text) else {
+                    throw DecodingError.dataCorruptedError(forKey: .idleSince, in: c, debugDescription: "not a time: \(text)")
+                }
+                return date
+            } ?? nil
         }
 
         var useText: String? {
@@ -312,6 +320,8 @@ struct GuardStatus: Decodable, Equatable {
             case "ram": return "needs RAM"
             case "ceiling": return "ceiling reached"
             case "ready": return "going in"
+            case "disk": return "disk busy"
+            case "disk job": return "waits for a disk job"
             default: return blockedBy
             }
         }

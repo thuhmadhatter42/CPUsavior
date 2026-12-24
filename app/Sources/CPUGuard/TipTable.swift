@@ -43,6 +43,7 @@ extension HouseTips {
         HouseTip("WAITING", "#\(position) in line: \(reason)")
     }
 
+    static func idle(_ words: String) -> HouseTip { HouseTip("IDLE", words) }
     static func full(_ text: String) -> HouseTip { HouseTip("FULL TEXT", text) }
     static func jobSize(_ words: String) -> HouseTip { HouseTip("SIZE", words) }
     static func mac(_ words: String) -> HouseTip { HouseTip("MAC", words) }

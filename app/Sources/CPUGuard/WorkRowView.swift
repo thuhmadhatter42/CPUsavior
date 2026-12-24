@@ -80,7 +80,7 @@ struct WorkRowView: View {
 
     private func chipItems(_ job: GuardStatus.RunningJob) -> [FitItem] {
         JobChip.Kind.allCases.map { kind in
-            FitItem(kind.rawValue, floor: kind == .polling ? nil : 60) { JobChip(kind: kind, job: job, status: model.status) }
+            FitItem(kind.rawValue, floor: kind == .polling ? nil : 60) { JobChip(kind: kind, job: job, status: model.status, now: model.now) }
         }
     }
 
@@ -90,7 +90,7 @@ struct WorkRowView: View {
     }
 
     private func spokenChips(_ job: GuardStatus.RunningJob) -> String {
-        JobText.chipWords(job, status: model.status, namesMac: store.shows("mac")).map { ", " + $0 }.joined()
+        JobText.chipWords(job, status: model.status, namesMac: store.shows("mac"), now: model.now).map { ", " + $0 }.joined()
     }
 
     private func spokenJob(_ job: GuardStatus.RunningJob) -> String {
@@ -203,12 +203,20 @@ struct WhyLabel: View {
     let job: GuardStatus.WaitingJob
     let reason: String?
 
+    static func symbol(_ blockedBy: String) -> String? {
+        switch blockedBy {
+        case "door closed": return "lock.fill"
+        case "load": return "gauge"
+        case "disk", "disk job": return "internaldrive"
+        default: return nil
+        }
+    }
+
     var body: some View {
         HStack(spacing: 3) {
             Text("#\(Shown.count(job.position))").font(Look.number(11, .medium)).foregroundColor(Look.label)
             Text("·").font(Look.font(11))
-            if job.blockedBy == "door closed" { Image(systemName: "lock.fill").font(.system(size: 9)) }
-            if job.blockedBy == "load" { Image(systemName: "gauge").font(.system(size: 9)) }
+            if let symbol = Self.symbol(job.blockedBy) { Image(systemName: symbol).font(.system(size: 9)) }
             Text(reason ?? job.why).font(Look.font(11)).lineLimit(1).truncationMode(.tail)
         }
         .foregroundColor(Look.dim)

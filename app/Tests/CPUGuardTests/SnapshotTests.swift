@@ -194,6 +194,55 @@ final class SnapshotTests: DecodingTestCase {
             .background(Accent.base.color), size: CGSize(width: 470, height: 640), to: dir)
         for s in c.stores { await s.reset() }
     }
+
+    func testIdleAndDiskSnapshots() async throws {
+        guard let path = ProcessInfo.processInfo.environment["CPU_GUARD_SNAPSHOT_DIR"], !path.isEmpty else {
+            throw XCTSkip("set CPU_GUARD_SNAPSHOT_DIR to write the PNGs")
+        }
+        let dir = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fakeDir = FileManager.default.temporaryDirectory.appendingPathComponent("fake-cpu-guard-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: fakeDir, withIntermediateDirectories: true)
+        let sample = fakeDir.appendingPathComponent("status-idle-disk.json")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: GuardTests.fakeDir.appendingPathComponent("status-sample.json"))) as? [String: Any])
+        let now = Date()
+        func idle(_ seconds: Double) -> String { ISO8601DateFormatter().string(from: now.addingTimeInterval(-seconds)) }
+        var running = try XCTUnwrap(json["running"] as? [[String: Any]])
+        running[0]["idle_since"] = idle(23 * 60)
+        running[1]["idle_since"] = idle(26 * 3600)
+        running[1]["label"] = "swift build -c release with a very long label that must not push the row"
+        json["running"] = running
+        var queue = try XCTUnwrap(json["queue"] as? [[String: Any]])
+        for i in queue.indices {
+            queue[i]["blocked_by"] = "disk"
+            queue[i]["reason"] = "disk: 40 programs waiting on disk, normal here 3, waits above 24, one job may go in from 14:30"
+        }
+        queue[queue.count - 1]["blocked_by"] = "disk job"
+        queue[queue.count - 1]["reason"] = "disk job: waits for t-17 Jtools (also a disk job)"
+        json["queue"] = queue
+        try JSONSerialization.data(withJSONObject: json).write(to: sample)
+        setenv("FAKE_CPU_GUARD_DIR", fakeDir.path, 1)
+        setenv("FAKE_CPU_GUARD_SAMPLE", sample.path, 1)
+        defer { unsetenv("FAKE_CPU_GUARD_DIR"); unsetenv("FAKE_CPU_GUARD_SAMPLE"); try? FileManager.default.removeItem(at: fakeDir) }
+        let cli = Decoded.cli(path: GuardTests.fakeDir.appendingPathComponent("cpu-guard").path)
+        let model = GuardModel(cli: cli)
+        let agents = AgentsModel(cli: cli, guardModel: model)
+        model.refresh(); agents.refresh(force: true)
+        try await waitUntil { model.status != nil && agents.snapshot != nil }
+        for s in CustomizeCenter.shared.stores { await s.reset() }
+        AccentSettings.shared.reset()
+        try shoot("23-popover-idle-and-disk", PopoverView(model: model, agents: agents, machine: MachineModel()),
+                  size: CGSize(width: PopoverView.width, height: 440), to: dir)
+        let j = try XCTUnwrap(model.status?.running.first)
+        let words = try XCTUnwrap(JobText.idleWords(j, now: model.now))
+        let rows = try XCTUnwrap(CustomizeCenter.shared.store("rows")), colors = try XCTUnwrap(CustomizeCenter.shared.store("colors"))
+        try shoot("24-idle-hover-and-long-lane", VStack(alignment: .leading, spacing: 10) {
+            Text(words).font(Look.font(11)).foregroundColor(Look.label).fixedSize(horizontal: false, vertical: true)
+                .frame(width: 230, alignment: .leading).padding(10).background(Look.panel)
+            WorkRowView(row: WorkRow(lane: "a-very-long-lane-name-that-goes-on-and-on-forever", running: [j]), model: model, agents: agents,
+                        store: rows, colors: colors)
+        }.background(Look.bg), size: CGSize(width: PopoverView.width, height: 130), to: dir)
+    }
 }
 
 @MainActor

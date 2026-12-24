@@ -134,7 +134,29 @@ enum JobText {
         "Its cores come back by a timer, not the instant it ends" + (job.keeperWhy.map { ": \($0)." } ?? ".")
     }
 
-    static func chipWords(_ job: GuardStatus.RunningJob, status: GuardStatus?, namesMac: Bool) -> [String] {
+    private static func idleSeconds(_ job: GuardStatus.RunningJob, now: Date) -> Int? {
+        guard let since = job.idleSince, let s = Shown.signedSeconds(now.timeIntervalSince(since)), s >= 60 else { return nil }
+        return s
+    }
+
+    private static func spelled(_ seconds: Int) -> String {
+        func unit(_ n: Int, _ name: String) -> String? { n == 0 ? nil : "\(n) \(name)\(n == 1 ? "" : "s")" }
+        let days = seconds / 86400, hours = seconds % 86400 / 3600, minutes = seconds % 3600 / 60
+        let parts = days > 0 ? [unit(days, "day"), unit(hours, "hour")] : [unit(hours, "hour"), unit(minutes, "minute")]
+        return parts.compactMap { $0 }.joined(separator: " ")
+    }
+
+    static func idleChip(_ job: GuardStatus.RunningJob, now: Date) -> String? {
+        idleSeconds(job, now: now).map { "idle " + Elapsed.short(seconds: $0) }
+    }
+
+    static func idleWords(_ job: GuardStatus.RunningJob, now: Date) -> String? {
+        guard let s = idleSeconds(job, now: now) else { return nil }
+        let name = job.label.isEmpty ? job.lane : "\(job.lane) · \(job.label)"
+        return "\(name). Used almost no CPU for \(spelled(s)). It may be waiting for a person or another program."
+    }
+
+    static func chipWords(_ job: GuardStatus.RunningJob, status: GuardStatus?, namesMac: Bool, now: Date) -> [String] {
         var out: [String] = []
         if let r = job.remote {
             out.append("on " + remoteChip(r).replacingOccurrences(of: " · ", with: ", "))
@@ -143,6 +165,7 @@ enum JobText {
         }
         if besideTheLine(job) { out.append("beside the line") }
         if let k = keeperChip(job) { out.append(k) }
+        if let s = idleSeconds(job, now: now) { out.append("idle for " + spelled(s)) }
         return out
     }
 

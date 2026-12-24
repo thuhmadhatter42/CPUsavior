@@ -78,9 +78,9 @@ final class WorkRowsTests: DecodingTestCase {
     }
 
     func testTheSpokenWordsSayWhatTheChipsSay() throws {
-        XCTAssertEqual(JobText.chipWords(try running(""), status: nil, namesMac: true), [])
+        XCTAssertEqual(JobText.chipWords(try running(""), status: nil, namesMac: true, now: Date()), [])
         let away = try running(#","how":"backfill","keeper":"polling","remote":{"peer":"sofia","cores":2,"phase":"returning"}"#)
-        XCTAssertEqual(JobText.chipWords(away, status: nil, namesMac: false), ["on Sofia, copying back", "beside the line", "polling"])
+        XCTAssertEqual(JobText.chipWords(away, status: nil, namesMac: false, now: Date()), ["on Sofia, copying back", "beside the line", "polling"])
     }
 
     func testFactsThatDoNotFitAreCutShortOrDroppedLastFirst() {
