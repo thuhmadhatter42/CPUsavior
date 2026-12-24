@@ -35,6 +35,7 @@ DEFAULT_OUT="/Volumes/MBP 2026/10-dev/CPUsavior-build"
 OUT="${CPU_GUARD_BUILD:-$DEFAULT_OUT}"; OUT="${OUT%/}"
 V="$(tr -d '[:space:]' < "$REPO/VERSION")"
 LOG="$OUT/logs/publish-$V.log"
+refuse_held "$LOG"
 mkdir -p "$OUT/logs"
 exec 3>&1
 exec > >(while IFS= read -r l; do printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$l" >>"$LOG"; printf '%s\n' "$l" >&3; done) 2>&1
@@ -44,7 +45,7 @@ trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "FAILED (exit $rc). Public steps comp
 fail() { echo "FAIL: $1"; exit 1; }
 ok() { echo "ok: $1"; }
 gitfail() { if [ "$DRY" = 1 ]; then NOTES+=("$1"); echo "DRY-RUN NOTE (a real run refuses): $1"; else fail "$1"; fi; }
-pub() { CUR=$1; shift; "$@"; DONE="$DONE [$CUR]"; echo "step done: $CUR"; CUR=""; }
+pub() { CUR=$1; shift; "$@" || fail "$(blame $? gh "$NET_TIMEOUT" "$CUR failed")"; DONE="$DONE [$CUR]"; echo "step done: $CUR"; CUR=""; }
 
 SPARKLE_BIN="${SPARKLE_BIN:-$OUT/swiftpm/artifacts/sparkle/Sparkle/bin}"
 TAG="$TAG_PREFIX-$V"
@@ -56,7 +57,6 @@ PKG="${PKG_ARG:-$OUT/$APP_NAME-$V.pkg}"
 WORK="$OUT/publish-$V"
 
 echo "== publishing $APP_NAME $V ($TAG) to $GITHUB_REPO$( [ "$DRY" = 1 ] && echo ', DRY RUN: no GitHub write')"
-leave_line || fail "could not give the line slot back: not asking the keychain while holding it"
 echo "== phase 1: checks (read-only)"
 [[ $V =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "VERSION '$V' is not N.N.N"
 [ -f "$PKG" ] || fail "no package at $PKG: run app/build-pkg.sh"
@@ -120,15 +120,16 @@ case "$NOTES_HTML" in *']]>'*) fail "the $V What's New text contains ']]>'" ;; e
 ok "What's New $V found"
 
 [ -x "$SPARKLE_BIN/sign_update" ] && [ -x "$SPARKLE_BIN/generate_keys" ] || fail "no sign_update / generate_keys in $SPARKLE_BIN (build the app once so SwiftPM fetches Sparkle, or set SPARKLE_BIN)"
-KEYCHAIN_PUB="$(timed "$SPARKLE_BIN/generate_keys" --account "$SPARKLE_ACCOUNT" -p 2>&1)" || fail "could not read the public key of keychain account '$SPARKLE_ACCOUNT': $KEYCHAIN_PUB"
+KEYCHAIN_PUB="$(timed "$SIGN_TIMEOUT" "$SPARKLE_BIN/generate_keys" --account "$SPARKLE_ACCOUNT" -p 2>&1)" || fail "$(blame $? generate_keys "$SIGN_TIMEOUT" "could not read the public key of keychain account '$SPARKLE_ACCOUNT': $KEYCHAIN_PUB")"
 [ "$KEYCHAIN_PUB" = "$SPARKLE_PUBLIC_KEY" ] || fail "the keychain account '$SPARKLE_ACCOUNT' holds public key '$KEYCHAIN_PUB', the app embeds '$SPARKLE_PUBLIC_KEY': updates signed now would never validate"
 ok "keychain account '$SPARKLE_ACCOUNT' is the key the app embeds"
 
 GH_JSON=""
-if GH_JSON="$(gh release view "$TAG" -R "$GITHUB_REPO" --json assets,isDraft 2>&1)"; then
+if GH_JSON="$(timed "$NET_TIMEOUT" gh release view "$TAG" -R "$GITHUB_REPO" --json assets,isDraft 2>&1)"; then
   GH_EXISTS=1
 else
-  case "$GH_JSON" in *"release not found"*) GH_EXISTS=0 ;; *) fail "could not ask GitHub about release $TAG: $GH_JSON" ;; esac
+  rc=$?
+  case "$GH_JSON" in *"release not found"*) GH_EXISTS=0 ;; *) fail "$(blame "$rc" gh "$NET_TIMEOUT" "could not ask GitHub about release $TAG: $GH_JSON")" ;; esac
 fi
 
 PKG_SIZE="$(stat -f%z "$WORK/$ASSET")"
@@ -147,12 +148,12 @@ else
 fi
 
 echo "== phase 2: appcast.xml"
-SIGN_OUT="$(timed "$SPARKLE_BIN/sign_update" --account "$SPARKLE_ACCOUNT" "$WORK/$ASSET" 2>&1)" || fail "sign_update failed: $SIGN_OUT"
+SIGN_OUT="$(timed "$SIGN_TIMEOUT" "$SPARKLE_BIN/sign_update" --account "$SPARKLE_ACCOUNT" "$WORK/$ASSET" 2>&1)" || fail "$(blame $? sign_update "$SIGN_TIMEOUT" "sign_update failed: $SIGN_OUT")"
 ED_SIG="$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' <<<"$SIGN_OUT")"
 ED_LEN="$(sed -n 's/.*length="\([0-9]*\)".*/\1/p' <<<"$SIGN_OUT")"
 [ -n "$ED_SIG" ] && [ -n "$ED_LEN" ] || fail "sign_update printed no signature/length: $SIGN_OUT"
 [ "$ED_LEN" = "$PKG_SIZE" ] || fail "sign_update's length $ED_LEN is not the file's $PKG_SIZE"
-timed "$SPARKLE_BIN/sign_update" --verify --account "$SPARKLE_ACCOUNT" "$WORK/$ASSET" "$ED_SIG" >"$WORK/verify.log" 2>&1 || fail "the signature does not verify against $ASSET ($(cat "$WORK/verify.log"))"
+timed "$SIGN_TIMEOUT" "$SPARKLE_BIN/sign_update" --verify --account "$SPARKLE_ACCOUNT" "$WORK/$ASSET" "$ED_SIG" >"$WORK/verify.log" 2>&1 || fail "$(blame $? sign_update "$SIGN_TIMEOUT" "the signature does not verify against $ASSET ($(cat "$WORK/verify.log"))")"
 ok "signed and verified: length $ED_LEN"
 PUB_DATE="$(LC_ALL=C date '+%a, %d %b %Y %H:%M:%S %z')"
 cat > "$WORK/appcast.xml" <<XML
@@ -187,9 +188,9 @@ fi
 
 if [ "$GH_EXISTS" = 0 ]; then
   echo "== phase 3: publish (public)"
-  pub "draft release $TAG" gh release create "$TAG" -R "$GITHUB_REPO" --draft --verify-tag --title "$APP_NAME $V" \
+  pub "draft release $TAG" timed "$NET_TIMEOUT" gh release create "$TAG" -R "$GITHUB_REPO" --draft --verify-tag --title "$APP_NAME $V" \
       --notes "$APP_NAME $V. Installed copies update through Check for Updates." "$WORK/$ASSET" "$WORK/appcast.xml"
-  CHECK="$(gh release view "$TAG" -R "$GITHUB_REPO" --json assets)" || fail "could not read the draft release back"
+  CHECK="$(timed "$NET_TIMEOUT" gh release view "$TAG" -R "$GITHUB_REPO" --json assets)" || fail "$(blame $? gh "$NET_TIMEOUT" "could not read the draft release back")"
   if ! GH_J="$CHECK" ASSET="$ASSET" SIZE="$PKG_SIZE" SHA="$PKG_SHA" AC_SIZE="$(stat -f%z "$WORK/appcast.xml")" python3 -I -c '
 import json, os, sys
 d = {a["name"]: a for a in json.loads(os.environ["GH_J"])["assets"]}
@@ -201,7 +202,7 @@ for n, (size, dig) in want.items():
         sys.exit("asset %s: GitHub has size %s digest %s, expected %s %s" % (n, d[n]["size"], d[n].get("digest"), size, dig))
 ' 2>&1; then fail "the draft release does not hold exactly our assets (it stays a DRAFT: delete it: gh release delete $TAG -R $GITHUB_REPO)"; fi
   ok "the draft holds exactly $ASSET and appcast.xml (names, sizes, digests)"
-  pub "publish $TAG as latest" gh release edit "$TAG" -R "$GITHUB_REPO" --draft=false --latest
+  pub "publish $TAG as latest" timed "$NET_TIMEOUT" gh release edit "$TAG" -R "$GITHUB_REPO" --draft=false --latest
 fi
 
 echo "== phase 4: final check (what an installed copy sees)"
@@ -227,7 +228,8 @@ for u in "$ENCL_URL" "$FEED_URL"; do
   [ "$CODE" = 200 ] || fail "$u answered $CODE, expected 200"
   ok "$u answers 200"
 done
-ASSET_URL="$(gh release view "$TAG" -R "$GITHUB_REPO" --json assets | GH_ASSET="$ASSET" python3 -I -c '
+ASSET_JSON="$(timed "$NET_TIMEOUT" gh release view "$TAG" -R "$GITHUB_REPO" --json assets)" || fail "$(blame $? gh "$NET_TIMEOUT" "could not read the release's asset URL")"
+ASSET_URL="$(printf '%s' "$ASSET_JSON" | GH_ASSET="$ASSET" python3 -I -c '
 import json, os, sys
 print(next((a["url"] for a in json.load(sys.stdin)["assets"] if a["name"] == os.environ["GH_ASSET"]), ""))')" || fail "could not read the release's asset URL"
 [ "$ASSET_URL" = "$ENCL_URL" ] || fail "GitHub serves the installer at '$ASSET_URL', the appcast says '$ENCL_URL'"

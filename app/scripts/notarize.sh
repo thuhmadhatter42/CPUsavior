@@ -33,24 +33,25 @@ say() { printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*" | tee -a "$LOG" >
 die() { say "FAIL $*"; say "see $LOG"; exit 1; }
 trap 'say "FAIL unexpected error at line $LINENO: $BASH_COMMAND"' ERR
 
+refuse_held "$LOG"
 V="$("$HERE/version.sh" --file "$REPO/VERSION" show)" || die "bad VERSION"
 PKG="${PKG_ARG:-$OUT/$APP_NAME-$V.pkg}"
 [ -f "$PKG" ] || die "no package at $PKG: run app/build-pkg.sh"
 why="$(check_signed_pkg "$PKG")" || die "$why"
-leave_line >>"$LOG" 2>&1 || die "could not give the line slot back: not asking the keychain while holding it"
 
 field() { printf '%s' "$answer" | plutil -extract "$1" raw -o - - 2>/dev/null || true; }
 say "submitting $PKG to Apple (keychain profile $NOTARY_PROFILE) and waiting"
 rc=0
-answer="$(xcrun notarytool submit "$PKG" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json 2>>"$LOG")" || rc=$?
+answer="$(timed $((NOTARY_TIMEOUT + NET_TIMEOUT)) xcrun notarytool submit "$PKG" --keychain-profile "$NOTARY_PROFILE" --wait --timeout "${NOTARY_TIMEOUT}s" --output-format json 2>>"$LOG")" || rc=$?
 printf '%s\n' "$answer" >>"$LOG"
 ID="$(field id)"; STATUS="$(field status)"
 say "submission id=${ID:-none} status=${STATUS:-none} (notarytool exit $rc)"
 if [ "$rc" -ne 0 ] || [ "$STATUS" != Accepted ]; then
   if [ -n "$ID" ]; then
-    xcrun notarytool log "$ID" --keychain-profile "$NOTARY_PROFILE" 2>&1 | tee -a "$LOG" >&2 || say "FAIL could not fetch the notary log of $ID"
+    timed "$NET_TIMEOUT" xcrun notarytool log "$ID" --keychain-profile "$NOTARY_PROFILE" 2>&1 | tee -a "$LOG" >&2 \
+      || say "FAIL $(blame $? "notarytool log" "$NET_TIMEOUT" "could not fetch the notary log of $ID")"
   fi
-  die "Apple did not accept $PKG (status ${STATUS:-unknown})"
+  die "$(blame "$rc" "notarytool submit" $((NOTARY_TIMEOUT + NET_TIMEOUT)) "Apple did not accept $PKG (status ${STATUS:-unknown})")"
 fi
 xcrun stapler staple "$PKG" >>"$LOG" 2>&1 || die "stapling $PKG failed"
 why="$(check_notarized_pkg "$PKG")" || die "$why"

@@ -461,9 +461,12 @@ app/scripts/notarize.sh   # Apple notarizes it; the ticket is stapled and Gateke
 - Signed and notarized from 0.1.10 on (J, 2026-12-22); 0.1.9 and older are not. `build-app.sh` signs every Mach-O inside out
   with Developer ID Application (hardened runtime, secure timestamp; the app needs no entitlements), `build-pkg.sh` signs the
   package with Developer ID Installer, `notarize.sh` submits and staples it. Identities and the notary keychain profile live
-  in `app/scripts/release.conf`; the checks in `app/scripts/signing.sh`. Nothing signs or asks the keychain while holding a
-  line slot: each script gives a held one back first (`leave_line`), and a signing step still running after 300 s
-  (`CPU_GUARD_SIGN_TIMEOUT`) is ended, asking J to answer the keychain window. `--no-smoke` builds without launching the app, names
+  in `app/scripts/release.conf`; the checks in `app/scripts/signing.sh`. Start these scripts plainly, never with
+  `cpu-guard run`: the heavy steps (`swift build`, the app tests) book their own slot, and signing and publishing run with
+  none, so a script that signs refuses (exit 2) when started inside a held slot. The door does not know this yet: it asks an
+  agent to gate `build-app.sh` and `build-pkg.sh`, and the gated line is refused. A signing step still running after 300 s
+  (`CPU_GUARD_SIGN_TIMEOUT`) is ended with everything it started; `notarytool submit` waits 45 min
+  (`CPU_GUARD_NOTARY_TIMEOUT`), `notarytool log` and `gh` 10 min (`CPU_GUARD_NET_TIMEOUT`). `--no-smoke` builds without launching the app, names
   the package `-NOSMOKE` and stamps the app as untested. The app also carries its commit and whether the tree was dirty;
   `publish.sh` refuses untested, dirty or another commit. Debug symbols go to `$CPU_GUARD_BUILD/dsym/`, not into the app. Store text: `docs/store-listing.md`.
 
