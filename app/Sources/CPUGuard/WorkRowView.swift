@@ -41,12 +41,7 @@ struct WorkRowView: View {
             Button(action: toggle) {
                 HStack(spacing: 8) {
                     ActivityRing(state: row.activity)
-                    Text(row.name).font(Look.font(12, .medium)).foregroundColor(Look.text)
-                        .lineLimit(1).truncationMode(.middle)
-                        .layoutPriority(3)
-                    if hot { HotBadge() }
-                    if row.lead?.coresChanged == true { ChangedBadge() }
-                    FitRow(items: lineItems)
+                    FitRow(lead: nameItem, items: badgeItems + lineItems, keep: JobChip.Kind.idle.rawValue)
                 }
                 .contentShape(Rectangle())
             }
@@ -69,6 +64,24 @@ struct WorkRowView: View {
         .accessibilityLabel(spokenJob(job))
     }
 
+    static func shortest(_ name: String) -> CGFloat {
+        let kept = name.count <= 8 ? name : "\(name.prefix(4))…\(name.suffix(4))"
+        return (kept as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width.rounded(.up) + 2
+    }
+
+    private var nameItem: FitItem {
+        FitItem("name", floor: Self.shortest(row.name)) {
+            Text(row.name).font(Look.font(12, .medium)).foregroundColor(Look.text).lineLimit(1).truncationMode(.middle)
+        }
+    }
+
+    private var badgeItems: [FitItem] {
+        var items: [FitItem] = []
+        if hot { items.append(FitItem("hot") { HotBadge() }) }
+        if row.lead?.coresChanged == true { items.append(FitItem("changed") { ChangedBadge() }) }
+        return items
+    }
+
     private var lineItems: [FitItem] {
         var items: [FitItem] = []
         if let j = row.lead { items += chipItems(j) }
@@ -80,7 +93,7 @@ struct WorkRowView: View {
 
     private func chipItems(_ job: GuardStatus.RunningJob) -> [FitItem] {
         JobChip.Kind.allCases.map { kind in
-            FitItem(kind.rawValue, floor: kind == .polling ? nil : 60) { JobChip(kind: kind, job: job, status: model.status, now: model.now) }
+            FitItem(kind.rawValue, floor: kind == .polling || kind == .idle ? nil : 60) { JobChip(kind: kind, job: job, status: model.status, now: model.now) }
         }
     }
 
@@ -177,6 +190,9 @@ struct WorkRowView: View {
         if let s = JobText.sharesLine(j) { DetailLine(label: "Tools", value: s) }
         if let g = j.memNeedGB, Shown.valid(g, .gb) != nil {
             DetailLine(label: "RAM", value: "\(Shown.gb(g)), \(JobText.sourceWords(j.memSource))")
+        }
+        if let idle = JobText.idleSentence(j, now: model.now) {
+            Text(idle).font(Look.font(11)).foregroundColor(Look.label).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

@@ -534,11 +534,11 @@ every failure -> AppLog -> Report attaches the log
 | rows | `WorkRows.swift` | `WorkRows.build` | status + agents -> one row per lane with every running job of it oldest first, idle lanes apart |
 | rows | `WorkRows.swift` | `WorkRows.furtherFacts` | the facts a further running job's line shows: always its name or ticket |
 | view | `PopoverView.swift` | `PopoverView`, `Header`, `GuardStrip`, `Footer`, `PresetChips` | the popover's frame, 380 pt, Axiom layout |
-| view | `Rings.swift` | `RingsStrip`, `RingGauge`, `MemoryDetail`, `CPUDetail`, `NetworkDetail`, `HoverCard` | the three rings, their hover details, the one hover mechanism |
+| view | `Rings.swift` | `RingsStrip`, `RingGauge`, `MemoryDetail`, `CPUDetail`, `NetworkDetail`, `HoverCard` | the three rings, their hover details (the CPU one names the biggest programs outside the line, from `outside_line`), the one hover mechanism |
 | view | `WorkRowView.swift` | `WorkRowView`, `LaneControls`, `CoreStepper`, `PriorityMenu`, `DoorButton`, `ChangedBadge`, `LanesPanel`, `PoolRow` | one lane's row with its settings on it and a line for each further running job; idle lanes and the pool behind the footer |
 | view | `Chips.swift` | `StateChip`, `JobChip`, `UseFact`, `MacFact`, `MemStepper` | a running job's quiet chips: away, polling, idle, beside the line |
-| view | `JobFacts.swift` | `JobText.idleChip`, `idleWords`, `WhyLabel.symbol` | the words for a job idle 10 minutes or more (from `idle_since`); the picture beside what holds a waiting job: door, load, disk |
-| view | `FitRow.swift` | `FitRow`, `Fit.widths` | facts in order of importance into the room a line has: texts are cut short first, last one first, and only then the last facts are dropped |
+| view | `JobFacts.swift` | `JobText.idleChip`, `idleWords`, `WhyLabel.symbol` | the words for a job idle 10 minutes or more (from `idle_since`): chip, hover, the expanded row's sentence; the picture beside what holds a waiting job: door, load, disk |
+| view | `FitRow.swift` | `FitRow`, `Fit.widths` | facts in order of importance into the room a line has: texts are cut short first, last one first, and only then the last facts are dropped; on a lane's row the name shortens (8 characters stay) to keep the idle chip whole |
 | view | `AgentsView.swift` | `AgentDetails`, `HotBadge`, `OtherRow`, `StaleNote`, `PoolAutoButton` | an agent's process groups and Gate this; busy processes no agent started |
 | look | `Look.swift` | `Look` | the house black palette (Axiom layout), type helpers and the one pill shape |
 | prefs | `Prefs.swift` | `AppPrefs`, `Ring`, `RingTint` | refresh rate and ring colours, saved; pressure colours |

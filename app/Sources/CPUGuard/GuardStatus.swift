@@ -31,6 +31,17 @@ struct GuardStatus: Decodable, Equatable {
     var keepersLost: Int?
     var slotLeaks: Int?
     var link: Link?
+    var outsideLine: OutsideLine?
+
+    struct OutsideLine: Decodable, Equatable {
+        struct Program: Decodable, Equatable {
+            var name: String
+            var cores: Double
+        }
+
+        var cores: Double
+        var top: [Program]
+    }
 
     struct Aged: Decodable, Equatable {
         var peer: String
@@ -260,6 +271,9 @@ struct GuardStatus: Decodable, Equatable {
                 guard let date = Elapsed.date(text) else {
                     throw DecodingError.dataCorruptedError(forKey: .idleSince, in: c, debugDescription: "not a time: \(text)")
                 }
+                guard let age = Shown.signedSeconds(Date().timeIntervalSince(date)), age >= -60 else {
+                    throw DecodingError.dataCorruptedError(forKey: .idleSince, in: c, debugDescription: "too far from now: \(text)")
+                }
                 return date
             } ?? nil
         }
@@ -335,7 +349,7 @@ struct GuardStatus: Decodable, Equatable {
         case backfill, peers, renice, link
         case headEta = "head_eta", backfillDelay = "backfill_delay", renicedToday = "reniced_today", cleanupPending = "cleanup_pending"
         case cleanupAged = "cleanup_aged", cleanupCorrupt = "cleanup_corrupt"
-        case keepersLost = "keepers_lost", slotLeaks = "slot_leaks"
+        case keepersLost = "keepers_lost", slotLeaks = "slot_leaks", outsideLine = "outside_line"
     }
 
     private enum CPUKeys: String, CodingKey { case idle }
@@ -376,6 +390,9 @@ struct GuardStatus: Decodable, Equatable {
         keepersLost = try c.decodeIfPresent(Int.self, forKey: .keepersLost)
         slotLeaks = try c.decodeIfPresent(Int.self, forKey: .slotLeaks)
         link = try c.decodeIfPresent(Link.self, forKey: .link)
+        outsideLine = RowDrops.extra(d, "the programs outside the line") {
+            try c.decodeIfPresent(OutsideLine.self, forKey: .outsideLine)
+        }.flatMap { $0 }
         if c.contains(.cpu), (try? c.decodeNil(forKey: .cpu)) == false {
             cpuIdle = try c.nestedContainer(keyedBy: CPUKeys.self, forKey: .cpu).decodeIfPresent(Double.self, forKey: .idle)
         }

@@ -94,9 +94,92 @@ final class IdleAndDiskTests: DecodingTestCase {
         for by in ["cores", "memory", "ram", "ceiling", "ready"] { XCTAssertNil(WhyLabel.symbol(by)) }
     }
 
+    private func outside(_ json: String) throws -> GuardStatus.OutsideLine? {
+        try status(top: #","outside_line":\#(json)"#).outsideLine
+    }
+
+    private func procs() throws -> ProcsSnapshot {
+        var p = ProcsSnapshot()
+        p.agents = [ProcsSnapshot.Agent(claudePid: 1, lane: "Jtools", cpu: 100)]
+        p.other = [ProcsSnapshot.Other(pid: 2, comm: "ffmpeg", cpu: 210, rssMB: 1)]
+        return p
+    }
+
+    func testTheProgramsOutsideTheLineAreNamed() throws {
+        let o = try outside(#"{"cores":3.4,"top":[{"name":"ffmpeg","cores":2.1},{"name":"Xcode","cores":1.0}]}"#)
+        XCTAssertEqual(CPUDetail.outsideText(o), "Outside the line: ffmpeg 2.1, Xcode 1.0")
+    }
+
+    func testAQuarterOrMoreUnnamedSaysSo() throws {
+        let o = try outside(#"{"cores":4.0,"top":[{"name":"ffmpeg","cores":3.0}]}"#)
+        XCTAssertEqual(CPUDetail.outsideText(o), "Outside the line: ffmpeg 3.0; the rest is short-lived or system")
+    }
+
+    func testNoLineWhenTheFieldIsMissingEmptyOrNull() throws {
+        XCTAssertNil(CPUDetail.outsideText(try status().outsideLine))
+        XCTAssertNil(CPUDetail.outsideText(try outside(#"{"cores":2,"top":[]}"#)))
+        XCTAssertNil(CPUDetail.outsideText(try outside("null")))
+    }
+
+    func testAnUnreadableOutsideLineKeepsTheStatusAndIsLoggedOnce() throws {
+        let drops = RowDrops()
+        let log = AppLog(directory: Decoded.logDirectory)
+        let json = #"{"version":"0.1.19","host":"h","pool":8,"cores_in_use":2,"load":[],"lanes":[],"queue":[],"running":[],"outside_line":"lots"}"#
+        for _ in 0..<3 { XCTAssertNil(try GuardStatus.decode(Data(json.utf8), log: log, drops: drops).outsideLine) }
+        XCTAssertEqual(self.log().components(separatedBy: "the programs outside the line").count, 2)
+    }
+
+    func testEachProgramNameHasOneSource() throws {
+        XCTAssertEqual(CPUDetail.top(try procs()).map(\.name), ["ffmpeg", "Jtools"])
+        let o = try outside(#"{"cores":2.1,"top":[{"name":"ffmpeg","cores":2.1}]}"#)
+        XCTAssertEqual(CPUDetail.top(try procs(), outside: o).map(\.name), ["Jtools"])
+    }
+
+    func testAnIdleTimeFarFromNowIsLoggedOnceAndAFewSecondsAheadIsNot() throws {
+        let iso = ISO8601DateFormatter()
+        for (ticket, since, logged) in [("t-old", "1990-01-01T00:00:00Z", 1), ("t-ahead", iso.string(from: Date().addingTimeInterval(3600)), 1),
+                                        ("t-skew", iso.string(from: Date().addingTimeInterval(5)), 0)] {
+            let drops = RowDrops()
+            let log = AppLog(directory: Decoded.logDirectory)
+            let json = #"{"version":"0.1.19","host":"h","pool":8,"cores_in_use":2,"load":[],"lanes":[],"queue":[],"running":[{"ticket":"\#(ticket)","lane":"a","who":"","label":"","cores":2,"pids":[1],"since":"2026-12-12T09:00:00-08:00","idle_since":"\#(since)"}]}"#
+            for _ in 0..<3 { _ = try GuardStatus.decode(Data(json.utf8), log: log, drops: drops) }
+            XCTAssertEqual(self.log().components(separatedBy: "the idle time of \(ticket)").count, logged + 1, ticket)
+        }
+    }
+
+    func testTheExpandedRowHasTheWholeSentence() throws {
+        XCTAssertEqual(JobText.idleSentence(try job(idle: 1380), now: now),
+                       "Used almost no CPU for 23 minutes. It may be waiting for a person or another program.")
+    }
+
+    func testTheNameShortensBeforeTheIdleChipIsLost() {
+        let items: [(ideal: CGFloat, floor: CGFloat?)] = [(70, nil), (100, 60), (20, nil)]
+        let fit = Fit.widths(lead: (200, 60), items, keep: 0, in: 240, spacing: 8)
+        XCTAssertEqual(fit.lead, 162)
+        XCTAssertEqual(fit.items, [70, nil, nil])
+    }
+
+    func testTheIdleChipIsLeftOutWholeWhenEvenTheShortNameLeavesNoRoom() {
+        let items: [(ideal: CGFloat, floor: CGFloat?)] = [(70, nil), (20, nil)]
+        let fit = Fit.widths(lead: (200, 60), items, keep: 0, in: 130, spacing: 8)
+        XCTAssertEqual(fit.lead, 130)
+        XCTAssertEqual(fit.items, [nil, nil])
+    }
+
+    func testARowWithNoIdleChipKeepsTheWholeName() {
+        let fit = Fit.widths(lead: (200, 60), [(0, nil), (100, 60)], keep: 0, in: 300, spacing: 8)
+        XCTAssertEqual(fit.lead, 200)
+        XCTAssertEqual(fit.items, [nil, 92])
+    }
+
+    @MainActor func testEightCharactersOfALongNameStay() {
+        XCTAssertEqual(WorkRowView.shortest("abcdefghijklmnop"), WorkRowView.shortest("abcd" + String(repeating: "z", count: 40) + "mnop"))
+        XCTAssertGreaterThan(WorkRowView.shortest("abcdefghijklmnop"), 40)
+    }
+
     func testTheNewTopFieldsChangeNothingElse() throws {
         let plain = try status()
-        let full = try status(top: #","outside_line":{"cores":3.4,"top":[{"name":"Xcode","cores":1.1}]},"disk_waiting":null,"disk_normal":null,"disk_limit":null,"disk_holding":false,"disk_opens_at":null"#)
+        let full = try status(top: #","disk_waiting":null,"disk_normal":null,"disk_limit":null,"disk_holding":false,"disk_opens_at":null"#)
         XCTAssertEqual(plain, full)
     }
 }

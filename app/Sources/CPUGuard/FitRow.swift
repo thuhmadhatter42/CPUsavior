@@ -34,6 +34,19 @@ enum Fit {
         }
         return out
     }
+
+    static func widths(lead: (ideal: CGFloat, floor: CGFloat), _ items: [(ideal: CGFloat, floor: CGFloat?)], keep: Int?,
+                       in available: CGFloat, spacing: CGFloat) -> (lead: CGFloat?, items: [CGFloat?]) {
+        guard available > 0, lead.ideal > 0 else { return (nil, [CGFloat?](repeating: nil, count: items.count)) }
+        var items = items
+        var width = min(lead.ideal, available)
+        if let keep, items[keep].ideal > 0 {
+            let through = items[...keep].filter { $0.ideal > 0 }.map { min($0.floor ?? $0.ideal, $0.ideal) }
+            let room = available - through.reduce(0) { $0 + $1 + spacing }
+            if room >= min(lead.floor, lead.ideal) { width = min(width, room) } else { items[keep].ideal = 0 }
+        }
+        return (width, widths(items, in: available - width - spacing, spacing: spacing))
+    }
 }
 
 private struct FitIdeals: PreferenceKey {
@@ -46,7 +59,9 @@ private struct FitIdeals: PreferenceKey {
 struct FitRow: View {
     static let spacing: CGFloat = 8
 
+    var lead: FitItem?
     let items: [FitItem]
+    var keep: String?
     @State private var ideals: [String: CGFloat] = [:]
 
     var body: some View {
@@ -54,7 +69,7 @@ struct FitRow: View {
             let wanted = items.map { item in
                 (ideal: min(ideals[item.id] ?? 0, item.cap ?? .greatestFiniteMagnitude), floor: item.floor)
             }
-            let shown = Array(zip(items, Fit.widths(wanted, in: g.size.width, spacing: Self.spacing)))
+            let shown = fitted(wanted, in: g.size.width)
             HStack(spacing: Self.spacing) {
                 ForEach(shown, id: \.0.id) { item, width in
                     if let width { item.view.frame(width: width, alignment: .leading) }
@@ -66,9 +81,16 @@ struct FitRow: View {
         .onPreferenceChange(FitIdeals.self) { ideals = $0 }
     }
 
+    private func fitted(_ wanted: [(ideal: CGFloat, floor: CGFloat?)], in available: CGFloat) -> [(FitItem, CGFloat?)] {
+        guard let lead else { return Array(zip(items, Fit.widths(wanted, in: available, spacing: Self.spacing))) }
+        let fit = Fit.widths(lead: (ideals[lead.id] ?? 0, lead.floor ?? 0), wanted, keep: items.firstIndex { $0.id == keep },
+                             in: available, spacing: Self.spacing)
+        return [(lead, fit.lead)] + Array(zip(items, fit.items))
+    }
+
     private var measure: some View {
         ZStack {
-            ForEach(items) { item in
+            ForEach((lead.map { [$0] } ?? []) + items) { item in
                 item.view.fixedSize().background(GeometryReader { m in
                     Color.clear.preference(key: FitIdeals.self, value: [item.id: m.size.width.rounded(.up)])
                 })

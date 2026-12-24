@@ -242,6 +242,38 @@ final class SnapshotTests: DecodingTestCase {
             WorkRowView(row: WorkRow(lane: "a-very-long-lane-name-that-goes-on-and-on-forever", running: [j]), model: model, agents: agents,
                         store: rows, colors: colors)
         }.background(Look.bg), size: CGSize(width: PopoverView.width, height: 130), to: dir)
+
+        let store = rows
+        func row(_ lane: String, _ change: (inout GuardStatus.RunningJob) -> Void = { _ in }) -> WorkRow {
+            var job = j
+            job.lane = lane
+            change(&job)
+            return WorkRow(lane: lane, running: [job])
+        }
+        func view(_ r: WorkRow, expanded: Bool = false) -> WorkRowView {
+            WorkRowView(row: r, model: model, agents: agents, store: store, colors: colors, expanded: expanded)
+        }
+        let long = "a-very-long-lane-name-that-goes-on-and-on-forever"
+        try shoot("p1-idle-combos", VStack(spacing: 0) {
+            view(row("Jtools"))
+            view(row("CPUsavior"))
+            view(row("cpusavior-ckapp"))
+            view(row("plugin-formats-research"))
+            view(row(long))
+            view(row("Jtools") { $0.how = "backfill" })
+            view(row("Jtools") { $0.keeper = "polling" })
+            view(WorkRow(lane: "Jtools", running: [row("Jtools").running[0], row("Jtools") { $0.keeper = "polling"; $0.how = "backfill" }.running[0]]))
+        }.background(Look.bg), size: CGSize(width: PopoverView.width, height: 290), to: dir)
+        try shoot("p2-idle-expanded", view(row("cpusavior-ckapp"), expanded: true).background(Look.bg),
+                  size: CGSize(width: PopoverView.width, height: 200), to: dir)
+        let outside = GuardStatus.OutsideLine(cores: 5, top: [.init(name: "ffmpeg", cores: 2.1), .init(name: "Xcode", cores: 1.0),
+                                                              .init(name: "WindowServer", cores: 0.4)])
+        let machine = MachineModel()
+        machine.sample()
+        try await Task.sleep(nanoseconds: 400_000_000)
+        machine.sample()
+        try shoot("p4-cpu-hover", CPUDetail(cpu: machine.cpu, load: model.status?.load ?? [], procs: agents.snapshot, outside: outside)
+            .background(Look.bg), size: CGSize(width: 236, height: 300), to: dir)
     }
 }
 

@@ -150,10 +150,13 @@ enum JobText {
         idleSeconds(job, now: now).map { "idle " + Elapsed.short(seconds: $0) }
     }
 
+    static func idleSentence(_ job: GuardStatus.RunningJob, now: Date) -> String? {
+        idleSeconds(job, now: now).map { "Used almost no CPU for \(spelled($0)). It may be waiting for a person or another program." }
+    }
+
     static func idleWords(_ job: GuardStatus.RunningJob, now: Date) -> String? {
-        guard let s = idleSeconds(job, now: now) else { return nil }
         let name = job.label.isEmpty ? job.lane : "\(job.lane) · \(job.label)"
-        return "\(name). Used almost no CPU for \(spelled(s)). It may be waiting for a person or another program."
+        return idleSentence(job, now: now).map { "\(name). \($0)" }
     }
 
     static func chipWords(_ job: GuardStatus.RunningJob, status: GuardStatus?, namesMac: Bool, now: Date) -> [String] {

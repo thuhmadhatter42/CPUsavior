@@ -61,7 +61,7 @@ struct RingsStrip: View {
     @ViewBuilder private func detail(_ r: Ring) -> some View {
         switch r {
         case .memory: MemoryDetail(memory: machine.memory)
-        case .cpu: CPUDetail(cpu: machine.cpu, load: status?.load ?? procs?.load ?? [], procs: procs)
+        case .cpu: CPUDetail(cpu: machine.cpu, load: status?.load ?? procs?.load ?? [], procs: procs, outside: status?.outsideLine)
         case .network: NetworkDetail(net: machine.net)
         case .jobram: JobRamDetail(status: status)
         }
@@ -228,6 +228,7 @@ struct CPUDetail: View {
     let cpu: CPULoad?
     let load: [Double]
     let procs: ProcsSnapshot?
+    var outside: GuardStatus.OutsideLine?
 
     var body: some View {
         DetailCard(title: "CPU") {
@@ -243,17 +244,27 @@ struct CPUDetail: View {
             if load.count >= 3 {
                 DetailLine(label: "Load 1 · 5 · 15m", value: load.prefix(3).map { Shown.load($0) }.joined(separator: " · "))
             }
-            let top = CPUDetail.top(procs)
-            if !top.isEmpty {
-                Rectangle().fill(Look.stroke).frame(height: 1).padding(.vertical, 2)
-                ForEach(top, id: \.name) { DetailLine(label: $0.name, value: Shown.pointsPhrase($0.cpu)) }
+            let top = CPUDetail.top(procs, outside: outside)
+            let others = CPUDetail.outsideText(outside)
+            if !top.isEmpty || others != nil { Rectangle().fill(Look.stroke).frame(height: 1).padding(.vertical, 2) }
+            ForEach(top, id: \.name) { DetailLine(label: $0.name, value: Shown.pointsPhrase($0.cpu)) }
+            if let others {
+                Text(others).font(Look.font(11)).foregroundColor(Look.label).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    static func top(_ p: ProcsSnapshot?) -> [(name: String, cpu: Double)] {
+    static func outsideText(_ outside: GuardStatus.OutsideLine?) -> String? {
+        guard let outside, !outside.top.isEmpty else { return nil }
+        let text = "Outside the line: " + outside.top.map { "\($0.name) \(Shown.cores($0.cores))" }.joined(separator: ", ")
+        let unnamed = outside.cores - outside.top.reduce(0) { $0 + $1.cores }
+        return unnamed >= outside.cores / 4 ? text + "; the rest is short-lived or system" : text
+    }
+
+    static func top(_ p: ProcsSnapshot?, outside: GuardStatus.OutsideLine? = nil) -> [(name: String, cpu: Double)] {
         guard let p else { return [] }
-        let all = p.agents.map { ($0.name, $0.cpu) } + p.other.map { ($0.comm, $0.cpu) }
+        let programs = outsideText(outside) == nil ? p.other.map { ($0.comm, $0.cpu) } : []
+        let all = p.agents.map { ($0.name, $0.cpu) } + programs
         return all.sorted { $0.1 > $1.1 }.prefix(4).map { (name: $0.0, cpu: $0.1) }
     }
 }
