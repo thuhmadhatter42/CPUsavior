@@ -2,6 +2,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -355,6 +356,27 @@ class HungStepTest(HangBase):
         self.assertEqual(r.stdout.strip(), "rc=124", r.stderr)
         self.assert_gone("hung.pid")
         self.assert_gone("child.pid")
+
+    def test_a_grandchild_in_a_group_of_its_own_ends_too(self):
+        write(os.path.join(self.bin, "codesign"), """#!/bin/bash
+echo $$ > "$STUB_TMP/hung.pid"
+python3 -c 'import os,time; os.setpgrp(); open(os.environ["STUB_TMP"] + "/child.pid", "w").write(str(os.getpid())); time.sleep(60)' &
+wait
+""".replace("$STUB_TMP", self.tmp).replace('os.environ["STUB_TMP"]', repr(self.tmp).replace("'", '"')))
+        r = self.quick(lambda: self.shell('out="$(timed 8 codesign 2>&1)"; echo "rc=$?"'))
+        self.assertEqual(r.stdout.strip(), "rc=124", r.stderr)
+        self.assert_gone("child.pid")
+
+    def test_a_step_that_asks_on_the_terminal_fails_at_once_instead_of_freezing(self):
+        write(os.path.join(self.bin, "codesign"), "#!/bin/bash\nread -r x < /dev/tty || exit 7\n")
+        code = ('import os, pty, sys\npid, fd = pty.fork()\nif pid == 0:\n    os.execv("/bin/bash", ["bash", "-c", sys.argv[1]])\n'
+                'try:\n    while os.read(fd, 1024):\n        pass\nexcept OSError:\n    pass\n'
+                'sys.exit(os.WEXITSTATUS(os.waitpid(pid, 0)[1]))')
+        t0 = time.time()
+        r = subprocess.run([sys.executable, "-c", code, '. "%s/signing.sh"; timed 30 codesign' % SCRIPTS], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, env=self.env(), timeout=60)
+        self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
+        self.assertLess(time.time() - t0, 20)
 
     def test_nothing_outside_the_group_is_ended(self):
         write(os.path.join(self.bin, "codesign"), PARENT_STUB)

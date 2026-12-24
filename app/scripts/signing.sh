@@ -29,18 +29,32 @@ class Stop(BaseException):
 def stop(signum, frame):
     raise Stop(signum)
 
+def below(root):
+    table = subprocess.run(["/bin/ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout.split()
+    pairs = list(zip(map(int, table[::2]), map(int, table[1::2])))
+    found = [root]
+    for parent in found:
+        found.extend(pid for pid, ppid in pairs if ppid == parent and pid not in found)
+    return found[1:]
+
 def end():
-    try:
-        os.killpg(child.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
+    for kill, pids in ((os.kill, below(child.pid)), (os.killpg, [child.pid])):
+        for pid in pids:
+            try:
+                kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
     child.wait()
 
-for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+for s in SIGNALS:
     if signal.getsignal(s) != signal.SIG_IGN:
         signal.signal(s, stop)
-child = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, preexec_fn=os.setpgrp)
+signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+child = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, start_new_session=True,
+                         preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS))
 try:
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
     rc = child.wait(timeout=float(sys.argv[1]))
 except subprocess.TimeoutExpired:
     end()
