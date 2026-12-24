@@ -54,13 +54,15 @@ def wait_text(why, need, free, busy, limit, level, fraction, mem_need=None, mem_
 
 def idle_text(secs):
     minutes = int(max(0, secs) // 60)
-    return "idle for %s, may be waiting for a person" % ("%dm" % minutes if minutes < 60 else fmt_dur(secs))
+    return "idle for %s, may be waiting for a person or another program" % ("%dm" % minutes if minutes < 60 else fmt_dur(secs))
 
 
 def outside_text(cores, users=()):
     text = "%.1f cores busy outside the line" % cores
     if users:
         text += ": " + ", ".join("%s %.1f" % (u["name"], u["cores"]) for u in users)
+        if cores - sum(u["cores"] for u in users) >= cores / 4.0:
+            text += "; the rest is short-lived or system"
     return text
 
 

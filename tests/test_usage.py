@@ -204,7 +204,7 @@ class Idle(unittest.TestCase):
         self.assertEqual(self.lines(), [])
         self.quiet(800)
         self.assertEqual(cg.usage.idle_since(self.entry), 1000.0)
-        self.assertEqual(self.lines(), ["idle t-7 lane=L: under 0.05 cores for 10m, may be waiting for a person"])
+        self.assertEqual(self.lines(), ["idle t-7 lane=L: under 0.05 cores for 10m, may be waiting for a person or another program"])
         self.feed(0.05)
         self.assertIsNone(cg.usage.idle_since(self.entry))
         self.assertNotIn("quiet", self.entry)
@@ -214,6 +214,15 @@ class Idle(unittest.TestCase):
         self.quiet(500)
         self.feed(0.5)
         self.quiet(500)
+        self.assertIsNone(cg.usage.idle_since(self.entry))
+        self.assertEqual(self.lines(), [])
+
+    def test_a_sample_that_finds_none_of_the_jobs_processes_is_unknown(self):
+        self.quiet(590)
+        self.t += 10
+        cg.usage.cpu_update(self.entry, {"cpu_ns": 0, "t": self.t, "cores_now": 0.0, "unread": 1, "hidden": {}, "tops": [], "empty": True})
+        self.assertNotIn("quiet", self.entry)
+        self.quiet(590)
         self.assertIsNone(cg.usage.idle_since(self.entry))
         self.assertEqual(self.lines(), [])
 
@@ -273,8 +282,8 @@ class Idle(unittest.TestCase):
         ctx = {"config": cg.store.default_config(), "pool": 8, "used": {"t-7": 0.0}, "starting": []}
         row = cg.status.running_core(ctx, dict(self.entry, who="", label="x", since="s"))
         self.assertTrue(row["idle_since"].startswith("1969-12-31T") or row["idle_since"].startswith("1970-01-01T"), row["idle_since"])
-        self.assertEqual(cg.say.idle_text(23 * 60 + 5), "idle for 23m, may be waiting for a person")
-        self.assertEqual(cg.say.idle_text(9000), "idle for 2h30m, may be waiting for a person")
+        self.assertEqual(cg.say.idle_text(23 * 60 + 5), "idle for 23m, may be waiting for a person or another program")
+        self.assertEqual(cg.say.idle_text(9000), "idle for 2h30m, may be waiting for a person or another program")
 
 
 if __name__ == "__main__":

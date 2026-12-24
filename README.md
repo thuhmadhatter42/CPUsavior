@@ -165,9 +165,9 @@ must not retry.
   run together. `adopt --first` marks a process that already runs, so a disk job running at that moment stays beside it. A marked job started inside a running marked job (`parents`) does not wait for it. Both flags live on the entry, so they end with it.
   `--disk` and `--first` jobs never go to a linked Mac.
 - **Idle jobs** (0.1.19). A running job whose whole process tree has used under 0.05 cores for 10 minutes without a break shows
-  `idle for 23m, may be waiting for a person` on its `status` line (`status --json`: `idle_since`, null when not idle), and `cpu-guard.log` gets one
+  `idle for 23m, may be waiting for a person or another program` (ssh, a daemon) on its `status` line (`status --json`: `idle_since`, null when not idle), and `cpu-guard.log` gets one
   `idle t-N ...` line when it starts and one `idle over t-N ...` line when it ends. It uses the job's own CPU samples (`usage.quiet_update`; the
-  keeper takes one every 10 s). No reading is not idle. A span of over 60 s between readings (the Mac slept, nobody looked) adds nothing. A job
+  keeper takes one every 10 s). No reading, or a sample that finds none of the job's processes under its recorded pids, is not idle. A span of over 60 s between readings (the Mac slept, nobody looked) adds nothing. A job
   on a linked Mac is judged there, not here. Information only: nothing is stopped, paused or re-booked and admission does not change.
 - **Where you stand**: `enter` / `run` print `CPU Savior: you're #3 in line for 4 cores (2 jobs ahead: t-1096 thekitchen,
   t-1097 thekitchen); 1.6 free now. t-1098, lane Artemis. You're in line; don't retry.` again at once when the place changes, and at
@@ -177,8 +177,10 @@ must not retry.
   pressure, a closed door), `the line waits on t-1096: ...` for a job behind the head, and `7.2 cores busy outside the line` when cores
   are short because of other work on the Mac (measured busy minus what the running jobs use), followed by its up to 3 biggest users by program
   name: `6.0 cores busy outside the line: WindowServer 2.1, Xcode 1.8, python3 1.2` (`status --json`: `outside_line`). Names come from the one
-  `ps` call per poll that also counts disk waits (`proctable.read_table`, `biggest_users`), never arguments or paths; running jobs' process trees
-  and the guard itself are left out. No process table: the sentence without names. A change of names alone prints no new waiting line.
+  `ps` call per poll that also counts disk waits (`proctable.read_table`, `biggest_users`): the kernel's program name (`ucomm`, at most 16
+  characters), never arguments or paths; running jobs' process trees, waiting jobs' waiters and this process are left out. The names never add
+  up to more than the figure; when a quarter or more of it is not named the sentence ends `; the rest is short-lived or system` (a compiler
+  is gone before `ps` sees it). No process table: the sentence without names. A change of names alone prints no new waiting line.
 - **New code reaches waiting jobs (0.1.9)**: a waiting `enter` / `run` checks the code stamp every poll: the entry file
   and every `.py` of the installed package (the release `current` names, or `lib/cpuguard`), by mtime and size. When it has changed and stayed the same for one more poll, and the new file answers `--supports-resume run|enter --option ...` (the waiter's own subcommand and option names) with
   `resume 1` (so a rollback to code without resume or without one of those options, or a file that does not run, never gets the ticket), the waiter logs

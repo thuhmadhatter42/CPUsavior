@@ -163,9 +163,9 @@ class Admission(unittest.TestCase):
         rows = [row(pid, 1, 100.0, "make"), row(900001, pid, 400.0, "clang"), row(900002, 1, 210.0, "WindowServer"),
                 row(900003, 1, 100.0, "Xcode"), row(900004, 1, 80.0, "Xcode"), row(900005, 1, 120.0, "python3"),
                 row(900006, 1, 50.0, "mds"), row(os.getpid(), 1, 900.0, "guard"), row(900007, os.getpid(), 900.0, "ps")]
-        users = cg.admission.outside_users(st, rows)
+        users = cg.admission.outside_users(st, rows, 6.0)
         self.assertEqual(users, [{"name": "WindowServer", "cores": 2.1}, {"name": "Xcode", "cores": 1.8}, {"name": "python3", "cores": 1.2}])
-        self.assertEqual(cg.admission.outside_users(st, None), [])
+        self.assertEqual(cg.admission.outside_users(st, None, 6.0), [])
         said = "6.0 cores busy outside the line: WindowServer 2.1, Xcode 1.8, python3 1.2"
         w = cg.admission.wait_reasons(c, st, 8, free=0.5, outside=6.0, users=users)["a"]
         self.assertEqual(w["reason"], "0.5 free, needs 2 to start (4 cores); " + said)
@@ -174,6 +174,29 @@ class Admission(unittest.TestCase):
         first = cg.say.line_news(None, p, None, 0.0)
         other = cg.admission.line_place(c, st, st["queue"][0], 8, free=0.5, outside=6.0, users=users[1:])
         self.assertIsNone(cg.say.line_news(first, other, None, 60.0))
+
+    def test_names_never_add_up_to_more_than_the_figure_and_the_rest_is_said(self):
+        st = state(queue=[dict(job("a", "A", 1), waiter=900010)])
+        rows = [{"state": "R", "pid": p, "ppid": 1, "cpu": c, "name": n} for p, c, n in
+                ((900011, 210.0, "WindowServer"), (900012, 180.0, "Xcode"), (900010, 500.0, "Python"))]
+        self.assertEqual(cg.admission.outside_users(st, rows, 9.0), [{"name": "WindowServer", "cores": 2.1}, {"name": "Xcode", "cores": 1.8}])
+        fitted = cg.admission.outside_users(st, rows, 2.0)
+        self.assertEqual(fitted, [{"name": "WindowServer", "cores": 1.0}, {"name": "Xcode", "cores": 0.9}])
+        self.assertEqual(cg.say.outside_text(2.0, fitted), "2.0 cores busy outside the line: WindowServer 1.0, Xcode 0.9")
+        users = [{"name": "Xcode", "cores": 1.0}, {"name": "WindowServer", "cores": 0.6}]
+        self.assertEqual(cg.say.outside_text(8.8, users),
+                         "8.8 cores busy outside the line: Xcode 1.0, WindowServer 0.6; the rest is short-lived or system")
+        self.assertEqual(cg.say.outside_text(8.8), "8.8 cores busy outside the line")
+
+    def test_a_name_is_the_kernels_not_what_the_process_calls_itself(self):
+        import subprocess
+        p = subprocess.Popen(["worker --token=abc123 ClientName", "30"], executable="/bin/sleep")
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        with mock.patch.dict(os.environ, {}):
+            os.environ.pop("CPU_GUARD_FAKE_TABLE", None)
+            name = next(r["name"] for r in cg.proctable.read_table() if r["pid"] == p.pid)
+        self.assertEqual(name, "sleep")
 
     def test_only_the_program_name_is_taken_for_a_versioned_binary(self):
         row = {"pid": 5, "name": "2.1.3"}

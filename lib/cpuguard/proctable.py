@@ -321,7 +321,7 @@ def read_table():
         with open(fake) as f:
             return parse_table(f.read())
     try:
-        out = subprocess.run([PS, "-axco", "state=,pid=,ppid=,pcpu=,comm="], capture_output=True, text=True, errors="replace", timeout=2)
+        out = subprocess.run([PS, "-axo", "state=,pid=,ppid=,pcpu=,ucomm="], capture_output=True, text=True, errors="replace", timeout=2)
     except subprocess.TimeoutExpired as e:
         raise errors.GuardError("ps did not answer within %gs" % e.timeout)
     rows = parse_table(out.stdout)

@@ -140,7 +140,7 @@ def quiet_end(entry, why):
 
 
 def quiet_update(entry, sample):
-    if sample["cores_now"] is None:
+    if sample["cores_now"] is None or sample.get("empty"):
         quiet_end(entry, "no CPU reading")
         return
     if sample["cores_now"] >= knobs.QUIET_CORES:
@@ -154,7 +154,7 @@ def quiet_update(entry, sample):
     secs = round(before + span, 1) if span <= knobs.QUIET_GAP_S else before
     entry["quiet"] = {"secs": secs, "at": sample["t"]}
     if before < knobs.QUIET_AFTER_S <= secs:
-        log.info("idle %s lane=%s: under %g cores for %dm, may be waiting for a person" % (entry["ticket"], entry["lane"], knobs.QUIET_CORES, secs // 60))
+        log.info("idle %s lane=%s: under %g cores for %dm, may be waiting for a person or another program" % (entry["ticket"], entry["lane"], knobs.QUIET_CORES, secs // 60))
 
 
 def idle_since(entry):

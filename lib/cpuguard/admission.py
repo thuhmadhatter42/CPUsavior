@@ -132,9 +132,10 @@ def view(config, state, readings, now):
         total = machine.ram_gb()
         free = avail_now - reserve - sum(headroom(r) for r in local_running(state))
         learned = history.learned_mem(readings.get("history", []))
+    outside = outside_cores(state, idle)
     return View(pool=pool, booked=booked(state), ceiling=ceiling(config, pool), cores_free=free_cores(config, state, idle, now), idle=idle,
                 running=len(local_running(state)), busy=machine.cpu_busy(readings["cpu"]), level=readings["level"], mem_free_gb=free,
-                mem_avail_gb=avail_now, mem_reserve_gb=reserve, mem_total_gb=total, learned=learned, outside=outside_cores(state, idle), users=outside_users(state, readings.get("table")))
+                mem_avail_gb=avail_now, mem_reserve_gb=reserve, mem_total_gb=total, learned=learned, outside=outside, users=outside_users(state, readings.get("table"), outside))
 
 
 def keep_readings(state, v, now):
@@ -148,10 +149,16 @@ def outside_cores(state, idle):
     return max(0.0, busy_cores(idle) - sum(r.get("cores_now", r["cores"]) for r in local_running(state)))
 
 
-def outside_users(state, rows):
+def outside_users(state, rows, outside):
     if rows is None:
         return []
-    return proctable.biggest_users(rows, [os.getpid()] + [p for r in state["running"] for p in r["pids"]])
+    ours = [os.getpid()] + [p for r in state["running"] for p in r["pids"]] + [q["waiter"] for q in state["queue"] if "waiter" in q]
+    users = proctable.biggest_users(rows, ours)
+    named = sum(u["cores"] for u in users)
+    if named <= outside:
+        return users
+    fitted = [{"name": u["name"], "cores": int(u["cores"] * outside / named * 10) / 10.0} for u in users]
+    return [u for u in fitted if u["cores"] > 0]
 
 
 def mem_need(config, entry, cores, mem):

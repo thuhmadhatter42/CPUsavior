@@ -185,7 +185,7 @@
               }
             }
           },
-          "description": "The biggest CPU users that belong to no running job, grouped by program name (never arguments or paths), from ps %cpu, which is a decaying average, so they need not add up to cores. Empty when nothing uses 0.1 of a core or the process table could not be read."
+          "description": "The biggest CPU users that belong to no running job, grouped by the kernel's program name (never arguments or paths), from ps %cpu, scaled down so that they never add up to more than cores; short-lived processes are missed. Empty when nothing uses 0.1 of a core or the process table could not be read."
         }
       },
       "description": "Who uses the Mac outside the line. Added 0.1.19."
