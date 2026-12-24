@@ -1,6 +1,12 @@
 <!doctype html><meta charset="utf-8"><title>CPU Savior: What's New</title>
 <body style="background:#1e1e1e;color:#eee;font:15px/1.5 -apple-system,Helvetica Neue,sans-serif;max-width:40em;margin:3em auto">
 <h1>What's New</h1>
+<h2>0.1.18</h2>
+<ul>
+<li>New jobs wait while far more programs than usual are stuck waiting on a disk. Each Mac learns its own normal, the line shows why it waits, and one job still gets in every 10 minutes.</li>
+<li>Jobs marked <code>--disk</code> (they fill or mount disks) run one at a time and never start beside a job marked <code>--first</code>.</li>
+<li>A long job such as a recovery can say <code>--first</code>, also while it already runs.</li>
+</ul>
 <h2>0.1.17</h2>
 <ul>
 <li>A job lets go of its memory once it is past its peak, so jobs behind it start sooner. If its use climbs again, the line counts that too.</li>
