@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import helpers
 from helpers import GuardCase, ROOT, CLI, PY, VERSION, validate, SPACELESS_ROOT
@@ -288,14 +289,15 @@ class EnterLeave(GuardCase):
         cg.lanes.resolve_lane = interrupted_lane
         out = []
         real_write = cg.say.out
-        os.environ["CPU_GUARD_HOME"] = self.home
+        env = mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home})
+        env.start()
+        self.addCleanup(env.stop)
         try:
             cg.say.out = lambda text: out.append(text) or True
             args = cg.build_parser().parse_args(["enter", "--lane", "L", "--holder", str(self.holder().pid)])
             rc = cg.cmd_enter.run(args, None)
         finally:
             cg.say.out = real_write
-            os.environ.pop("CPU_GUARD_HOME", None)
             for s, h in saved.items():
                 signal.signal(s, h)
         self.assertEqual((rc, "".join(out)), (130, "exit 130\n"))

@@ -6,6 +6,7 @@ import signal
 import subprocess
 import time
 import unittest
+from unittest import mock
 
 import helpers
 from helpers import GuardCase, ROOT
@@ -43,8 +44,7 @@ class NonFinite(GuardCase):
         self.assertEqual([r["ticket"] for r in self.status()["running"]], ["t-1"])
 
     def test_the_writers_refuse_a_non_finite_number_and_leave_no_temp_file(self):
-        os.environ["CPU_GUARD_HOME"] = self.home
-        try:
+        with mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home}):
             for bad in (float("nan"), float("inf")):
                 target = os.path.join(self.home, "state.json")
                 with self.assertRaises(ValueError):
@@ -54,19 +54,14 @@ class NonFinite(GuardCase):
                     cg.history.record({"lane": "A", "cores": 1, "since_ts": 1.0, "mem_peak": bad}, 5.0, "exited", "h")
             self.assertIn("refused to write state.json", self.log_text())
             self.assertEqual([n for n in os.listdir(self.home) if ".tmp." in n], [])
-        finally:
-            os.environ.pop("CPU_GUARD_HOME", None)
 
     def test_a_non_finite_number_already_in_a_file_is_corrupt_not_trusted(self):
         for name in ("state.json", "config.json"):
             with open(os.path.join(self.home, name), "w") as f:
                 f.write('{"version": 1, "mem_avail": {"gb": Infinity, "at": 1}, "mem_reserve_gb": Infinity, "queue": [], "running": []}')
-        os.environ["CPU_GUARD_HOME"] = self.home
-        try:
+        with mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home}):
             self.assertIsNone(cg.store.load_state()["mem_avail"])
             self.assertNotEqual(cg.store.load_config()["mem_reserve_gb"], float("inf"))
-        finally:
-            os.environ.pop("CPU_GUARD_HOME", None)
 
     def test_a_state_entry_with_a_non_finite_since_ts_is_refused(self):
         entry = {"ticket": "t-1", "seq": 1, "lane": "A", "who": "", "label": "", "cores": 1, "pids": [os.getpid()], "since": "x", "since_ts": 1.0}
@@ -76,11 +71,8 @@ class NonFinite(GuardCase):
                 cg.store._check_state({"running": [dict(entry, since_ts=bad)], "queue": []})
         with open(os.path.join(self.home, "state.json"), "w") as f:
             f.write(json.dumps({"version": 1, "running": [dict(entry, since_ts=1.0)], "queue": []}).replace('"since_ts": 1.0', '"since_ts": NaN'))
-        os.environ["CPU_GUARD_HOME"] = self.home
-        try:
+        with mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home}):
             self.assertEqual(cg.store.load_state()["running"], [])
-        finally:
-            os.environ.pop("CPU_GUARD_HOME", None)
         self.assertEqual(len([n for n in os.listdir(self.home) if n.startswith("state.json.corrupt-")]), 1)
         self.assertIn("state.json is corrupt", self.log_text())
 
@@ -161,11 +153,8 @@ class UnreadableHistory(GuardCase):
         self.assertIn("CPU_GUARD_TICKET=t-1", r.stdout, r.stderr)
         self.assertIn("how", self.status()["running"][0])
         self.assertIn("history.jsonl is unreadable", self.log_text())
-        os.environ["CPU_GUARD_HOME"] = self.home
-        try:
+        with mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home}):
             self.assertEqual(cg.history.load(), [])
-        finally:
-            os.environ.pop("CPU_GUARD_HOME", None)
 
 
 class NonFiniteHistory(GuardCase):
@@ -178,11 +167,8 @@ class NonFiniteHistory(GuardCase):
                     os.remove(os.path.join(self.home, name))
             with open(os.path.join(self.home, "history.jsonl"), "w") as f:
                 f.write(json.dumps(good) + "\n" + json.dumps(good).replace("}", ', "%s": %s}' % (field, bad)) + "\n")
-            os.environ["CPU_GUARD_HOME"] = self.home
-            try:
+            with mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home}):
                 self.assertEqual(cg.history.load(), [], field)
-            finally:
-                os.environ.pop("CPU_GUARD_HOME", None)
             self.assertEqual(len([n for n in os.listdir(self.home) if ".corrupt-" in n]), 1, field)
             self.assertIn("history.jsonl is corrupt", self.log_text())
             for n in os.listdir(self.home):
@@ -192,11 +178,8 @@ class NonFiniteHistory(GuardCase):
     def test_a_finite_row_with_empty_optional_numbers_loads(self):
         with open(os.path.join(self.home, "history.jsonl"), "w") as f:
             f.write(json.dumps({"lane": "A", "wall_s": 1.0, "end_ts": 2.0, "mem_peak": None, "mem_need": None, "cores": 2}) + "\n")
-        os.environ["CPU_GUARD_HOME"] = self.home
-        try:
+        with mock.patch.dict(os.environ, {"CPU_GUARD_HOME": self.home}):
             self.assertEqual(len(cg.history.load()), 1)
-        finally:
-            os.environ.pop("CPU_GUARD_HOME", None)
 
 
 class Cause(GuardCase):

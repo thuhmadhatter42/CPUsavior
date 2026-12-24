@@ -331,7 +331,9 @@ class TheTableOfGrants(unittest.TestCase):
     def test_the_version_is_cached_by_real_path_and_a_missing_program_is_logged(self):
         d = helpers.tempfile.mkdtemp(prefix="ver-", dir=helpers.TMPROOT)
         home = helpers.tempfile.mkdtemp(prefix="home-", dir=helpers.TMPROOT)
-        os.environ["CPU_GUARD_HOME"] = home
+        env = mock.patch.dict(os.environ, {"CPU_GUARD_HOME": home})
+        env.start()
+        self.addCleanup(env.stop)
         try:
             p = os.path.join(d, "ninja")
             with open(p, "w") as f:
@@ -346,7 +348,6 @@ class TheTableOfGrants(unittest.TestCase):
             with open(os.path.join(home, "logs", "cpu-guard.log")) as f:
                 self.assertEqual(f.read().count("nope not found"), 1)
         finally:
-            del os.environ["CPU_GUARD_HOME"]
             helpers.shutil.rmtree(d, ignore_errors=True)
             helpers.shutil.rmtree(home, ignore_errors=True)
 
